@@ -9,16 +9,21 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/ianaindex"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/transform"
 )
 
 // ActiveMQUseCase groups all use definitions
 type UseCase interface {
+	BrokerType() string
 	GetBrokerInfo() (string, error)
 	GetBrokerStats() (domain.BrokerStats, error)
 	GetJVMStats() (domain.JVMStats, error)
 	GetQueues() ([]domain.Queue, error)
+	GetAddresses() ([]domain.Address, error)
 	GetTopics() ([]domain.Topic, error)
 	GetConnections() ([]domain.Connection, error)
 	GetAllConsumers() ([]domain.Consumer, error)
@@ -39,16 +44,22 @@ type UseCase interface {
 }
 
 type activeMQInteractor struct {
-	queueRepo   domain.QueueRepository
-	messageRepo domain.MessageRepository
-	encoding    string
+	queueRepo       domain.QueueRepository
+	messageRepo     domain.MessageRepository
+	encoding        string
+	tempQueuePrefix string
 }
 
-func NewActiveMQUseCase(queueRepo domain.QueueRepository, messageRepo domain.MessageRepository, encoding string) UseCase {
+func NewActiveMQUseCase(queueRepo domain.QueueRepository, messageRepo domain.MessageRepository, encoding string, tempQueuePrefix ...string) UseCase {
+	prefix := "CLI.TEMP."
+	if len(tempQueuePrefix) > 0 && tempQueuePrefix[0] != "" {
+		prefix = tempQueuePrefix[0]
+	}
 	return &activeMQInteractor{
-		queueRepo:   queueRepo,
-		messageRepo: messageRepo,
-		encoding:    encoding,
+		queueRepo:       queueRepo,
+		messageRepo:     messageRepo,
+		encoding:        encoding,
+		tempQueuePrefix: prefix,
 	}
 }
 
@@ -154,7 +165,7 @@ func (u *activeMQInteractor) RetryMessage(queueName string, messageID string) er
 
 func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID string) (body string, retErr error) {
 	// Use a unique timestamp-based name to avoid conflicts
-	tempQueue := fmt.Sprintf("CLI.TEMP.%d", time.Now().UnixNano())
+	tempQueue := fmt.Sprintf("%s%d", u.tempQueuePrefix, time.Now().UnixNano())
 
 	// 1. Copy the message to the temp queue via JMX (leaves original message completely untouched)
 	err := u.queueRepo.CopyMessage(queueName, messageID, tempQueue)
@@ -178,15 +189,50 @@ func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID stri
 	}
 
 	// Decode based on configured encoding
-	if strings.ToLower(u.encoding) == "euc-kr" || strings.ToLower(u.encoding) == "cp949" {
-		reader := transform.NewReader(bytes.NewReader([]byte(body)), korean.EUCKR.NewDecoder())
-		if decodedBody, err := io.ReadAll(reader); err == nil {
-			return string(decodedBody), nil
-		}
-	} else {
-		// utf-8 or unsupported encoding passes through directly
-		return body, nil
+	return decodeMessageBody(body, u.encoding), nil
+}
+
+// decodeMessageBody decodes payload according to the configured character encoding (e.g. EUC-KR, CP949, Shift_JIS, GBK, ISO-8859-1).
+// If encoding is empty, UTF-8, or unrecognized, it returns body as-is.
+func decodeMessageBody(body string, encodingName string) string {
+	encName := strings.TrimSpace(encodingName)
+	if encName == "" || strings.EqualFold(encName, "utf-8") || strings.EqualFold(encName, "utf8") {
+		return body
 	}
 
-	return body, nil
+	var enc encoding.Encoding
+	var err error
+
+	// Try htmlindex first (WHATWG standard mappings & aliases: EUC-KR, CP949, Shift_JIS, GBK, Big5, ISO-8859-1, Windows-1252, etc.)
+	enc, err = htmlindex.Get(encName)
+	if err != nil || enc == nil {
+		// Fallback to IANA MIME index
+		enc, err = ianaindex.MIME.Encoding(encName)
+	}
+	if err != nil || enc == nil {
+		// Fallback to IANA standard index
+		enc, err = ianaindex.IANA.Encoding(encName)
+	}
+	if err != nil || enc == nil {
+		// Specific fallback for Korean legacy encodings
+		if strings.EqualFold(encName, "euc-kr") || strings.EqualFold(encName, "cp949") {
+			enc = korean.EUCKR
+		} else {
+			return body
+		}
+	}
+
+	reader := transform.NewReader(bytes.NewReader([]byte(body)), enc.NewDecoder())
+	if decodedBody, err := io.ReadAll(reader); err == nil {
+		return string(decodedBody)
+	}
+	return body
+}
+
+func (u *activeMQInteractor) BrokerType() string {
+	return u.queueRepo.BrokerType()
+}
+
+func (u *activeMQInteractor) GetAddresses() ([]domain.Address, error) {
+	return u.queueRepo.GetAddresses()
 }

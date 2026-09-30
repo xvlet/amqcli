@@ -63,6 +63,7 @@ const (
 	stateConfirmMultiDelete
 	stateConfirmPurge
 	stateTimeDeletePopup
+	stateAddresses
 )
 
 type AppModel struct {
@@ -82,6 +83,7 @@ type AppModel struct {
 	width         int
 	height        int
 	host          string
+	startTime     time.Time
 	lastUpdated   time.Time
 	err           error
 	brokerInfo    string
@@ -108,7 +110,15 @@ type AppModel struct {
 	timeDeleteVal    string
 	timeDeleteUnit   string
 	timeDeleteFocus  int
-	confirmFocus     int
+
+	renderer       ViewRenderer
+	activeTab      ArtemisTab
+	jvmStats       domain.JVMStats
+	addresses      []domain.Address
+	addressesTable table.Model
+	confirmFocus   int
+	defaultTTL     time.Duration
+	isFetching     bool
 }
 
 func (m *AppModel) initViewport() {
@@ -120,7 +130,19 @@ func (m *AppModel) initViewport() {
 
 type tickMsg time.Time
 
-func NewAppModel(uc usecase.UseCase, interval time.Duration, host string, env string, readOnly bool) *AppModel {
+func NewAppModel(uc usecase.UseCase, interval time.Duration, host string, env string, readOnly bool, opts ...interface{}) *AppModel {
+	defaultTTL := 30 * time.Second
+	viewStats := false
+	for _, opt := range opts {
+		switch v := opt.(type) {
+		case time.Duration:
+			if v > 0 {
+				defaultTTL = v
+			}
+		case bool:
+			viewStats = v
+		}
+	}
 	// Original profile detection for conditional styling
 	detectedProfile := lipgloss.ColorProfile()
 
@@ -179,44 +201,77 @@ func NewAppModel(uc usecase.UseCase, interval time.Duration, host string, env st
 	}
 	conTable := table.New(table.WithColumns(conCols), table.WithFocused(true))
 
-	s := table.DefaultStyles()
-	s.Header = s.Header.BorderStyle(appBorder).BorderForeground(AppTheme.Border).BorderBottom(true).Bold(false)
-
-	// Determine theme based on detected profile
-	isHighColor = (detectedProfile == termenv.ANSI256 || detectedProfile == termenv.TrueColor)
-
-	if isHighColor {
-		// Original 256-color theme
-		s.Selected = s.Selected.Foreground(AppTheme.Background).Background(AppTheme.Secondary).Bold(false)
-	} else {
-		// Limited terminal: Use high-contrast Black on White theme (as requested)
-		s.Selected = s.Selected.Foreground(AppTheme.Background).Background(lipgloss.Color("15")).Bold(false)
-	}
+	s := DefaultTableStyles()
 
 	qTable.SetStyles(s)
 	mTable.SetStyles(s)
 	cTable.SetStyles(s)
 	conTable.SetStyles(s)
 
+	addrCols := []table.Column{
+		{Title: "Name", Width: 28},
+		{Title: "Routing Types", Width: 18},
+		{Title: fmt.Sprintf("%11s", "Queue Count"), Width: 11},
+		{Title: fmt.Sprintf("%13s", "Message Count"), Width: 13},
+		{Title: fmt.Sprintf("%21s", "Address Limit Percent"), Width: 21},
+		{Title: "Paging", Width: 8},
+		{Title: fmt.Sprintf("%12s", "Address Size"), Width: 12},
+	}
+	addrTable := table.New(table.WithColumns(addrCols), table.WithFocused(true))
+	addrTable.SetStyles(s)
+
+	var r ViewRenderer
+	if uc != nil && strings.ToLower(uc.BrokerType()) == "artemis" {
+		r = &ArtemisRenderer{}
+	} else {
+		r = &ClassicRenderer{}
+	}
+
 	return &AppModel{
 		uc:               uc,
+		renderer:         r,
 		refreshInterval:  interval,
 		host:             host,
 		env:              strings.ToUpper(env),
-		viewStats:        false,
+		viewStats:        viewStats,
 		readOnly:         readOnly,
+		startTime:        time.Now(),
 		lastUpdated:      time.Now(),
 		queueTable:       qTable,
 		msgTable:         mTable,
 		connectionsTable: cTable,
 		consumersTable:   conTable,
+		addressesTable:   addrTable,
 		currentState:     stateList,
 		selectedMessages: make(map[string]bool),
+		defaultTTL:       defaultTTL,
 	}
 }
 
+func (m *AppModel) isModalState() bool {
+	switch m.currentState {
+	case stateCreateQueue, stateSendTo, stateMoveMessage, stateConfirmDelete, stateSearch, stateConfirmMultiDelete, stateConfirmPurge, stateTimeDeletePopup:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *AppModel) ActiveTab() ArtemisTab {
+	return m.activeTab
+}
+
+func (m *AppModel) SetActiveTab(tab ArtemisTab) {
+	m.activeTab = tab
+}
+
+func (m *AppModel) JVMStats() domain.JVMStats {
+	return m.jvmStats
+}
+
 func (m *AppModel) Init() tea.Cmd {
-	initCmds := []tea.Cmd{m.tickRefresh(), m.fetchQueues(), m.fetchBrokerInfo(), m.fetchBrokerStats(), m.fetchConnections()}
+	m.isFetching = true
+	initCmds := []tea.Cmd{m.tickRefresh(), m.fetchQueues(), m.fetchBrokerInfo(), m.fetchBrokerStats(), m.fetchJVMStats(), m.fetchConnections()}
 	return tea.Batch(initCmds...)
 }
 

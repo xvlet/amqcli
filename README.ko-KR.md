@@ -93,6 +93,7 @@ flowchart LR
 커스텀 탭을 통해 Homebrew로 매우 간단하게 설치 및 업그레이드할 수 있습니다:
 ```bash
 brew tap xvlet/amqcli
+brew trust xvlet/amqcli
 brew install amqcli
 ```
 

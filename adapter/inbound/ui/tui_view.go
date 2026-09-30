@@ -42,6 +42,10 @@ func (m *AppModel) View() string {
 				cyanStyle(storeStr),
 				dimPipe,
 				cyanStyle(fmt.Sprintf("Temp %d%%", m.brokerStats.TempPercentUsage)))
+
+			heapStr, threadStr, fdStr := FormatJVMStats(m.jvmStats)
+			jvmLine := cyanStyle(fmt.Sprintf("JVM Runtime: %s%s%s%s%s", heapStr, dimPipe, threadStr, dimPipe, fdStr))
+			topUsageLeft = lipgloss.JoinVertical(lipgloss.Right, topUsageLeft, jvmLine)
 		}
 	}
 
@@ -67,6 +71,11 @@ func (m *AppModel) View() string {
 		logoText += lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colors[i])).Render(l + " ")
 	}
 
+	topNav := ""
+	if m.renderer != nil {
+		topNav = m.renderer.RenderTopNav(m)
+	}
+
 	wrapHeader := func(left string) string {
 		leftWidth := lipgloss.Width(left)
 		logoWidth := lipgloss.Width(logoText)
@@ -75,6 +84,9 @@ func (m *AppModel) View() string {
 			space = 0
 		}
 		headerLine := lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", space), logoText)
+		if topNav != "" {
+			return "\n" + topNav + "\n\n" + headerLine
+		}
 		return "\n" + headerLine
 	}
 
@@ -140,11 +152,17 @@ func (m *AppModel) View() string {
 	}
 
 	if m.currentState == stateList {
-		subHeader := lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
-			y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe, y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe, y("U"), dimPipe, y("o")))
+		var subHeader string
+		var tableBox string
 
-		// Use global contentW dimension
-		tableBox := lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+		if m.renderer != nil {
+			subHeader = m.renderer.RenderSubMenu(m)
+			tableBox = m.renderer.RenderBody(m, contentW)
+		} else {
+			subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
+				y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe, y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe, y("U"), dimPipe, y("o")))
+			tableBox = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+		}
 
 		return lipgloss.JoinVertical(lipgloss.Left, wrapHeader(subHeader), tableBox, footerOk)
 	}

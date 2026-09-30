@@ -4,6 +4,12 @@ import "time"
 
 // Queue represents an ActiveMQ Queue and its statistics
 type Queue struct {
+	Address            string
+	RoutingType        string
+	Durable            bool
+	Filter             string
+	MaxConsumers       int
+	PurgeOnNoConsumers bool
 	Name               string
 	Pending            int64 // Number Of Pending Messages
 	Consumers          int64 // Number Of Consumers
@@ -49,6 +55,24 @@ type QueueDetail struct {
 	StoreMessageSize   int64
 	AverageBlockedTime float64
 	Consumers          []Consumer
+
+	// Artemis specific metadata
+	Address            string
+	RoutingType        string
+	Durable            bool
+	Temporary          bool
+	Filter             string
+	MaxConsumers       int
+	PurgeOnNoConsumers bool
+	Exclusive          bool
+	NonDestructive     bool
+	GroupRebalance     bool
+	RingSize           int64
+	ForwardingAddress  string
+	DeadLetterAddress  string
+	ExpiryAddress      string
+	User               string
+	ScheduledCount     int64
 }
 
 // Consumer represents a client connected to a Queue
@@ -91,11 +115,27 @@ type BrokerStats struct {
 }
 
 type JVMStats struct {
-	HeapMemoryUsed    int64
-	HeapMemoryMax     int64
-	NonHeapMemoryUsed int64
-	ThreadCount       int
-	PeakThreadCount   int
+	HeapMemoryUsed          int64
+	HeapMemoryMax           int64
+	NonHeapMemoryUsed       int64
+	ThreadCount             int
+	PeakThreadCount         int
+	OpenFileDescriptorCount int64
+	MaxFileDescriptorCount  int64
+	AvailableProcessors     int
+	SystemLoadAverage       float64
+	LoadedClassCount        int
+}
+
+// Address represents an Artemis Address
+type Address struct {
+	Name                string
+	RoutingTypes        []string
+	BoundQueues         int
+	Messages            int64
+	AddressLimitPercent int
+	Paging              bool
+	AddressSize         int64
 }
 
 type Topic struct {
@@ -109,8 +149,10 @@ type Topic struct {
 type QueueRepository interface {
 	GetBrokerStats() (BrokerStats, error)
 	GetBrokerInfo() (string, error)
+	BrokerType() string
 	GetJVMStats() (JVMStats, error)
 	GetQueues() ([]Queue, error)
+	GetAddresses() ([]Address, error)
 	GetTopics() ([]Topic, error)
 	GetQueueDetail(name string) (*QueueDetail, error)
 	GetConnections() ([]Connection, error)

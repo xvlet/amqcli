@@ -27,12 +27,12 @@ build: clean
 	@UNAME_S=`uname -s`; \
 	if [ "$$UNAME_S" = "AIX" ]; then SH_PATH="/bin/ksh"; else SH_PATH="/bin/bash"; fi; \
 	echo "#!$$SH_PATH" > $(STAGING_DIR)/run_amqcli.sh; \
-	if [ -n "$(MQ_HOST)" ]; then echo "export MQ_HOST=\"$(MQ_HOST)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_USER)" ]; then echo "export MQ_USER=\"$(MQ_USER)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_PASS)" ]; then echo "export MQ_PASS=\"$(MQ_PASS)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_STOMP_PORT)" ]; then echo "export MQ_STOMP_PORT=\"$(MQ_STOMP_PORT)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_AMQP_PORT)" ]; then echo "export MQ_AMQP_PORT=\"$(MQ_AMQP_PORT)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_WEB_PORT)" ]; then echo "export MQ_WEB_PORT=\"$(MQ_WEB_PORT)\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_HOST)" ]; then echo "export MQ_HOST=\"\$${MQ_HOST:-$(MQ_HOST)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_USER)" ]; then echo "export MQ_USER=\"\$${MQ_USER:-$(MQ_USER)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_PASS)" ]; then echo "export MQ_PASS=\"\$${MQ_PASS:-$(MQ_PASS)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_STOMP_PORT)" ]; then echo "export MQ_STOMP_PORT=\"\$${MQ_STOMP_PORT:-$(MQ_STOMP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_AMQP_PORT)" ]; then echo "export MQ_AMQP_PORT=\"\$${MQ_AMQP_PORT:-$(MQ_AMQP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
+	if [ -n "$(MQ_WEB_PORT)" ]; then echo "export MQ_WEB_PORT=\"\$${MQ_WEB_PORT:-$(MQ_WEB_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	echo './$(BINARY_NAME) "$$@"' >> $(STAGING_DIR)/run_amqcli.sh; \
 	chmod +x $(STAGING_DIR)/run_amqcli.sh
 	@echo "Build successful. Finalizing build directory..."; \

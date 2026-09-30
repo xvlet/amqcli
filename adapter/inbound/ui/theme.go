@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+)
 
 type Theme struct {
 	Primary    lipgloss.Color
@@ -18,8 +22,8 @@ type Theme struct {
 }
 
 var AppTheme = Theme{
-	Primary:    lipgloss.Color("#c6a0f6"), // Pink/Purple (Headers)
-	Secondary:  lipgloss.Color("#8aadf4"), // Blue (Focus)
+	Primary:    lipgloss.Color("#7dc4e4"), // Sapphire Blue (Headers, Section Titles)
+	Secondary:  lipgloss.Color("#8aadf4"), // Blue (Focus, Selection Highlight)
 	Success:    lipgloss.Color("#a6da95"), // Green (Connected, Success)
 	Warning:    lipgloss.Color("208"),     // Orange/Yellow (Warnings)
 	Error:      lipgloss.Color("#ed8796"), // Red (Disconnected, Error)
@@ -28,6 +32,29 @@ var AppTheme = Theme{
 	Text:       lipgloss.Color("#cad3f5"), // White/Light Gray (Normal text)
 	MutedText:  lipgloss.Color("#8087a2"), // Darker Gray (Hints, Unfocused)
 	Highlight:  lipgloss.Color("14"),      // Bright Cyan (Search highlights)
-	Background: lipgloss.Color("#181926"), // Dark Base (Buttons, etc.)
-	ActiveItem: lipgloss.Color("#eed49f"), // Yellow (Active selection)
+	Background: lipgloss.Color("#181926"), // Dark Base (Buttons, Selected Row Text)
+	ActiveItem: lipgloss.Color("#eed49f"), // Yellow (Active selection key hints)
+}
+
+// DefaultTableStyles returns unified, professional table styles across Classic and Artemis.
+func DefaultTableStyles() table.Styles {
+	detectedProfile := lipgloss.ColorProfile()
+	appBorder := lipgloss.NormalBorder()
+	if detectedProfile == termenv.Ascii {
+		appBorder = lipgloss.Border{
+			Top: "-", Bottom: "-", Left: "|", Right: "|",
+			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
+		}
+	}
+
+	s := table.DefaultStyles()
+	s.Header = s.Header.BorderStyle(appBorder).BorderForeground(AppTheme.Border).BorderBottom(true).Bold(false)
+
+	isHighColor := (detectedProfile == termenv.ANSI256 || detectedProfile == termenv.TrueColor)
+	if isHighColor {
+		s.Selected = s.Selected.Foreground(AppTheme.Background).Background(AppTheme.Secondary).Bold(false)
+	} else {
+		s.Selected = s.Selected.Foreground(AppTheme.Background).Background(lipgloss.Color("15")).Bold(false)
+	}
+	return s
 }

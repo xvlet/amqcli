@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xvlet/amqcli/config"
@@ -22,11 +23,24 @@ var (
 )
 
 type JolokiaClient struct {
-	url        string
-	username   string
-	password   string
-	brokerName string
-	client     *http.Client
+	url          string
+	username     string
+	password     string
+	brokerNameMu sync.RWMutex
+	brokerName   string
+	client       *http.Client
+}
+
+func (j *JolokiaClient) getBrokerName() string {
+	j.brokerNameMu.RLock()
+	defer j.brokerNameMu.RUnlock()
+	return j.brokerName
+}
+
+func (j *JolokiaClient) setBrokerName(name string) {
+	j.brokerNameMu.Lock()
+	defer j.brokerNameMu.Unlock()
+	j.brokerName = name
 }
 
 func NewJolokiaClient(cfg config.ActiveMQConfig) *JolokiaClient {
@@ -43,8 +57,22 @@ func NewJolokiaClient(cfg config.ActiveMQConfig) *JolokiaClient {
 		url = fmt.Sprintf("http://%s:%s/api/jolokia", host, webPort)
 	}
 
+	maxDepth := cfg.Jmx.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 10
+	}
+	maxCollectionSize := cfg.Jmx.MaxCollectionSize
+	if maxCollectionSize <= 0 {
+		maxCollectionSize = 10000
+	}
+
 	if !strings.Contains(url, "?") {
-		url += "?maxDepth=10&maxCollectionSize=10000&maxObjects=10000"
+		url += fmt.Sprintf("?maxDepth=%d&maxCollectionSize=%d&maxObjects=%d", maxDepth, maxCollectionSize, maxCollectionSize)
+	}
+
+	timeout := cfg.Timeouts.Jolokia
+	if timeout <= 0 {
+		timeout = 10 * time.Second
 	}
 
 	return &JolokiaClient{
@@ -53,7 +81,7 @@ func NewJolokiaClient(cfg config.ActiveMQConfig) *JolokiaClient {
 		password:   cfg.Password,
 		brokerName: "localhost", // default fallback
 		client: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
@@ -225,10 +253,20 @@ func (j *JolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 			Type:  "read",
 			Mbean: "java.lang:type=Threading",
 		},
+		{
+			Type:  "read",
+			Mbean: "java.lang:type=OperatingSystem",
+		},
 	}
 
-	b, _ := json.Marshal(batchReq)
-	req, _ := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b))
+	b, err := json.Marshal(batchReq)
+	if err != nil {
+		return stats, err
+	}
+	req, err := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b))
+	if err != nil {
+		return stats, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if parts := strings.Split(j.url, "/api/jolokia"); len(parts) > 0 {
 		req.Header.Set("Origin", parts[0])
@@ -285,10 +323,27 @@ func (j *JolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 			if peak, ok := r.Value["PeakThreadCount"].(float64); ok {
 				stats.PeakThreadCount = int(peak)
 			}
+		case "java.lang:type=OperatingSystem":
+			if openFD, ok := r.Value["OpenFileDescriptorCount"]; ok {
+				val := parseValInt64(openFD)
+				if val > 0 {
+					stats.OpenFileDescriptorCount = val
+				}
+			}
+			if maxFD, ok := r.Value["MaxFileDescriptorCount"]; ok {
+				val := parseValInt64(maxFD)
+				if val > 0 {
+					stats.MaxFileDescriptorCount = val
+				}
+			}
 		}
 	}
 
 	return stats, nil
+}
+
+func (j *JolokiaClient) BrokerType() string {
+	return "classic"
 }
 
 func (j *JolokiaClient) GetBrokerInfo() (string, error) {
@@ -464,11 +519,11 @@ func (j *JolokiaClient) GetQueues() ([]domain.Queue, error) {
 
 		if name != "" {
 			// Extract brokerName if not already set or "localhost"
-			if j.brokerName == "localhost" || j.brokerName == "" {
+			if j.getBrokerName() == "localhost" || j.getBrokerName() == "" {
 				parts := strings.Split(k, ",")
 				for _, p := range parts {
 					if strings.HasPrefix(p, "brokerName=") {
-						j.brokerName = strings.TrimPrefix(p, "brokerName=")
+						j.setBrokerName(strings.TrimPrefix(p, "brokerName="))
 						break
 					}
 				}
@@ -637,36 +692,38 @@ func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 
 	// Fetch RemoteAddresses
 	if len(batchReqs) > 0 {
-		b, _ := json.Marshal(batchReqs)
-		req, _ := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b))
-		req.Header.Set("Content-Type", "application/json")
-		req.SetBasicAuth(j.username, j.password)
-		if // #nosec G704 -- internal http client
-		resp, err := j.client.Do(req); err == nil {
-			defer func() { _ = resp.Body.Close() }()
-			if body, err := io.ReadAll(resp.Body); err == nil {
-				var batchResults []struct {
-					Request struct {
-						Mbean string `json:"mbean"`
-					} `json:"request"`
-					Value string `json:"value"`
-				}
-				if err := json.Unmarshal(body, &batchResults); err == nil {
-					remoteAddrMap := make(map[string]string)
-					for _, res := range batchResults {
-						remoteAddrMap[res.Request.Mbean] = res.Value
-					}
-					for i, c := range consumers {
-						for _, props := range result.Value {
-							if props["ClientId"] == c.ClientID && props["ConnectionId"] == c.ConnectionID {
-								if conn, ok := props["Connection"].(map[string]interface{}); ok {
-									if objName, ok := conn["objectName"].(string); ok {
-										if addr, exists := remoteAddrMap[objName]; exists {
-											consumers[i].RemoteAddress = addr
+		if b, mErr := json.Marshal(batchReqs); mErr == nil {
+			if req, rErr := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b)); rErr == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.SetBasicAuth(j.username, j.password)
+				if // #nosec G704 -- internal http client
+				resp, err := j.client.Do(req); err == nil {
+					defer func() { _ = resp.Body.Close() }()
+					if body, err := io.ReadAll(resp.Body); err == nil {
+						var batchResults []struct {
+							Request struct {
+								Mbean string `json:"mbean"`
+							} `json:"request"`
+							Value string `json:"value"`
+						}
+						if err := json.Unmarshal(body, &batchResults); err == nil {
+							remoteAddrMap := make(map[string]string)
+							for _, res := range batchResults {
+								remoteAddrMap[res.Request.Mbean] = res.Value
+							}
+							for i, c := range consumers {
+								for _, props := range result.Value {
+									if props["ClientId"] == c.ClientID && props["ConnectionId"] == c.ConnectionID {
+										if conn, ok := props["Connection"].(map[string]interface{}); ok {
+											if objName, ok := conn["objectName"].(string); ok {
+												if addr, exists := remoteAddrMap[objName]; exists {
+													consumers[i].RemoteAddress = addr
+												}
+											}
 										}
+										break
 									}
 								}
-								break
 							}
 						}
 					}
@@ -685,7 +742,7 @@ func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 }
 
 func (j *JolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail, error) {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, name)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), name)
 
 	// 1. Fetch Queue Attributes
 	reqData := JolokiaRequest{
@@ -749,7 +806,7 @@ func (j *JolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail, error)
 	// 2. Fetch Consumers for this Queue
 	// org.apache.activemq:type=Broker,brokerName=localhost,endpoint=Consumer,destinationType=Queue,destinationName=TEST,consumerId=*
 	// Added ,* at the end to match MBeans that have additional properties like clientId
-	consumerPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Queue,destinationName=%s,consumerId=*,*", j.brokerName, name)
+	consumerPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Queue,destinationName=%s,consumerId=*,*", j.getBrokerName(), name)
 	consReq := JolokiaRequest{
 		Type:  "read",
 		Mbean: consumerPattern,
@@ -826,32 +883,33 @@ func (j *JolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail, error)
 
 		// Execute Batch Request for RemoteAddresses
 		if len(batchReqs) > 0 {
-			b, _ := json.Marshal(batchReqs)
-			req, _ := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b))
-			req.Header.Set("Content-Type", "application/json")
-			if parts := strings.Split(j.url, "/api/jolokia"); len(parts) > 0 {
-				req.Header.Set("Origin", parts[0])
-			}
-			if j.username != "" && j.password != "" {
-				req.SetBasicAuth(j.username, j.password)
-			}
-			// #nosec G704 -- The URL is intentionally provided by the user via CLI config to connect to their own broker.
-			// #nosec G704 -- internal http client
-			resp, err := j.client.Do(req)
-			if err == nil {
-				defer func() { _ = resp.Body.Close() }()
-				var batchResp []struct {
-					Value string `json:"value"`
-				}
-				if body, err := io.ReadAll(resp.Body); err == nil {
-					if err := json.Unmarshal(body, &batchResp); err == nil && len(batchResp) == len(batchEntries) {
-						// Use the tracked mbean->consumerIndex mapping for correct assignment
-						for i, r := range batchResp {
-							idx := batchEntries[i].consumerIndex
-							if idx < len(qd.Consumers) {
-								qd.Consumers[idx].RemoteAddress = strings.TrimPrefix(r.Value, "tcp://")
+			if b, err := json.Marshal(batchReqs); err == nil {
+				if req, err := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b)); err == nil {
+					req.Header.Set("Content-Type", "application/json")
+					if parts := strings.Split(j.url, "/api/jolokia"); len(parts) > 0 {
+						req.Header.Set("Origin", parts[0])
+					}
+					if j.username != "" && j.password != "" {
+						req.SetBasicAuth(j.username, j.password)
+					}
+					// #nosec G704 -- The URL is intentionally provided by the user via CLI config to connect to their own broker.
+					resp, err := j.client.Do(req)
+					if err == nil {
+						var batchResp []struct {
+							Value string `json:"value"`
+						}
+						if body, err := io.ReadAll(resp.Body); err == nil {
+							if err := json.Unmarshal(body, &batchResp); err == nil && len(batchResp) == len(batchEntries) {
+								// Use the tracked mbean->consumerIndex mapping for correct assignment
+								for i, r := range batchResp {
+									idx := batchEntries[i].consumerIndex
+									if idx < len(qd.Consumers) {
+										qd.Consumers[idx].RemoteAddress = strings.TrimPrefix(r.Value, "tcp://")
+									}
+								}
 							}
 						}
+						_ = resp.Body.Close()
 					}
 				}
 			}
@@ -946,7 +1004,7 @@ func formatDuration(d time.Duration) string {
 func (j *JolokiaClient) CreateQueue(name string) error {
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.brokerName),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.getBrokerName()),
 		Operation: "addQueue",
 		Arguments: []interface{}{name},
 	}
@@ -957,7 +1015,7 @@ func (j *JolokiaClient) CreateQueue(name string) error {
 func (j *JolokiaClient) DeleteQueue(name string) error {
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.brokerName),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.getBrokerName()),
 		Operation: "removeQueue",
 		Arguments: []interface{}{name},
 	}
@@ -966,7 +1024,7 @@ func (j *JolokiaClient) DeleteQueue(name string) error {
 }
 
 func (j *JolokiaClient) PurgeQueue(name string) error {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, name)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), name)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -988,7 +1046,7 @@ func (j *JolokiaClient) SetAttribute(mbean string, attribute string, value inter
 }
 
 func (j *JolokiaClient) RemoveMessage(queueName string, messageID string) error {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), queueName)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -1000,7 +1058,7 @@ func (j *JolokiaClient) RemoveMessage(queueName string, messageID string) error 
 }
 
 func (j *JolokiaClient) MoveMessage(queueName string, messageID string, destQueue string) error {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), queueName)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -1012,7 +1070,7 @@ func (j *JolokiaClient) MoveMessage(queueName string, messageID string, destQueu
 }
 
 func (j *JolokiaClient) CopyMessage(queueName string, messageID string, destQueue string) error {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), queueName)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -1024,7 +1082,7 @@ func (j *JolokiaClient) CopyMessage(queueName string, messageID string, destQueu
 }
 
 func (j *JolokiaClient) RetryMessage(queueName string, messageID string) error {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.brokerName, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), queueName)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -1033,4 +1091,8 @@ func (j *JolokiaClient) RetryMessage(queueName string, messageID string) error {
 	}
 	_, err := j.doRequest(reqData)
 	return err
+}
+
+func (j *JolokiaClient) GetAddresses() ([]domain.Address, error) {
+	return []domain.Address{}, nil
 }

@@ -19,9 +19,11 @@ func (m *AppModel) updateTimeDeletePopup(msg tea.Msg) (tea.Model, tea.Cmd) {
 				timeStr := m.timeDeleteVal + m.timeDeleteUnit
 				err := m.uc.DeleteMessagesByTime(m.selectedQueue, timeStr)
 				if err != nil {
+					m.err = err
 					m.currentState = stateMessageList
 					return m, nil
 				}
+				m.err = nil
 				m.currentState = stateMessageList
 				return m, m.fetchMessages()
 			case 2:

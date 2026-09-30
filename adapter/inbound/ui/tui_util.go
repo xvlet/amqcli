@@ -21,8 +21,9 @@ func (m *AppModel) recalculateTableWidths() {
 	}
 
 	// 1. Queue Table Resizing
-	// Max cap at 46 so UUID queue names (36 chars) fit completely without creating huge empty gaps in fullscreen
-	if !m.viewStats {
+	if m.renderer != nil {
+		m.renderer.SetQueueTableColumns(m, innerUsableWidth)
+	} else if !m.viewStats {
 		// 5 columns: Name + 4 fixed metrics (12 chars each = 48) + 5*2 cell padding (10) = 58 fixed overhead
 		qNameW := innerUsableWidth - 58 - 2
 		if qNameW > 46 {
@@ -273,4 +274,11 @@ func stripProtocol(s string) string {
 		return s[6:]
 	}
 	return s
+}
+
+func safePercent(used, max int64) float64 {
+	if max <= 0 {
+		return 0
+	}
+	return float64(used) / float64(max) * 100.0
 }

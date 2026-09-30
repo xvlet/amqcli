@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/xvlet/amqcli/adapter/inbound/ui"
 	"github.com/xvlet/amqcli/adapter/outbound/activemq"
@@ -26,7 +27,12 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("amqcli version %s\n", Version)
+		ver := config.Version
+		if ver == "" {
+			ver = Version
+		}
+		fmt.Printf("amqcli version %s\n", ver)
+		fmt.Printf("(Docs & Homepage: https://amqcli.pages.dev/)\n")
 		return
 	}
 
@@ -52,7 +58,7 @@ func main() {
 	}
 
 	// 3. Initialize UseCases
-	uc := usecase.NewActiveMQUseCase(queueRepo, msgRepo, cfg.Encoding)
+	uc := usecase.NewActiveMQUseCase(queueRepo, msgRepo, cfg.Encoding, mqConfig.Messaging.TempQueuePrefix)
 
 	// 4. Determine ReadOnly state (Flag overrides config)
 	isReadOnly := mqConfig.ReadOnly
@@ -62,8 +68,21 @@ func main() {
 		}
 	})
 
-	// 5. Initialize TUI
-	model := ui.NewAppModel(uc, cfg.RefreshInterval, mqConfig.StompURL, *env, isReadOnly)
+	// 5. Initialize TUI based on detected broker type (separate call stacks)
+	connEndpoint := mqConfig.StompURL
+	if mqConfig.Protocol == "amqp" {
+		connEndpoint = mqConfig.AmqpURL
+	}
+	if connEndpoint == "" {
+		connEndpoint = mqConfig.Host
+	}
+
+	var model tea.Model
+	if strings.EqualFold(uc.BrokerType(), "artemis") {
+		model = ui.NewArtemisAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats)
+	} else {
+		model = ui.NewClassicAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats)
+	}
 	p := tea.NewProgram(model, tea.WithAltScreen())
 
 	// 6. Run application

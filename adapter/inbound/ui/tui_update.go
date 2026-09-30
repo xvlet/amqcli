@@ -17,9 +17,22 @@ import (
 )
 
 func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if _, ok := msg.(tea.KeyMsg); ok {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		if keyMsg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
 		if m.err != nil && (strings.Contains(m.err.Error(), "read-only") || strings.Contains(m.err.Error(), "snapshot") || strings.Contains(m.err.Error(), "aborting") || strings.Contains(m.err.Error(), "queue name did not match")) {
 			m.err = nil
+		}
+		if !m.isModalState() {
+			switch keyMsg.String() {
+			case "1", "2", "3", "4":
+				if m.renderer != nil {
+					if cmd, handled := m.renderer.HandleNavigationKey(m, keyMsg.String()); handled {
+						return m, cmd
+					}
+				}
+			}
 		}
 	}
 
@@ -47,23 +60,44 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case error:
 		m.err = msg
-		return m, m.tickRefresh() // Keep tick alive even after error so recovery is automatic
+		m.isFetching = false
+		return m, nil // Crucial: Do NOT call tickRefresh() here! tickMsg already manages the tick loop.
 	case tickMsg:
+		nextTickCmd := m.tickRefresh()
+
 		if m.err != nil && (strings.Contains(m.err.Error(), "read-only") || strings.Contains(m.err.Error(), "snapshot") || strings.Contains(m.err.Error(), "aborting") || strings.Contains(m.err.Error(), "queue name did not match")) {
 			m.err = nil
 		}
+
+		if m.isFetching {
+			return m, nextTickCmd
+		}
+
+		m.isFetching = true
 		switch m.currentState {
 		case stateList:
-			cmds := []tea.Cmd{m.fetchQueues(), m.tickRefresh(), m.fetchBrokerStats(), m.fetchConnections()}
+			if m.activeTab == TabRuntime {
+				return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats(), nextTickCmd)
+			}
+			if m.activeTab == TabArtemisJMX && m.selectedQueue != "" {
+				return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), nextTickCmd, m.fetchBrokerStats())
+			}
+			if m.activeTab == TabJMX {
+				return m, tea.Batch(m.fetchBrokerStats(), nextTickCmd)
+			}
+			cmds := []tea.Cmd{m.fetchQueues(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections()}
 			return m, tea.Batch(cmds...)
+		case stateAddresses:
+			return m, tea.Batch(m.fetchAddresses(), nextTickCmd, m.fetchBrokerStats())
 		case stateMessageList:
-			return m, tea.Batch(m.fetchMessages(), m.tickRefresh(), m.fetchBrokerStats(), m.fetchConnections())
+			return m, tea.Batch(m.fetchMessages(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		case stateQueueInfo:
-			return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.tickRefresh(), m.fetchBrokerStats(), m.fetchConnections())
+			return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		case stateConnections:
-			return m, tea.Batch(m.fetchConnections(), m.tickRefresh(), m.fetchBrokerStats())
+			return m, tea.Batch(m.fetchConnections(), nextTickCmd, m.fetchBrokerStats())
 		default:
-			return m, tea.Batch(m.tickRefresh(), m.fetchBrokerStats(), m.fetchConnections())
+			m.isFetching = false
+			return m, tea.Batch(nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		}
 	case snapshotSavedMsg:
 		if msg.err != nil {
@@ -78,9 +112,42 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case brokerStatsMsg:
+		m.lastUpdated = time.Now()
 		m.brokerStats = domain.BrokerStats(msg)
 		return m, nil
+	case jvmStatsMsg:
+		m.lastUpdated = time.Now()
+		m.jvmStats = domain.JVMStats(msg)
+		return m, nil
+	case []domain.Address:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.addresses = msg
+		addrRows := make([]table.Row, len(msg))
+		for i, a := range msg {
+			rTypes := "[]"
+			if len(a.RoutingTypes) > 0 {
+				quoted := make([]string, len(a.RoutingTypes))
+				for idx, rt := range a.RoutingTypes {
+					quoted[idx] = fmt.Sprintf("%q", rt)
+				}
+				rTypes = fmt.Sprintf("[%s]", strings.Join(quoted, ", "))
+			}
+			addrRows[i] = table.Row{
+				a.Name,
+				rTypes,
+				fmt.Sprintf("%11d", a.BoundQueues),
+				fmt.Sprintf("%13d", a.Messages),
+				fmt.Sprintf("%21d", a.AddressLimitPercent),
+				fmt.Sprintf("%t", a.Paging),
+				fmt.Sprintf("%12d", a.AddressSize),
+			}
+		}
+		m.addressesTable.SetRows(addrRows)
+		return m, nil
 	case []domain.Queue:
+		m.isFetching = false
 		m.err = nil
 		m.lastUpdated = time.Now()
 		m.queues = msg
@@ -88,6 +155,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.queueTable.SetRows(rows)
 		return m, nil
 	case *domain.QueueDetail:
+		m.isFetching = false
 		m.err = nil
 		m.lastUpdated = time.Now()
 		m.selectedQueueDetail = msg
@@ -116,6 +184,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case []domain.Connection:
+		m.isFetching = false
 		m.err = nil
 		m.lastUpdated = time.Now()
 		m.connections = msg
@@ -140,6 +209,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connectionsTable.SetRows(rows)
 		return m, nil
 	case []domain.Message:
+		m.isFetching = false
 		m.err = nil
 		if m.currentState == stateMessageList || m.currentState == stateMessageDetail {
 			m.lastUpdated = time.Now()
@@ -260,6 +330,8 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateQueueInfo(msg)
 	case stateConnections:
 		return m.updateConnections(msg)
+	case stateAddresses:
+		return m.updateAddresses(msg)
 	}
 
 	return m, nil
@@ -287,8 +359,14 @@ func (m *AppModel) updateConfirmDelete(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.selectedMessages = make(map[string]bool)
 
 					return m, func() tea.Msg {
+						var errs []error
 						for _, id := range targets {
-							_ = m.uc.DeleteMessage(m.selectedQueue, id)
+							if err := m.uc.DeleteMessage(m.selectedQueue, id); err != nil {
+								errs = append(errs, err)
+							}
+						}
+						if len(errs) > 0 {
+							return fmt.Errorf("failed to delete %d of %d messages: %v", len(errs), len(targets), errs[len(errs)-1])
 						}
 						return m.fetchMessages()()
 					}
@@ -333,10 +411,41 @@ func (m *AppModel) updateConfirmDelete(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if m.renderer != nil {
+			if cmd, handled := m.renderer.HandleNavigationKey(m, msg.String()); handled {
+				return m, cmd
+			}
+		}
+
 		switch msg.String() {
 		case "ctrl+c", "q":
 			return m, tea.Quit
+		case "esc":
+			if m.activeTab != TabArtemis {
+				m.activeTab = TabArtemis
+				return m, m.fetchQueues()
+			}
+		case "r", "R":
+			switch m.activeTab {
+			case TabRuntime:
+				return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats())
+			case TabArtemisJMX:
+				if m.selectedQueue != "" {
+					return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.fetchBrokerStats())
+				}
+				return m, m.fetchBrokerStats()
+			case TabJMX:
+				return m, m.fetchBrokerStats()
+			default:
+				if m.currentState == stateAddresses {
+					return m, m.fetchAddresses()
+				}
+				return m, tea.Batch(m.fetchQueues(), m.fetchBrokerStats())
+			}
 		case "enter":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if row := m.queueTable.SelectedRow(); row != nil {
 				m.selectedQueue = row[0]
 				m.currentState = stateMessageList
@@ -346,6 +455,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.fetchMessages()
 			}
 		case "c", "C", "alt+c":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if m.readOnly {
 				m.err = fmt.Errorf("read-only mode is active")
 				return m, nil
@@ -354,6 +466,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.popupForm = NewFormModel("Create Queue", []string{"Queue Name"})
 			return m, m.popupForm.Init()
 		case "s", "S", "alt+s":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if m.readOnly {
 				m.err = fmt.Errorf("read-only mode is active")
 				return m, nil
@@ -365,6 +480,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.popupForm.Init()
 			}
 		case "p", "P", "alt+p":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if m.readOnly {
 				m.err = fmt.Errorf("read-only mode is active")
 				return m, nil
@@ -376,6 +494,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.popupForm.Init()
 			}
 		case "d", "D", "alt+d":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if m.readOnly {
 				m.err = fmt.Errorf("read-only mode is active")
 				return m, nil
@@ -387,6 +508,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.popupForm.Init()
 			}
 		case "i", "I":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			if row := m.queueTable.SelectedRow(); row != nil {
 				m.selectedQueue = row[0]
 				m.currentState = stateQueueInfo
@@ -395,6 +519,9 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.fetchQueueDetail(m.selectedQueue)
 			}
 		case "u", "U":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			m.viewStats = !m.viewStats
 			m.updateQueueTableColumns()
 			m.queueTable.SetRows(m.buildQueueRows(m.queues)) // update rows immediately to prevent column length panic
@@ -403,9 +530,15 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.fetchQueues()
 		case "o", "O":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			m.err = fmt.Errorf("generating full diagnostic snapshot")
 			return m, m.takeFullSnapshot()
 		case "n", "N":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
 			m.currentState = stateConnections
 			m.connections = nil
 			return m, m.fetchConnections()
@@ -639,7 +772,7 @@ func (m *AppModel) updatePopup(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.fetchQueues()()
 			}
 		} else if m.currentState == stateSendTo && len(vals) == 3 {
-			ttl := 30 * time.Second
+			ttl := m.defaultTTL
 			if vals[1] != "" {
 				if t, err := time.ParseDuration(vals[1] + "s"); err == nil {
 					ttl = t
@@ -778,12 +911,33 @@ func (m *AppModel) updateConnections(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *AppModel) updateAddresses(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "q":
+			return m, tea.Quit
+		case "esc":
+			m.currentState = stateList
+			return m, nil
+		case "r", "R":
+			return m, m.fetchAddresses()
+		}
+	}
+	var cmd tea.Cmd
+	m.addressesTable, cmd = m.addressesTable.Update(msg)
+	return m, cmd
+}
+
 func (m *AppModel) updateQueueTableColumns() {
 	m.queueTable.SetRows([]table.Row{}) // Temporarily clear rows to prevent panic during SetColumns
 	m.recalculateTableWidths()
 }
 
 func (m *AppModel) buildQueueRows(queues []domain.Queue) []table.Row {
+	if m.renderer != nil {
+		return m.renderer.BuildQueueRows(m, queues)
+	}
 	rows := make([]table.Row, len(queues))
 	termEnv := strings.ToLower(os.Getenv("TERM"))
 	langEnv := strings.ToLower(os.Getenv("LANG"))

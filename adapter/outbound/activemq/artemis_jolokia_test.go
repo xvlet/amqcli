@@ -131,7 +131,33 @@ func TestArtemisJolokiaClient_AllOperations(t *testing.T) {
 			return
 		}
 
-		// 8. Exec operations (createQueue, destroyQueue, removeAllMessages, etc.)
+		// 8. Addresses List
+		if req.Type == "read" && req.Mbean == "org.apache.activemq.artemis:broker=*,component=addresses,address=*" {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"artemis-broker\",component=addresses,address=\"ORDER.QUEUE\"": {
+						"Address": "ORDER.QUEUE",
+						"RoutingTypes": ["ANYCAST"],
+						"QueueNames": ["ORDER.QUEUE"],
+						"NumberOfMessages": 50,
+						"AddressSize": 20480,
+						"IsPaging": false
+					},
+					"org.apache.activemq.artemis:broker=\"artemis-broker\",component=addresses,address=\"EVENTS.TOPIC\"": {
+						"Address": "EVENTS.TOPIC",
+						"RoutingTypes": "MULTICAST",
+						"QueueNames": ["EVENTS.TOPIC", "EVENTS.SUB1"],
+						"NumberOfMessages": 100,
+						"AddressSize": 40960,
+						"IsPaging": true
+					}
+				}
+			}`))
+			return
+		}
+
+		// 9. Exec operations (createQueue, destroyQueue, removeAllMessages, etc.)
 		if req.Type == "exec" {
 			_, _ = w.Write([]byte(`{"status": 200, "value": true}`))
 			return
@@ -205,7 +231,19 @@ func TestArtemisJolokiaClient_AllOperations(t *testing.T) {
 		t.Fatalf("GetQueueDetail failed: %v, qd: %+v", err, qd)
 	}
 
-	// Test 9: Management Operations
+	// Test 9: GetAddresses
+	addresses, err := client.GetAddresses()
+	if err != nil || len(addresses) != 2 {
+		t.Fatalf("GetAddresses failed: %v, addresses: %+v", err, addresses)
+	}
+	if addresses[0].Name != "EVENTS.TOPIC" || addresses[0].BoundQueues != 2 || !addresses[0].Paging {
+		t.Errorf("Unexpected address 0: %+v", addresses[0])
+	}
+	if addresses[1].Name != "ORDER.QUEUE" || addresses[1].BoundQueues != 1 || addresses[1].Messages != 50 {
+		t.Errorf("Unexpected address 1: %+v", addresses[1])
+	}
+
+	// Test 10: Management Operations
 	if err := client.CreateQueue("NEW.QUEUE"); err != nil {
 		t.Errorf("CreateQueue failed: %v", err)
 	}
@@ -255,5 +293,232 @@ func TestFactory_DetectQueueRepository(t *testing.T) {
 	}
 	if _, ok := repo.(*ArtemisJolokiaClient); !ok {
 		t.Errorf("Expected *ArtemisJolokiaClient type, got %T", repo)
+	}
+}
+
+func TestArtemisJolokiaClient_GetAddressesAndQueueDetailEdgeCases(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		// Queue detail with string numbers and string booleans
+		if req.Type == "read" && strings.Contains(req.Mbean, "subcomponent=queues") {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"artemis\",component=addresses,address=\"TEST.ADDR\",subcomponent=queues,routing-type=\"anycast\",queue=\"CUSTOM.Q\"": {
+						"MessageCount": "100",
+						"ConsumerCount": "2",
+						"MessagesAdded": "500",
+						"MessagesAcknowledged": "400",
+						"DeliveringCount": "5",
+						"MessagesExpired": "1",
+						"PersistentSize": "20480",
+						"Address": "TEST.ADDR",
+						"RoutingType": "ANYCAST",
+						"Durable": "true",
+						"Temporary": "false",
+						"Filter": "type = 'vip'",
+						"MaxConsumers": "5",
+						"PurgeOnNoConsumers": "true",
+						"Exclusive": "true",
+						"NonDestructive": "false",
+						"GroupRebalance": "true",
+						"RingSize": "10000",
+						"ForwardingAddress": "FWD.ADDR",
+						"DeadLetterAddress": "DLQ.ADDR",
+						"ExpiryAddress": "EXP.ADDR",
+						"User": "admin",
+						"ScheduledCount": "3"
+					}
+				}
+			}`))
+			return
+		}
+
+		// Addresses with string numbers and string representation of arrays
+		if req.Type == "read" && strings.Contains(req.Mbean, "component=addresses,address=*") {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"artemis\",component=addresses,address=\"CUSTOM.ADDR\"": {
+						"Address": "CUSTOM.ADDR",
+						"RoutingTypes": "[ANYCAST, MULTICAST]",
+						"QueueNames": "q1, q2, q3",
+						"NumberOfMessages": "250",
+						"AddressSize": "1048576",
+						"IsPaging": "true"
+					}
+				}
+			}`))
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status": 200, "value": {}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+
+	// Test GetAddresses with string types and array representations
+	addrs, err := client.GetAddresses()
+	if err != nil || len(addrs) != 1 {
+		t.Fatalf("GetAddresses failed: %v, addrs: %+v", err, addrs)
+	}
+	a := addrs[0]
+	if a.Name != "CUSTOM.ADDR" || len(a.RoutingTypes) != 2 || a.BoundQueues != 3 || a.Messages != 250 || a.AddressSize != 1048576 || !a.Paging {
+		t.Errorf("Unexpected Address: %+v", a)
+	}
+
+	// Test GetQueueDetail with string conversions
+	qd, err := client.GetQueueDetail("CUSTOM.Q")
+	if err != nil {
+		t.Fatalf("GetQueueDetail failed: %v", err)
+	}
+	if qd.QueueSize != 100 || qd.ConsumerCount != 2 || qd.EnqueueCount != 500 || qd.DequeueCount != 400 || qd.InFlightCount != 5 || qd.ExpiredCount != 1 || qd.StoreMessageSize != 20480 || !qd.Durable || qd.Temporary || qd.Filter != "type = 'vip'" || qd.MaxConsumers != 5 || !qd.PurgeOnNoConsumers || !qd.Exclusive || !qd.GroupRebalance || qd.RingSize != 10000 || qd.ForwardingAddress != "FWD.ADDR" || qd.ScheduledCount != 3 {
+		t.Errorf("Unexpected QueueDetail: %+v", qd)
+	}
+
+	// Test GetQueues with string conversions
+	qs, err := client.GetQueues()
+	if err != nil || len(qs) != 1 {
+		t.Fatalf("GetQueues failed: %v, qs: %+v", err, qs)
+	}
+	if qs[0].Name != "CUSTOM.Q" || qs[0].Pending != 100 || qs[0].Consumers != 2 || qs[0].Enqueued != 500 || qs[0].Dequeued != 400 || !qs[0].Durable {
+		t.Errorf("Unexpected Queue from GetQueues: %+v", qs[0])
+	}
+}
+
+func TestArtemisJolokiaClient_DispatchCountAndMemoryFallbacks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		if req.Type == "read" && strings.Contains(req.Mbean, "subcomponent=queues") {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"artemis\",component=addresses,address=\"TEST.ADDR\",subcomponent=queues,routing-type=\"anycast\",queue=\"DISPATCH.Q\"": {
+						"MessageCount": 50,
+						"MessagesDispatched": 350,
+						"MemoryUsageBytes": 65536,
+						"FilterString": "color = 'blue'",
+						"MessagesScheduled": 4,
+						"Owner": "app-user",
+						"FwdAddress": "FWD.TARGET",
+						"DLA": "DLQ.TARGET"
+					}
+				}
+			}`))
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status": 200, "value": {}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+
+	// Test GetQueueDetail extracts DispatchCount and fallbacks
+	qd, err := client.GetQueueDetail("DISPATCH.Q")
+	if err != nil {
+		t.Fatalf("GetQueueDetail failed: %v", err)
+	}
+	if qd.DispatchCount != 350 {
+		t.Errorf("expected DispatchCount = 350, got %d", qd.DispatchCount)
+	}
+	if qd.MemoryUsageBytes != 65536 {
+		t.Errorf("expected MemoryUsageBytes = 65536, got %d", qd.MemoryUsageBytes)
+	}
+	if qd.Filter != "color = 'blue'" {
+		t.Errorf("expected Filter = 'color = 'blue'', got %q", qd.Filter)
+	}
+	if qd.ScheduledCount != 4 {
+		t.Errorf("expected ScheduledCount = 4, got %d", qd.ScheduledCount)
+	}
+	if qd.User != "app-user" {
+		t.Errorf("expected User = 'app-user', got %q", qd.User)
+	}
+	if qd.ForwardingAddress != "FWD.TARGET" {
+		t.Errorf("expected ForwardingAddress = 'FWD.TARGET', got %q", qd.ForwardingAddress)
+	}
+	if qd.DeadLetterAddress != "DLQ.TARGET" {
+		t.Errorf("expected DeadLetterAddress = 'DLQ.TARGET', got %q", qd.DeadLetterAddress)
+	}
+
+	// Test GetQueues extracts DispatchCount
+	qs, err := client.GetQueues()
+	if err != nil || len(qs) != 1 {
+		t.Fatalf("GetQueues failed: %v, qs: %+v", err, qs)
+	}
+	if qs[0].DispatchCount != 350 {
+		t.Errorf("expected Queue DispatchCount = 350, got %d", qs[0].DispatchCount)
+	}
+}
+
+func TestParseValHelpers_AllTypes(t *testing.T) {
+	// Test parseValInt64
+	if parseValInt64(float64(42)) != 42 {
+		t.Errorf("expected 42 from float64")
+	}
+	if parseValInt64(float32(42)) != 42 {
+		t.Errorf("expected 42 from float32")
+	}
+	if parseValInt64(int64(42)) != 42 {
+		t.Errorf("expected 42 from int64")
+	}
+	if parseValInt64(int(42)) != 42 {
+		t.Errorf("expected 42 from int")
+	}
+	if parseValInt64(int32(42)) != 42 {
+		t.Errorf("expected 42 from int32")
+	}
+	if parseValInt64(json.Number("42")) != 42 {
+		t.Errorf("expected 42 from json.Number")
+	}
+	if parseValInt64(" 42 ") != 42 {
+		t.Errorf("expected 42 from string")
+	}
+	if parseValInt64("invalid") != 0 {
+		t.Errorf("expected 0 from invalid string")
+	}
+	if parseValInt64(nil) != 0 {
+		t.Errorf("expected 0 from nil")
+	}
+
+	// Test parseValBool
+	if !parseValBool(true) {
+		t.Errorf("expected true from bool")
+	}
+	if parseValBool(false) {
+		t.Errorf("expected false from bool")
+	}
+	if !parseValBool(1) {
+		t.Errorf("expected true from int 1")
+	}
+	if parseValBool(0) {
+		t.Errorf("expected false from int 0")
+	}
+	if !parseValBool(int64(1)) {
+		t.Errorf("expected true from int64 1")
+	}
+	if !parseValBool(float64(1.0)) {
+		t.Errorf("expected true from float64 1.0")
+	}
+	if !parseValBool("true") || !parseValBool("TRUE") || !parseValBool(" True ") {
+		t.Errorf("expected true from string 'true'")
+	}
+	if parseValBool("false") || parseValBool("0") || parseValBool("random") {
+		t.Errorf("expected false from other strings")
 	}
 }

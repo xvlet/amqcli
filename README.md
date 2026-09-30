@@ -93,6 +93,7 @@ You can install `amqcli` using one of the following methods.
 You can easily install or upgrade `amqcli` using Homebrew via our custom tap:
 ```bash
 brew tap xvlet/amqcli
+brew trust xvlet/amqcli
 brew install amqcli
 ```
 
@@ -139,32 +140,75 @@ docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:la
 
 ### 1. Configuration (`config.yml`)
 
-`amqcli` uses a `config.yml` file to manage different environments (e.g., `dev`, `prod`). Place `config.yml` in the same directory as the executable, or create `~/.amqcli.yml` as a global fallback. The tool also automatically checks standard paths like `/etc/amqcli/config.yml` and Homebrew directories.
+`amqcli` uses a `config.yml` file to manage global settings and environment profiles (e.g., `dev`, `prod`). The CLI automatically searches for configuration in the following order:
+1. File specified via `--config <path>` or local `./config.yml`
+2. User configuration: `~/.config/amqcli/config.yml` (or `$XDG_CONFIG_HOME/amqcli/config.yml`), `%APPDATA%\amqcli\config.yml` on Windows, or `~/.amqcli.yml`
+3. System directories: `/etc/amqcli/config.yml`, `/opt/homebrew/etc/amqcli/config.yml`, `/usr/local/etc/amqcli/config.yml`
 
 ```yaml
-# Example config.yml
-refresh_interval: 1s
-encoding: utf-8
+# ==============================================================================
+# AMQCLI Configuration
+# ==============================================================================
+
+# [Global] Global UI and system defaults
+global:
+  refresh_interval: 1s          # TUI auto-refresh interval (default: 1s)
+  encoding: "utf-8"             # Message body decoding charset ("utf-8", "iso-8859-1", "shift_jis", "gbk", "cp949", etc.)
+  view_stats: false             # Show broker/JVM metrics on top by default
+
+# [Environments] Target broker environment profiles
 environments:
   dev:
-    broker_type: "auto" # "auto", "classic", or "artemis" (default: auto)
-    protocol: "stomp"   # "stomp" or "amqp"
+    # 1. Connection (Broker connection parameters)
+    broker_type: "auto"         # Broker type: "auto", "classic", "artemis"
+    protocol: "stomp"           # Messaging protocol: "stomp" or "amqp"
     host: "${MQ_HOST:-127.0.0.1}"
-    stomp_port: "61613" # optional (default: 61613)
-    web_port: "8161"    # optional (default: 8161)
     username: "${MQ_USER:-admin}"
     password: "${MQ_PASS:-admin}"
-    readonly: false
+    readonly: false             # Read-only mode (blocks message send/delete/purge)
+
+    # 2. Ports & Paths
+    ports:
+      stomp: "61613"            # STOMP port (default: 61613)
+      amqp: "5672"              # AMQP 1.0 port (default: 5672)
+      web: "8161"               # Web console port (default: 8161)
+
+    # 3. Timeouts (Network and protocol operation timeouts)
+    timeouts:
+      jolokia: 10s              # Jolokia HTTP request timeout
+      probe: 2s                 # Broker type auto-detection probe timeout
+      stomp_receive: 2s         # STOMP message receive timeout
+      stomp_delete: 1s          # STOMP message purge/delete timeout
+      amqp_session: 5s          # AMQP session open/close timeout
+      amqp_receive: 2s          # AMQP message receive timeout
+
+    # 4. Messaging & Queue Operations
+    messaging:
+      default_ttl: 30s          # Default message TTL when sending
+      browse_limit: 1000        # Messages fetched per batch
+      stomp_prefetch: 10000     # STOMP activemq.prefetchSize header value
+      temp_queue_prefix: "CLI.TEMP." # Temporary queue prefix for large payload reads
+
+    # 5. JMX & Jolokia Tuning
+    jmx:
+      max_depth: 10             # Jolokia maxDepth
+      max_collection_size: 10000 # Jolokia maxCollectionSize
+
   prod:
     broker_type: "auto"
     protocol: "amqp"
     host: "10.0.0.5"
-    amqp_port: "5672"   # optional (default: 5672)
-    web_port: "8161"    # optional (default: 8161)
-    username: "admin"
-    password: "prod-password"
     readonly: true
+    ports:
+      stomp: "61613"
+      amqp: "5672"
+      web: "8161"
+    timeouts:
+      amqp_session: 10s
+      amqp_receive: 3s
 ```
+
+*(Note: Legacy flat configuration fields such as `stomp_port`, `jolokia_timeout`, etc., remain fully backward compatible.)*
 
 > 💡 **Environment Variable Substitution**
 > You can use the `${ENV_VAR:-default_value}` syntax within `config.yml`.
@@ -194,12 +238,13 @@ environments:
 - `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End` : Navigate items and pages (Vim-style supported).
 - `Enter` : Select / Browse Queue / View Message Details.
 - `Space` : Multi-select messages in the message list.
+- `c` : Copy Message Payload to Clipboard (in Message Details).
 - `C` : Create Queue.
 - `S` : Send Message.
 - `P` : Purge Queue (or open Time-based Delete in Message List).
-- `D` : Delete Queue / Selected Messages.
+- `d` / `D` : Delete Selected Message(s) / Purge Queue.
 - `M` : Move Message (in Message Details).
-- `R` : Retry Message (in Message Details, useful for DLQ).
+- `R` : Retry Message (in Message Details, useful for DLQ) / Refresh.
 - `I` : View Queue Info & Statistics.
 - `N` : View active Connections.
 - `U` : Toggle System Usage (Memory/Disk/CPU).

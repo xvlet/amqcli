@@ -15,6 +15,10 @@ type mockQueueRepo struct {
 func (m *mockQueueRepo) GetBrokerStats() (domain.BrokerStats, error) {
 	return domain.BrokerStats{TotalEnqueueCount: 100}, nil
 }
+func (m *mockQueueRepo) BrokerType() string {
+	return "classic"
+}
+
 func (m *mockQueueRepo) GetBrokerInfo() (string, error) {
 	return "Apache ActiveMQ Artemis 2.33.0", nil
 }
@@ -98,5 +102,62 @@ func TestActiveMQUseCase_ArtemisAndClassic(t *testing.T) {
 	fullBody, err := uc.GetFullMessageBody("QUEUE.1", "1")
 	if err != nil || fullBody != "test message content" {
 		t.Fatalf("GetFullMessageBody failed: %v, got %s", err, fullBody)
+	}
+
+	bType := uc.BrokerType()
+	if bType != "classic" {
+		t.Fatalf("BrokerType failed, expected classic, got %s", bType)
+	}
+
+	addresses, err := uc.GetAddresses()
+	if err != nil || len(addresses) != 0 {
+		t.Fatalf("GetAddresses failed: %v", err)
+	}
+}
+
+func (m *mockQueueRepo) GetAddresses() ([]domain.Address, error) {
+	return []domain.Address{}, nil
+}
+
+func TestDecodeMessageBody(t *testing.T) {
+	// UTF-8 passthrough
+	if res := decodeMessageBody("Hello world", "utf-8"); res != "Hello world" {
+		t.Errorf("expected Hello world, got %s", res)
+	}
+	if res := decodeMessageBody("Hello world", ""); res != "Hello world" {
+		t.Errorf("expected Hello world, got %s", res)
+	}
+
+	// EUC-KR / CP949: "안녕하세요" in EUC-KR bytes
+	euckrBytes := []byte{0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4}
+	if res := decodeMessageBody(string(euckrBytes), "cp949"); res != "안녕하세요" {
+		t.Errorf("cp949 decoding failed: got %s", res)
+	}
+	if res := decodeMessageBody(string(euckrBytes), "euc-kr"); res != "안녕하세요" {
+		t.Errorf("euc-kr decoding failed: got %s", res)
+	}
+
+	// Shift_JIS: "こんにちは" in Shift_JIS bytes: 82 b1 82 f1 82 c9 82 bf 82 cd
+	sjisBytes := []byte{0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd}
+	if res := decodeMessageBody(string(sjisBytes), "shift_jis"); res != "こんにちは" {
+		t.Errorf("shift_jis decoding failed: got %s", res)
+	}
+
+	// GBK: "你好" in GBK bytes: c4 e3 ba c3
+	gbkBytes := []byte{0xc4, 0xe3, 0xba, 0xc3}
+	if res := decodeMessageBody(string(gbkBytes), "gbk"); res != "你好" {
+		t.Errorf("gbk decoding failed: got %s", res)
+	}
+
+	// ISO-8859-1: "Café" where 'é' is 0xe9
+	isoBytes := []byte{'C', 'a', 'f', 0xe9}
+	if res := decodeMessageBody(string(isoBytes), "iso-8859-1"); res != "Café" {
+		t.Errorf("iso-8859-1 decoding failed: got %s", res)
+	}
+
+	// Unknown encoding should fallback to returning raw body
+	unknownBytes := "unknown-raw-content"
+	if res := decodeMessageBody(unknownBytes, "nonexistent-charset-123"); res != unknownBytes {
+		t.Errorf("unknown charset should pass through raw body, got %s", res)
 	}
 }

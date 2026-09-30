@@ -20,7 +20,7 @@ main() {
     OS="$(uname -s)"
     case "$OS" in
         Linux)  os="linux" ;;
-        Darwin) os="macos" ;;
+        Darwin) os="darwin" ;;
         AIX)    os="aix" ;;
         *)      err "unsupported OS: $OS" ;;
     esac

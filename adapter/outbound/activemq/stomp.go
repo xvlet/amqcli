@@ -28,16 +28,41 @@ func generateActiveMQMessageID() string {
 }
 
 type StompClient struct {
-	url      string
-	username string
-	password string
+	url            string
+	username       string
+	password       string
+	receiveTimeout time.Duration
+	deleteTimeout  time.Duration
+	prefetchSize   int
+	browseLimit    int
 }
 
 func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
+	recvTimeout := cfg.Timeouts.StompReceive
+	if recvTimeout <= 0 {
+		recvTimeout = 2 * time.Second
+	}
+	delTimeout := cfg.Timeouts.StompDelete
+	if delTimeout <= 0 {
+		delTimeout = 1 * time.Second
+	}
+	prefetch := cfg.Messaging.StompPrefetch
+	if prefetch <= 0 {
+		prefetch = 10000
+	}
+	bLimit := cfg.Messaging.BrowseLimit
+	if bLimit <= 0 {
+		bLimit = 1000
+	}
+
 	return &StompClient{
-		url:      cfg.StompURL,
-		username: cfg.Username,
-		password: cfg.Password,
+		url:            cfg.StompURL,
+		username:       cfg.Username,
+		password:       cfg.Password,
+		receiveTimeout: recvTimeout,
+		deleteTimeout:  delTimeout,
+		prefetchSize:   prefetch,
+		browseLimit:    bLimit,
 	}
 }
 
@@ -46,8 +71,26 @@ func (s *StompClient) connect() (*stomp.Conn, error) {
 		stomp.ConnOpt.Login(s.username, s.password),
 		stomp.ConnOpt.AcceptVersion(stomp.V12),
 		stomp.ConnOpt.Host(s.url),
+		stomp.ConnOpt.HeartBeat(10*time.Second, 10*time.Second),
+		stomp.ConnOpt.MsgSendTimeout(5 * time.Second),
 	}
 	return stomp.Dial("tcp", s.url, opts...)
+}
+
+func buildSendOpts(correlationID string, msgID string, ttl time.Duration) []func(*frame.Frame) error {
+	opts := []func(*frame.Frame) error{
+		stomp.SendOpt.Header("JMSCorrelationID", correlationID),
+		stomp.SendOpt.Header("correlation-id", correlationID),
+		stomp.SendOpt.Header("message-id", msgID),
+		stomp.SendOpt.Header("persistent", "true"),
+	}
+
+	if ttl > 0 {
+		expiresAt := time.Now().Add(ttl).UnixMilli()
+		opts = append(opts, stomp.SendOpt.Header("expires", strconv.FormatInt(expiresAt, 10)))
+	}
+
+	return opts
 }
 
 func (s *StompClient) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
@@ -57,22 +100,14 @@ func (s *StompClient) SendMessage(queueName string, correlationID string, ttl ti
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	expiresAt := time.Now().Add(ttl).UnixMilli()
 	msgID := generateActiveMQMessageID()
-
-	opts := []func(*frame.Frame) error{
-		stomp.SendOpt.Header("JMSCorrelationID", correlationID),
-		stomp.SendOpt.Header("correlation-id", correlationID),
-		stomp.SendOpt.Header("message-id", msgID),
-		stomp.SendOpt.Header("expires", strconv.FormatInt(expiresAt, 10)),
-		stomp.SendOpt.Header("persistent", "true"),
-	}
+	opts := buildSendOpts(correlationID, msgID, ttl)
 
 	return conn.Send("/queue/"+queueName, "text/plain", []byte(body), opts...)
 }
 
 func (s *StompClient) BrowseQueue(queueName string) ([]domain.Message, error) {
-	return s.BrowseQueueWithPagination(queueName, 1000, "")
+	return s.BrowseQueueWithPagination(queueName, s.browseLimit, "")
 }
 
 func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, selector string) ([]domain.Message, error) {
@@ -85,7 +120,7 @@ func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, sel
 	// ActiveMQ extension: browser:true allows browsing without consuming
 	headers := []func(*frame.Frame) error{
 		stomp.SubscribeOpt.Header("browser", "true"),
-		stomp.SubscribeOpt.Header("activemq.prefetchSize", "10000"),
+		stomp.SubscribeOpt.Header("activemq.prefetchSize", strconv.Itoa(s.prefetchSize)),
 	}
 	if selector != "" {
 		headers = append(headers, stomp.SubscribeOpt.Header("selector", selector))
@@ -98,7 +133,8 @@ func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, sel
 	defer func() { _ = sub.Unsubscribe() }()
 
 	var messages []domain.Message
-	timeout := time.After(2 * time.Second)
+	timer := time.NewTimer(s.receiveTimeout)
+	defer timer.Stop()
 
 	count := 0
 Loop:
@@ -142,9 +178,15 @@ Loop:
 			}
 			messages = append(messages, m)
 			count++
-			// Reset timeout on each message, wait up to 2s for next message
-			timeout = time.After(2 * time.Second)
-		case <-timeout:
+			// Reset timer on each message, wait up to receiveTimeout for next message
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(s.receiveTimeout)
+		case <-timer.C:
 			break Loop
 		}
 	}
@@ -154,7 +196,7 @@ Loop:
 
 func (s *StompClient) BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]domain.Message, error) {
 	selector := fmt.Sprintf("JMSCorrelationID = '%s'", correlationID)
-	return s.BrowseQueueWithPagination(queueName, 1000, selector)
+	return s.BrowseQueueWithPagination(queueName, s.browseLimit, selector)
 }
 
 func (s *StompClient) DeleteMessagesByCorrelationID(queueName string, correlationID string) error {
@@ -177,15 +219,27 @@ func (s *StompClient) DeleteMessagesBySelector(queueName string, selector string
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 
+	timer := time.NewTimer(s.deleteTimeout)
+	defer timer.Stop()
+
 	for {
 		select {
 		case msg := <-sub.C:
 			if msg != nil && msg.Err == nil {
-				_ = conn.Ack(msg)
+				if ackErr := conn.Ack(msg); ackErr != nil {
+					return ackErr
+				}
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(s.deleteTimeout)
 			} else {
 				return nil
 			}
-		case <-time.After(1 * time.Second):
+		case <-timer.C:
 			return nil
 		}
 	}
@@ -209,14 +263,16 @@ func (s *StompClient) ConsumeMessageDestructive(queueName string) (string, error
 	case msg := <-sub.C:
 		if msg != nil && msg.Err == nil {
 			// Acknowledge to delete it
-			_ = conn.Ack(msg)
+			if ackErr := conn.Ack(msg); ackErr != nil {
+				return "", ackErr
+			}
 			return string(msg.Body), nil
 		}
 		if msg != nil {
 			return "", msg.Err
 		}
 		return "", fmt.Errorf("subscription channel closed without message")
-	case <-time.After(2 * time.Second):
+	case <-time.After(s.receiveTimeout):
 		return "", fmt.Errorf("timeout waiting for message to appear in %s", queueName)
 	}
 }

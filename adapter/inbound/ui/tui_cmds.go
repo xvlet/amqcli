@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
-	"github.com/xvlet/amqcli/domain"
 	"os"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/xvlet/amqcli/config"
+	"github.com/xvlet/amqcli/domain"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -154,8 +156,8 @@ func (m *AppModel) takeFullSnapshot() tea.Cmd {
 		title := "A M Q C L I   D I A G N O S T I C   S N A P S H O T"
 		_, _ = fmt.Fprintf(f, "│%31s%s%31s│\n", "", title, "")
 		_, _ = fmt.Fprintf(f, "├%s┤\n", boxLine)
-		_, _ = fmt.Fprintf(f, "│ Date & Time     : %-93s │\n", time.Now().Format("2006-01-02 15:04:05 KST"))
-		_, _ = fmt.Fprintf(f, "│ amqcli Version  : %-93s │\n", "v0.1.0")
+		_, _ = fmt.Fprintf(f, "│ Date & Time     : %-93s │\n", time.Now().Format("2006-01-02 15:04:05 MST"))
+		_, _ = fmt.Fprintf(f, "│ amqcli Version  : %-93s │\n", config.Version)
 		_, _ = fmt.Fprintf(f, "│ Target Broker   : %-93s │\n", m.host)
 		_, _ = fmt.Fprintf(f, "│ AMQ Version     : %-93s │\n", strings.TrimSpace(brokerInfo))
 		_, _ = fmt.Fprintf(f, "│ Broker Uptime   : %-93s │\n", brokerStats.Uptime)
@@ -287,8 +289,8 @@ func (m *AppModel) takeQueueSnapshot() tea.Cmd {
 		padRight := 113 - len(title) - padLeft
 		_, _ = fmt.Fprintf(f, "│%s%s%s│\n", strings.Repeat(" ", padLeft), title, strings.Repeat(" ", padRight))
 		_, _ = fmt.Fprintf(f, "├%s┤\n", boxLine)
-		_, _ = fmt.Fprintf(f, "│ Date & Time     : %-93s │\n", time.Now().Format("2006-01-02 15:04:05 KST"))
-		_, _ = fmt.Fprintf(f, "│ amqcli Version  : %-93s │\n", "v0.1.0")
+		_, _ = fmt.Fprintf(f, "│ Date & Time     : %-93s │\n", time.Now().Format("2006-01-02 15:04:05 MST"))
+		_, _ = fmt.Fprintf(f, "│ amqcli Version  : %-93s │\n", config.Version)
 		_, _ = fmt.Fprintf(f, "│ Target Broker   : %-93s │\n", m.host)
 		_, _ = fmt.Fprintf(f, "│ AMQ Version     : %-93s │\n", strings.TrimSpace(brokerInfo))
 		_, _ = fmt.Fprintf(f, "│ Broker Uptime   : %-93s │\n", brokerStats.Uptime)
@@ -381,5 +383,27 @@ func (m *AppModel) takeQueueSnapshot() tea.Cmd {
 		_, _ = fmt.Fprintln(f, "")
 
 		return snapshotSavedMsg{err: nil, filename: filename}
+	}
+}
+
+type jvmStatsMsg domain.JVMStats
+
+func (m *AppModel) fetchJVMStats() tea.Cmd {
+	return func() tea.Msg {
+		stats, err := m.uc.GetJVMStats()
+		if err != nil {
+			return jvmStatsMsg(domain.JVMStats{})
+		}
+		return jvmStatsMsg(stats)
+	}
+}
+
+func (m *AppModel) fetchAddresses() tea.Cmd {
+	return func() tea.Msg {
+		addrs, err := m.uc.GetAddresses()
+		if err != nil {
+			return err
+		}
+		return addrs
 	}
 }

@@ -55,8 +55,17 @@ func DetectQueueRepository(cfg config.ActiveMQConfig) (domain.QueueRepository, s
 		}
 	}
 
+	probeTimeout := cfg.Timeouts.Probe
+	if probeTimeout <= 0 {
+		probeTimeout = 2 * time.Second
+	}
 	probeClient := &http.Client{
-		Timeout: 2 * time.Second,
+		Timeout: probeTimeout,
+	}
+
+	jolokiaTimeout := cfg.Timeouts.Jolokia
+	if jolokiaTimeout <= 0 {
+		jolokiaTimeout = 10 * time.Second
 	}
 
 	for _, rawURL := range candidateURLs {
@@ -66,7 +75,7 @@ func DetectQueueRepository(cfg config.ActiveMQConfig) (domain.QueueRepository, s
 		artemisClient := NewArtemisJolokiaClient(artemisCfg)
 		artemisClient.client = probeClient
 		if info, err := artemisClient.GetBrokerInfo(); err == nil && info != "" {
-			artemisClient.client = &http.Client{Timeout: 10 * time.Second}
+			artemisClient.client = &http.Client{Timeout: jolokiaTimeout}
 			return artemisClient, "artemis"
 		}
 
@@ -76,7 +85,7 @@ func DetectQueueRepository(cfg config.ActiveMQConfig) (domain.QueueRepository, s
 		classicClient := NewJolokiaClient(classicCfg)
 		classicClient.client = probeClient
 		if info, err := classicClient.GetBrokerInfo(); err == nil && info != "" {
-			classicClient.client = &http.Client{Timeout: 10 * time.Second}
+			classicClient.client = &http.Client{Timeout: jolokiaTimeout}
 			return classicClient, "classic"
 		}
 	}

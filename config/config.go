@@ -3,34 +3,91 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
-	"strings"
 )
 
 var Version = "v0.0.1" // Will be overridden by ldflags during build
 
+type GlobalConfig struct {
+	RefreshInterval time.Duration `yaml:"refresh_interval"`
+	Encoding        string        `yaml:"encoding"`
+	ViewStats       bool          `yaml:"view_stats"`
+}
+
 type Config struct {
-	RefreshInterval time.Duration             `yaml:"refresh_interval"`
-	Encoding        string                    `yaml:"encoding"`
+	RefreshInterval time.Duration             `yaml:"refresh_interval"` // Backward compatibility
+	Encoding        string                    `yaml:"encoding"`         // Backward compatibility
+	ViewStats       bool                      `yaml:"view_stats"`       // Backward compatibility
+	Global          GlobalConfig              `yaml:"global"`
 	Environments    map[string]ActiveMQConfig `yaml:"environments"`
 }
 
+type PortsConfig struct {
+	Stomp string `yaml:"stomp"`
+	Amqp  string `yaml:"amqp"`
+	Web   string `yaml:"web"`
+}
+
+type PathsConfig struct {
+	StompURL    string `yaml:"stomp_url"`
+	AmqpURL     string `yaml:"amqp_url"`
+	JolokiaURL  string `yaml:"jolokia_url"`
+	JolokiaPath string `yaml:"jolokia_path"`
+}
+
+type TimeoutsConfig struct {
+	Jolokia      time.Duration `yaml:"jolokia"`
+	Probe        time.Duration `yaml:"probe"`
+	StompReceive time.Duration `yaml:"stomp_receive"`
+	StompDelete  time.Duration `yaml:"stomp_delete"`
+	AmqpSession  time.Duration `yaml:"amqp_session"`
+	AmqpReceive  time.Duration `yaml:"amqp_receive"`
+}
+
+type MessagingConfig struct {
+	DefaultTTL      time.Duration `yaml:"default_ttl"`
+	BrowseLimit     int           `yaml:"browse_limit"`
+	StompPrefetch   int           `yaml:"stomp_prefetch"`
+	TempQueuePrefix string        `yaml:"temp_queue_prefix"`
+}
+
+type JmxConfig struct {
+	MaxDepth          int `yaml:"max_depth"`
+	MaxCollectionSize int `yaml:"max_collection_size"`
+}
+
 type ActiveMQConfig struct {
-	BrokerType  string `yaml:"broker_type"`  // "auto", "classic", or "artemis" (default "auto")
-	Protocol    string `yaml:"protocol"`     // "stomp" or "amqp"
-	Host        string `yaml:"host"`         // e.g. "1.234.25.133"
-	ReadOnly    bool   `yaml:"readonly"`     // environment specific readonly override
-	StompPort   string `yaml:"stomp_port"`   // default "61613"
-	AmqpPort    string `yaml:"amqp_port"`    // default "5672"
-	WebPort     string `yaml:"web_port"`     // default "8161"
-	StompURL    string `yaml:"stomp_url"`    // optional full override
-	AmqpURL     string `yaml:"amqp_url"`     // optional full override
-	JolokiaURL  string `yaml:"jolokia_url"`  // optional full override
-	JolokiaPath string `yaml:"jolokia_path"` // optional path override (e.g. "/console/jolokia")
-	Username    string `yaml:"username"`
-	Password    string `yaml:"password"` // #nosec G117 -- plain config field, not a leaked secret
+	BrokerType string `yaml:"broker_type"` // "auto", "classic", or "artemis" (default "auto")
+	Protocol   string `yaml:"protocol"`    // "stomp" or "amqp"
+	Host       string `yaml:"host"`        // e.g. "1.234.25.133"
+	ReadOnly   bool   `yaml:"readonly"`    // environment specific readonly override
+	Username   string `yaml:"username"`
+	Password   string `yaml:"password"` // #nosec G117 -- plain config field, not a leaked secret
+
+	// Grouped configurations
+	Ports     PortsConfig     `yaml:"ports"`
+	Paths     PathsConfig     `yaml:"paths"`
+	Timeouts  TimeoutsConfig  `yaml:"timeouts"`
+	Messaging MessagingConfig `yaml:"messaging"`
+	Jmx       JmxConfig       `yaml:"jmx"`
+
+	// Flat field backward compatibility
+	StompPort           string        `yaml:"stomp_port"`
+	AmqpPort            string        `yaml:"amqp_port"`
+	WebPort             string        `yaml:"web_port"`
+	StompURL            string        `yaml:"stomp_url"`
+	AmqpURL             string        `yaml:"amqp_url"`
+	JolokiaURL          string        `yaml:"jolokia_url"`
+	JolokiaPath         string        `yaml:"jolokia_path"`
+	JolokiaTimeout      time.Duration `yaml:"jolokia_timeout"`
+	StompReceiveTimeout time.Duration `yaml:"stomp_receive_timeout"`
+	StompDeleteTimeout  time.Duration `yaml:"stomp_delete_timeout"`
+	DefaultTTL          time.Duration `yaml:"default_ttl"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -38,21 +95,37 @@ func LoadConfig(path string) (*Config, error) {
 	var err error
 
 	// 1. Try reading the specified path (or "config.yml" from current directory)
-	// #nosec G304 -- config path is fixed or loaded from user's CLI argument
-	data, err = os.ReadFile(path)
+	// #nosec G304 G703 -- config path is fixed or loaded from user's CLI argument
+	data, err = os.ReadFile(filepath.Clean(path))
 	if err == nil {
 		return parseConfig(data)
 	}
 
 	homeDir, homeErr := os.UserHomeDir()
-	homeConfigPath := ""
-	if homeErr == nil {
-		homeConfigPath = homeDir + "/.amqcli.yml"
+
+	// Resolve XDG and OS-specific config paths
+	var xdgConfigPath string
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		xdgConfigPath = filepath.Join(xdg, "amqcli", "config.yml")
+	} else if homeErr == nil {
+		xdgConfigPath = filepath.Join(homeDir, ".config", "amqcli", "config.yml")
 	}
 
-	// 2. Check fallback locations
+	var appDataConfigPath string
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		appDataConfigPath = filepath.Join(appData, "amqcli", "config.yml")
+	}
+
+	homeDotPath := ""
+	if homeErr == nil {
+		homeDotPath = filepath.Join(homeDir, ".amqcli.yml")
+	}
+
+	// 2. Check fallback locations in standard priority order
 	fallbacks := []string{
-		homeConfigPath,
+		xdgConfigPath,
+		appDataConfigPath,
+		homeDotPath,
 		"/opt/homebrew/etc/amqcli/config.yml",
 		"/usr/local/etc/amqcli/config.yml",
 		"/home/linuxbrew/.linuxbrew/etc/amqcli/config.yml",
@@ -63,19 +136,30 @@ func LoadConfig(path string) (*Config, error) {
 		if fb == "" {
 			continue
 		}
-		// #nosec G304 -- fallback paths are hardcoded and safe
-		data, err = os.ReadFile(fb)
+		// #nosec G304 G703 -- fallback paths are predefined standard paths
+		data, err = os.ReadFile(filepath.Clean(fb))
 		if err == nil {
 			return parseConfig(data)
 		}
 	}
 
 	// 3. Create default template if it doesn't exist anywhere
-	if homeConfigPath != "" {
-		fmt.Printf("Config file not found. Creating default template at: %s\n", homeConfigPath)
-		createDefaultConfig(homeConfigPath)
-		// #nosec G304 -- config path is safe
-		data, err = os.ReadFile(homeConfigPath)
+	targetCreatePath := ""
+	if runtime.GOOS == "windows" && appDataConfigPath != "" {
+		targetCreatePath = appDataConfigPath
+	} else if xdgConfigPath != "" {
+		targetCreatePath = xdgConfigPath
+	} else if homeDotPath != "" {
+		targetCreatePath = homeDotPath
+	}
+
+	if targetCreatePath != "" {
+		fmt.Printf("Config file not found. Creating default template at: %s\n", targetCreatePath)
+		if writeErr := createDefaultConfig(targetCreatePath); writeErr != nil {
+			return nil, fmt.Errorf("failed to create default config at %s: %w", targetCreatePath, writeErr)
+		}
+		// #nosec G304 G703 -- config path is safe
+		data, err = os.ReadFile(filepath.Clean(targetCreatePath))
 		if err == nil {
 			return parseConfig(data)
 		}
@@ -89,15 +173,34 @@ func parseConfig(data []byte) (*Config, error) {
 	expandedData := os.Expand(string(data), expandEnvFunc)
 
 	cfg := &Config{
-		RefreshInterval: 3 * time.Second, // Default value
+		RefreshInterval: 1 * time.Second, // Default value
 		Encoding:        "utf-8",         // Default to utf-8
+		ViewStats:       false,           // Default to false
 	}
 
 	if err := yaml.Unmarshal([]byte(expandedData), cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 
-	// Derive URLs from host for each environment
+	// Align global settings
+	if cfg.Global.RefreshInterval > 0 {
+		cfg.RefreshInterval = cfg.Global.RefreshInterval
+	}
+	if cfg.Global.Encoding != "" {
+		cfg.Encoding = cfg.Global.Encoding
+	}
+	if cfg.Global.ViewStats {
+		cfg.ViewStats = true
+	}
+
+	if cfg.RefreshInterval <= 0 {
+		cfg.RefreshInterval = 1 * time.Second
+	}
+	if cfg.Encoding == "" {
+		cfg.Encoding = "utf-8"
+	}
+
+	// Derive and normalize URLs and settings for each environment
 	if cfg.Environments == nil {
 		cfg.Environments = make(map[string]ActiveMQConfig)
 	}
@@ -110,33 +213,145 @@ func parseConfig(data []byte) (*Config, error) {
 			if mq.Protocol == "" {
 				mq.Protocol = "stomp"
 			}
-			stompPort := mq.StompPort
+
+			// 1. Ports resolution (grouped vs flat vs default)
+			stompPort := mq.Ports.Stomp
+			if stompPort == "" {
+				stompPort = mq.StompPort
+			}
 			if stompPort == "" {
 				stompPort = "61613"
 			}
-			amqpPort := mq.AmqpPort
+			mq.Ports.Stomp = stompPort
+			mq.StompPort = stompPort
+
+			amqpPort := mq.Ports.Amqp
+			if amqpPort == "" {
+				amqpPort = mq.AmqpPort
+			}
 			if amqpPort == "" {
 				amqpPort = "5672"
 			}
-			webPort := mq.WebPort
+			mq.Ports.Amqp = amqpPort
+			mq.AmqpPort = amqpPort
+
+			webPort := mq.Ports.Web
+			if webPort == "" {
+				webPort = mq.WebPort
+			}
 			if webPort == "" {
 				webPort = "8161"
 			}
-			if mq.StompURL == "" {
-				mq.StompURL = fmt.Sprintf("%s:%s", mq.Host, stompPort)
+			mq.Ports.Web = webPort
+			mq.WebPort = webPort
+
+			// 2. Paths & URLs resolution
+			stompURL := mq.Paths.StompURL
+			if stompURL == "" {
+				stompURL = mq.StompURL
 			}
-			if mq.AmqpURL == "" {
-				mq.AmqpURL = fmt.Sprintf("amqp://%s:%s", mq.Host, amqpPort)
+			if stompURL == "" {
+				stompURL = fmt.Sprintf("%s:%s", mq.Host, stompPort)
 			}
-			if mq.JolokiaURL == "" {
-				if mq.JolokiaPath != "" {
-					mq.JolokiaURL = fmt.Sprintf("http://%s:%s%s", mq.Host, webPort, mq.JolokiaPath)
+			mq.Paths.StompURL = stompURL
+			mq.StompURL = stompURL
+
+			amqpURL := mq.Paths.AmqpURL
+			if amqpURL == "" {
+				amqpURL = mq.AmqpURL
+			}
+			if amqpURL == "" {
+				amqpURL = fmt.Sprintf("amqp://%s:%s", mq.Host, amqpPort)
+			}
+			mq.Paths.AmqpURL = amqpURL
+			mq.AmqpURL = amqpURL
+
+			jolokiaPath := mq.Paths.JolokiaPath
+			if jolokiaPath == "" {
+				jolokiaPath = mq.JolokiaPath
+			}
+			mq.Paths.JolokiaPath = jolokiaPath
+			mq.JolokiaPath = jolokiaPath
+
+			jolokiaURL := mq.Paths.JolokiaURL
+			if jolokiaURL == "" {
+				jolokiaURL = mq.JolokiaURL
+			}
+			if jolokiaURL == "" {
+				if jolokiaPath != "" {
+					jolokiaURL = fmt.Sprintf("http://%s:%s%s", mq.Host, webPort, jolokiaPath)
 				} else if strings.EqualFold(mq.BrokerType, "artemis") {
-					mq.JolokiaURL = fmt.Sprintf("http://%s:%s/console/jolokia", mq.Host, webPort)
+					jolokiaURL = fmt.Sprintf("http://%s:%s/console/jolokia", mq.Host, webPort)
 				} else if strings.EqualFold(mq.BrokerType, "classic") {
-					mq.JolokiaURL = fmt.Sprintf("http://%s:%s/api/jolokia", mq.Host, webPort)
+					jolokiaURL = fmt.Sprintf("http://%s:%s/api/jolokia", mq.Host, webPort)
 				}
 			}
+			mq.Paths.JolokiaURL = jolokiaURL
+			mq.JolokiaURL = jolokiaURL
+
+			// 3. Timeouts resolution
+			if mq.Timeouts.Jolokia == 0 {
+				mq.Timeouts.Jolokia = mq.JolokiaTimeout
+			}
+			if mq.Timeouts.Jolokia == 0 {
+				mq.Timeouts.Jolokia = 10 * time.Second
+			}
+			mq.JolokiaTimeout = mq.Timeouts.Jolokia
+
+			if mq.Timeouts.Probe == 0 {
+				mq.Timeouts.Probe = 2 * time.Second
+			}
+
+			if mq.Timeouts.StompReceive == 0 {
+				mq.Timeouts.StompReceive = mq.StompReceiveTimeout
+			}
+			if mq.Timeouts.StompReceive == 0 {
+				mq.Timeouts.StompReceive = 2 * time.Second
+			}
+			mq.StompReceiveTimeout = mq.Timeouts.StompReceive
+
+			if mq.Timeouts.StompDelete == 0 {
+				mq.Timeouts.StompDelete = mq.StompDeleteTimeout
+			}
+			if mq.Timeouts.StompDelete == 0 {
+				mq.Timeouts.StompDelete = 1 * time.Second
+			}
+			mq.StompDeleteTimeout = mq.Timeouts.StompDelete
+
+			if mq.Timeouts.AmqpSession == 0 {
+				mq.Timeouts.AmqpSession = 5 * time.Second
+			}
+			if mq.Timeouts.AmqpReceive == 0 {
+				mq.Timeouts.AmqpReceive = 2 * time.Second
+			}
+
+			// 4. Messaging & Limits resolution
+			if mq.Messaging.DefaultTTL == 0 {
+				mq.Messaging.DefaultTTL = mq.DefaultTTL
+			}
+			if mq.Messaging.DefaultTTL == 0 {
+				mq.Messaging.DefaultTTL = 30 * time.Second
+			}
+			mq.DefaultTTL = mq.Messaging.DefaultTTL
+
+			if mq.Messaging.BrowseLimit <= 0 {
+				mq.Messaging.BrowseLimit = 1000
+			}
+			if mq.Messaging.StompPrefetch <= 0 {
+				mq.Messaging.StompPrefetch = 10000
+			}
+			if mq.Messaging.TempQueuePrefix == "" {
+				mq.Messaging.TempQueuePrefix = "CLI.TEMP."
+			}
+
+			// 5. JMX resolution
+			if mq.Jmx.MaxDepth <= 0 {
+				mq.Jmx.MaxDepth = 10
+			}
+			if mq.Jmx.MaxCollectionSize <= 0 {
+				mq.Jmx.MaxCollectionSize = 10000
+			}
+
 			cfg.Environments[key] = mq
 		}
 	}
@@ -153,38 +368,67 @@ func expandEnvFunc(k string) string {
 		}
 		return val
 	}
-	val := os.Getenv(k)
-	if val == "" {
-		return "${" + k + "}"
-	}
-	return val
+	return os.Getenv(k)
 }
 
-func createDefaultConfig(path string) {
-	defaultTemplate := `refresh_interval: 3s
-encoding: "utf-8"
+func createDefaultConfig(path string) error {
+	defaultTemplate := `# ==============================================================================
+# AMQCLI Configuration
+# ==============================================================================
+global:
+  refresh_interval: 1s
+  encoding: "utf-8"
+  view_stats: false
 
 environments:
   dev:
     broker_type: auto
     protocol: stomp
     host: 127.0.0.1
-    stomp_port: 61613
-    amqp_port: 5672
-    web_port: 8161
     username: admin
     password: admin
     readonly: false
+    ports:
+      stomp: "61613"
+      amqp: "5672"
+      web: "8161"
+    timeouts:
+      jolokia: 10s
+      probe: 2s
+      stomp_receive: 2s
+      stomp_delete: 1s
+      amqp_session: 5s
+      amqp_receive: 2s
+    messaging:
+      default_ttl: 30s
+      browse_limit: 1000
+      stomp_prefetch: 10000
+      temp_queue_prefix: "CLI.TEMP."
+    jmx:
+      max_depth: 10
+      max_collection_size: 10000
+
   prod:
     broker_type: auto
     protocol: amqp
     host: 192.168.0.100
-    stomp_port: 61613
-    amqp_port: 5672
-    web_port: 8161
     username: myuser
     password: mypassword
     readonly: true
+    ports:
+      stomp: "61613"
+      amqp: "5672"
+      web: "8161"
+    timeouts:
+      amqp_session: 10s
+      amqp_receive: 3s
 `
-	_ = os.WriteFile(path, []byte(defaultTemplate), 0600)
+	cleanPath := filepath.Clean(path)
+	dir := filepath.Dir(cleanPath)
+	// #nosec G301 G703 -- config directory permissions 0750 are standard
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return fmt.Errorf("failed to create config directory %s: %w", dir, err)
+	}
+	// #nosec G306 G703 -- user config template 0600 is standard
+	return os.WriteFile(cleanPath, []byte(defaultTemplate), 0600)
 }

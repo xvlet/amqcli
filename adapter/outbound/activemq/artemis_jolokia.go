@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xvlet/amqcli/config"
@@ -17,11 +18,24 @@ import (
 
 // ArtemisJolokiaClient implements domain.QueueRepository for Apache ActiveMQ Artemis (2.x / 3.x)
 type ArtemisJolokiaClient struct {
-	url        string
-	username   string
-	password   string
-	brokerName string
-	client     *http.Client
+	url          string
+	username     string
+	password     string
+	brokerNameMu sync.RWMutex
+	brokerName   string
+	client       *http.Client
+}
+
+func (a *ArtemisJolokiaClient) getBrokerName() string {
+	a.brokerNameMu.RLock()
+	defer a.brokerNameMu.RUnlock()
+	return a.brokerName
+}
+
+func (a *ArtemisJolokiaClient) setBrokerName(name string) {
+	a.brokerNameMu.Lock()
+	defer a.brokerNameMu.Unlock()
+	a.brokerName = name
 }
 
 func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
@@ -39,8 +53,22 @@ func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
 		url = fmt.Sprintf("http://%s:%s/console/jolokia", host, webPort)
 	}
 
+	maxDepth := cfg.Jmx.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 10
+	}
+	maxCollectionSize := cfg.Jmx.MaxCollectionSize
+	if maxCollectionSize <= 0 {
+		maxCollectionSize = 10000
+	}
+
 	if !strings.Contains(url, "?") {
-		url += "?maxDepth=10&maxCollectionSize=10000&maxObjects=10000"
+		url += fmt.Sprintf("?maxDepth=%d&maxCollectionSize=%d&maxObjects=%d", maxDepth, maxCollectionSize, maxCollectionSize)
+	}
+
+	timeout := cfg.Timeouts.Jolokia
+	if timeout <= 0 {
+		timeout = 10 * time.Second
 	}
 
 	return &ArtemisJolokiaClient{
@@ -49,7 +77,7 @@ func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
 		password:   cfg.Password,
 		brokerName: "localhost",
 		client: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
@@ -262,10 +290,24 @@ func (a *ArtemisJolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 			Type:  "read",
 			Mbean: "java.lang:type=Threading",
 		},
+		{
+			Type:  "read",
+			Mbean: "java.lang:type=OperatingSystem",
+		},
+		{
+			Type:  "read",
+			Mbean: "java.lang:type=ClassLoading",
+		},
 	}
 
-	b, _ := json.Marshal(batchReq)
-	req, _ := http.NewRequest(http.MethodPost, a.url, bytes.NewReader(b))
+	b, err := json.Marshal(batchReq)
+	if err != nil {
+		return stats, err
+	}
+	req, err := http.NewRequest(http.MethodPost, a.url, bytes.NewReader(b))
+	if err != nil {
+		return stats, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if a.username != "" && a.password != "" {
 		req.SetBasicAuth(a.username, a.password)
@@ -321,6 +363,31 @@ func (a *ArtemisJolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 			if peak, ok := r.Value["PeakThreadCount"].(float64); ok {
 				stats.PeakThreadCount = int(peak)
 			}
+		case "java.lang:type=OperatingSystem":
+			if openFD, ok := r.Value["OpenFileDescriptorCount"]; ok {
+				val := parseValInt64(openFD)
+				if val > 0 {
+					stats.OpenFileDescriptorCount = val
+				}
+			}
+			if maxFD, ok := r.Value["MaxFileDescriptorCount"]; ok {
+				val := parseValInt64(maxFD)
+				if val > 0 {
+					stats.MaxFileDescriptorCount = val
+				}
+			}
+			if procs, ok := r.Value["AvailableProcessors"]; ok {
+				stats.AvailableProcessors = int(parseValInt64(procs))
+			}
+			if load, ok := r.Value["SystemLoadAverage"]; ok {
+				if f, ok := load.(float64); ok {
+					stats.SystemLoadAverage = f
+				}
+			}
+		case "java.lang:type=ClassLoading":
+			if count, ok := r.Value["LoadedClassCount"].(float64); ok {
+				stats.LoadedClassCount = int(count)
+			}
 		}
 	}
 
@@ -352,13 +419,13 @@ func (a *ArtemisJolokiaClient) GetQueues() ([]domain.Queue, error) {
 
 	var queues []domain.Queue
 	for mbeanKey, props := range result.Value {
-		name := a.extractProperty(mbeanKey, "queue")
-		if name == "" {
-			if v, ok := props["Name"].(string); ok {
-				name = v
-			} else if v, ok := props["QueueName"].(string); ok {
-				name = v
-			}
+		name := ""
+		if v, ok := props["Name"].(string); ok && v != "" {
+			name = v
+		} else if v, ok := props["QueueName"].(string); ok && v != "" {
+			name = v
+		} else {
+			name = a.extractProperty(mbeanKey, "queue")
 		}
 
 		// Filter out internal multicast or temporary sub-queues if needed, but display all named queues
@@ -367,29 +434,58 @@ func (a *ArtemisJolokiaClient) GetQueues() ([]domain.Queue, error) {
 				Name: name,
 			}
 
-			if v, ok := props["MessageCount"].(float64); ok {
-				q.Pending = int64(v)
+			if v, ok := props["MessageCount"]; ok {
+				q.Pending = parseValInt64(v)
 			}
-			if v, ok := props["ConsumerCount"].(float64); ok {
-				q.Consumers = int64(v)
+			if v, ok := props["Address"].(string); ok && v != "" {
+				q.Address = v
+			} else {
+				q.Address = a.extractProperty(mbeanKey, "address")
 			}
-			if v, ok := props["MessagesAdded"].(float64); ok {
-				q.Enqueued = int64(v)
+			if v, ok := props["RoutingType"].(string); ok && v != "" {
+				q.RoutingType = v
+			} else {
+				q.RoutingType = a.extractProperty(mbeanKey, "routing-type")
 			}
-			if v, ok := props["MessagesAcknowledged"].(float64); ok {
-				q.Dequeued = int64(v)
+			if v, ok := props["Durable"]; ok {
+				q.Durable = parseValBool(v)
 			}
-			if v, ok := props["DeliveringCount"].(float64); ok {
-				q.InFlightCount = int64(v)
+			if v, ok := props["Filter"].(string); ok && v != "" {
+				q.Filter = v
 			}
-			if v, ok := props["MessagesExpired"].(float64); ok {
-				q.ExpiredCount = int64(v)
+			if v, ok := props["MaxConsumers"]; ok {
+				q.MaxConsumers = int(parseValInt64(v))
+			} else {
+				q.MaxConsumers = -1
 			}
-			if v, ok := props["MessagesKilled"].(float64); ok && q.ExpiredCount == 0 {
-				q.ExpiredCount = int64(v)
+			if v, ok := props["PurgeOnNoConsumers"]; ok {
+				q.PurgeOnNoConsumers = parseValBool(v)
 			}
-			if v, ok := props["PersistentSize"].(float64); ok {
-				q.StoreMessageSize = int64(v)
+			if v, ok := props["ConsumerCount"]; ok {
+				q.Consumers = parseValInt64(v)
+			}
+			if v, ok := props["MessagesAdded"]; ok {
+				q.Enqueued = parseValInt64(v)
+			}
+			if v, ok := props["MessagesAcknowledged"]; ok {
+				q.Dequeued = parseValInt64(v)
+			}
+			if v, ok := props["DeliveringCount"]; ok {
+				q.InFlightCount = parseValInt64(v)
+			}
+			if v, ok := props["MessagesExpired"]; ok {
+				q.ExpiredCount = parseValInt64(v)
+			}
+			if v, ok := props["MessagesKilled"]; ok && q.ExpiredCount == 0 {
+				q.ExpiredCount = parseValInt64(v)
+			}
+			if v, ok := props["MessagesDispatched"]; ok {
+				q.DispatchCount = parseValInt64(v)
+			} else if v, ok := props["DispatchCount"]; ok {
+				q.DispatchCount = parseValInt64(v)
+			}
+			if v, ok := props["PersistentSize"]; ok {
+				q.StoreMessageSize = parseValInt64(v)
 			}
 
 			queues = append(queues, q)
@@ -435,23 +531,30 @@ func (a *ArtemisJolokiaClient) GetTopics() ([]domain.Topic, error) {
 
 	var topics []domain.Topic
 	for mbeanKey, props := range result.Value {
-		name := a.extractProperty(mbeanKey, "address")
-		if name == "" {
-			name = a.extractProperty(mbeanKey, "queue")
+		name := ""
+		if v, ok := props["Address"].(string); ok && v != "" {
+			name = v
+		} else if v, ok := props["Name"].(string); ok && v != "" {
+			name = v
+		} else {
+			name = a.extractProperty(mbeanKey, "address")
+			if name == "" {
+				name = a.extractProperty(mbeanKey, "queue")
+			}
 		}
 
 		if name != "" {
 			t := domain.Topic{
 				Name: name,
 			}
-			if v, ok := props["MessagesAdded"].(float64); ok {
-				t.EnqueueCount = int64(v)
+			if v, ok := props["MessagesAdded"]; ok {
+				t.EnqueueCount = parseValInt64(v)
 			}
-			if v, ok := props["MessagesAcknowledged"].(float64); ok {
-				t.DequeueCount = int64(v)
+			if v, ok := props["MessagesAcknowledged"]; ok {
+				t.DequeueCount = parseValInt64(v)
 			}
-			if v, ok := props["ConsumerCount"].(float64); ok {
-				t.ConsumerCount = int64(v)
+			if v, ok := props["ConsumerCount"]; ok {
+				t.ConsumerCount = parseValInt64(v)
 			}
 			topics = append(topics, t)
 		}
@@ -751,29 +854,103 @@ func (a *ArtemisJolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail,
 	var specificMBean string
 	for mbeanKey, props := range result.Value {
 		specificMBean = mbeanKey
-		if v, ok := props["MessageCount"].(float64); ok {
-			qd.QueueSize = int64(v)
+		if v, ok := props["MessageCount"]; ok {
+			qd.QueueSize = parseValInt64(v)
 		}
-		if v, ok := props["ConsumerCount"].(float64); ok {
-			qd.ConsumerCount = int64(v)
+		if v, ok := props["ConsumerCount"]; ok {
+			qd.ConsumerCount = parseValInt64(v)
 		}
-		if v, ok := props["MessagesAdded"].(float64); ok {
-			qd.EnqueueCount = int64(v)
+		if v, ok := props["MessagesAdded"]; ok {
+			qd.EnqueueCount = parseValInt64(v)
 		}
-		if v, ok := props["MessagesAcknowledged"].(float64); ok {
-			qd.DequeueCount = int64(v)
+		if v, ok := props["MessagesAcknowledged"]; ok {
+			qd.DequeueCount = parseValInt64(v)
 		}
-		if v, ok := props["DeliveringCount"].(float64); ok {
-			qd.InFlightCount = int64(v)
+		if v, ok := props["DeliveringCount"]; ok {
+			qd.InFlightCount = parseValInt64(v)
 		}
-		if v, ok := props["MessagesExpired"].(float64); ok {
-			qd.ExpiredCount = int64(v)
+		if v, ok := props["MessagesExpired"]; ok {
+			qd.ExpiredCount = parseValInt64(v)
 		}
-		if v, ok := props["MessagesKilled"].(float64); ok && qd.ExpiredCount == 0 {
-			qd.ExpiredCount = int64(v)
+		if v, ok := props["MessagesKilled"]; ok && qd.ExpiredCount == 0 {
+			qd.ExpiredCount = parseValInt64(v)
 		}
-		if v, ok := props["PersistentSize"].(float64); ok {
-			qd.StoreMessageSize = int64(v)
+		if v, ok := props["MessagesDispatched"]; ok {
+			qd.DispatchCount = parseValInt64(v)
+		} else if v, ok := props["DispatchCount"]; ok {
+			qd.DispatchCount = parseValInt64(v)
+		}
+		if v, ok := props["PersistentSize"]; ok {
+			qd.StoreMessageSize = parseValInt64(v)
+		}
+		if v, ok := props["MemoryUsageBytes"]; ok {
+			qd.MemoryUsageBytes = parseValInt64(v)
+		} else if v, ok := props["MemoryUsage"]; ok {
+			qd.MemoryUsageBytes = parseValInt64(v)
+		} else {
+			qd.MemoryUsageBytes = qd.StoreMessageSize
+		}
+		if v, ok := props["Address"].(string); ok && v != "" {
+			qd.Address = v
+		} else {
+			qd.Address = a.extractProperty(mbeanKey, "address")
+		}
+		if v, ok := props["RoutingType"].(string); ok && v != "" {
+			qd.RoutingType = v
+		} else {
+			qd.RoutingType = a.extractProperty(mbeanKey, "routing-type")
+		}
+		if v, ok := props["Durable"]; ok {
+			qd.Durable = parseValBool(v)
+		}
+		if v, ok := props["Temporary"]; ok {
+			qd.Temporary = parseValBool(v)
+		}
+		if v, ok := props["Filter"].(string); ok {
+			qd.Filter = v
+		} else if v, ok := props["FilterString"].(string); ok {
+			qd.Filter = v
+		}
+		if v, ok := props["MaxConsumers"]; ok {
+			qd.MaxConsumers = int(parseValInt64(v))
+		}
+		if v, ok := props["PurgeOnNoConsumers"]; ok {
+			qd.PurgeOnNoConsumers = parseValBool(v)
+		}
+		if v, ok := props["Exclusive"]; ok {
+			qd.Exclusive = parseValBool(v)
+		}
+		if v, ok := props["NonDestructive"]; ok {
+			qd.NonDestructive = parseValBool(v)
+		}
+		if v, ok := props["GroupRebalance"]; ok {
+			qd.GroupRebalance = parseValBool(v)
+		}
+		if v, ok := props["RingSize"]; ok {
+			qd.RingSize = parseValInt64(v)
+		}
+		if v, ok := props["ForwardingAddress"].(string); ok {
+			qd.ForwardingAddress = v
+		} else if v, ok := props["FwdAddress"].(string); ok {
+			qd.ForwardingAddress = v
+		}
+		if v, ok := props["DeadLetterAddress"].(string); ok {
+			qd.DeadLetterAddress = v
+		} else if v, ok := props["DLA"].(string); ok {
+			qd.DeadLetterAddress = v
+		}
+		if v, ok := props["ExpiryAddress"].(string); ok {
+			qd.ExpiryAddress = v
+		}
+		if v, ok := props["User"].(string); ok && v != "" {
+			qd.User = v
+		} else if v, ok := props["Owner"].(string); ok && v != "" {
+			qd.User = v
+		}
+		if v, ok := props["ScheduledCount"]; ok {
+			qd.ScheduledCount = parseValInt64(v)
+		} else if v, ok := props["MessagesScheduled"]; ok {
+			qd.ScheduledCount = parseValInt64(v)
 		}
 		break
 	}
@@ -1024,8 +1201,9 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 // Helper methods
 
 func (a *ArtemisJolokiaClient) getServerControlMBean() string {
-	if a.brokerName != "" && a.brokerName != "localhost" {
-		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\"", a.brokerName)
+	bn := a.getBrokerName()
+	if bn != "" && bn != "localhost" {
+		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\"", bn)
 	}
 	return "org.apache.activemq.artemis:broker=*"
 }
@@ -1059,10 +1237,51 @@ func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) 
 	}
 
 	// Default template if query returned empty
-	if a.brokerName != "" && a.brokerName != "localhost" {
-		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\",component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", a.brokerName, queueName, queueName), nil
+	bn := a.getBrokerName()
+	if bn != "" && bn != "localhost" {
+		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\",component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", bn, queueName, queueName), nil
 	}
 	return fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", queueName, queueName), nil
+}
+
+func parseValInt64(v interface{}) int64 {
+	switch val := v.(type) {
+	case float64:
+		return int64(val)
+	case float32:
+		return int64(val)
+	case int64:
+		return val
+	case int:
+		return int64(val)
+	case int32:
+		return int64(val)
+	case json.Number:
+		if n, err := val.Int64(); err == nil {
+			return n
+		}
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func parseValBool(v interface{}) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case int:
+		return val == 1
+	case int64:
+		return val == 1
+	case float64:
+		return val == 1.0
+	case string:
+		return strings.EqualFold(strings.TrimSpace(val), "true")
+	}
+	return false
 }
 
 func (a *ArtemisJolokiaClient) extractProperty(mbeanStr, propName string) string {
@@ -1079,10 +1298,10 @@ func (a *ArtemisJolokiaClient) extractProperty(mbeanStr, propName string) string
 }
 
 func (a *ArtemisJolokiaClient) extractBrokerName(mbeanStr string) {
-	if a.brokerName == "localhost" || a.brokerName == "" {
+	if a.getBrokerName() == "localhost" || a.getBrokerName() == "" {
 		bn := a.extractProperty(mbeanStr, "broker")
 		if bn != "" {
-			a.brokerName = bn
+			a.setBrokerName(bn)
 		}
 	}
 }
@@ -1141,4 +1360,137 @@ func (a *ArtemisJolokiaClient) parseConsumerInfo(clientID, connectionID string) 
 	}
 
 	return pid, uptime
+}
+
+func (a *ArtemisJolokiaClient) BrokerType() string {
+	return "artemis"
+}
+
+func (a *ArtemisJolokiaClient) GetAddresses() ([]domain.Address, error) {
+	reqData := JolokiaRequest{
+		Type:  "read",
+		Mbean: "org.apache.activemq.artemis:broker=*,component=addresses,address=*",
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil {
+		if strings.Contains(err.Error(), "status 404") || strings.Contains(err.Error(), "No MBean") {
+			return []domain.Address{}, nil
+		}
+		return nil, err
+	}
+
+	var result struct {
+		Value map[string]map[string]interface{} `json:"value"`
+	}
+
+	if err := json.Unmarshal(respBytes, &result); err != nil {
+		return nil, err
+	}
+
+	var addresses []domain.Address
+	for mbeanKey, props := range result.Value {
+		name := ""
+		if v, ok := props["Address"].(string); ok && v != "" {
+			name = v
+		} else if v, ok := props["Name"].(string); ok && v != "" {
+			name = v
+		} else {
+			name = a.extractProperty(mbeanKey, "address")
+		}
+
+		if name != "" {
+			addr := domain.Address{
+				Name: name,
+			}
+
+			// RoutingTypes can be []interface{}, []string, or a string array representation
+			switch v := props["RoutingTypes"].(type) {
+			case []interface{}:
+				for _, rt := range v {
+					if rtStr, ok := rt.(string); ok {
+						addr.RoutingTypes = append(addr.RoutingTypes, rtStr)
+					}
+				}
+			case []string:
+				addr.RoutingTypes = append(addr.RoutingTypes, v...)
+			case string:
+				if v != "" {
+					trimmed := strings.Trim(v, "[]\" ")
+					for _, part := range strings.Split(trimmed, ",") {
+						p := strings.Trim(part, " \"'")
+						if p != "" {
+							addr.RoutingTypes = append(addr.RoutingTypes, p)
+						}
+					}
+				}
+			}
+			if len(addr.RoutingTypes) == 0 {
+				if rt, ok := props["RoutingType"].(string); ok && rt != "" {
+					addr.RoutingTypes = []string{rt}
+				}
+			}
+
+			switch v := props["QueueNames"].(type) {
+			case []interface{}:
+				addr.BoundQueues = len(v)
+			case []string:
+				addr.BoundQueues = len(v)
+			case string:
+				if v != "" {
+					trimmed := strings.Trim(v, "[]\" ")
+					count := 0
+					for _, part := range strings.Split(trimmed, ",") {
+						if strings.TrimSpace(part) != "" {
+							count++
+						}
+					}
+					addr.BoundQueues = count
+				}
+			case float64, int64, int:
+				addr.BoundQueues = int(parseValInt64(v))
+			}
+
+			if addr.BoundQueues == 0 {
+				if v, ok := props["NumberOfQueues"]; ok {
+					addr.BoundQueues = int(parseValInt64(v))
+				} else if v, ok := props["QueueCount"]; ok {
+					addr.BoundQueues = int(parseValInt64(v))
+				}
+			}
+
+			if v, ok := props["NumberOfMessages"]; ok {
+				addr.Messages = parseValInt64(v)
+			} else if v, ok := props["MessageCount"]; ok {
+				addr.Messages = parseValInt64(v)
+			} else if v, ok := props["Messages"]; ok {
+				addr.Messages = parseValInt64(v)
+			}
+
+			if v, ok := props["AddressSize"]; ok {
+				addr.AddressSize = parseValInt64(v)
+			} else if v, ok := props["MemoryUsage"]; ok {
+				addr.AddressSize = parseValInt64(v)
+			}
+
+			if v, ok := props["IsPaging"]; ok {
+				addr.Paging = parseValBool(v)
+			} else if v, ok := props["Paging"]; ok {
+				addr.Paging = parseValBool(v)
+			}
+
+			if v, ok := props["AddressLimitPercent"]; ok {
+				addr.AddressLimitPercent = int(parseValInt64(v))
+			}
+
+			addresses = append(addresses, addr)
+		}
+	}
+
+	// Sort alphabetically by name
+	sort.Slice(addresses, func(i, j int) bool {
+		return addresses[i].Name < addresses[j].Name
+	})
+
+	return addresses, nil
 }
