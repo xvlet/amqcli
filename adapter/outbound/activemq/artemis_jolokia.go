@@ -1732,6 +1732,10 @@ func (a *ArtemisJolokiaClient) GetAddresses() ([]domain.Address, error) {
 				addr.AddressLimitPercent = int(parseValInt64(v))
 			}
 
+			if v, ok := props["Paused"]; ok {
+				addr.Paused = parseValBool(v)
+			}
+
 			addresses = append(addresses, addr)
 		}
 	}

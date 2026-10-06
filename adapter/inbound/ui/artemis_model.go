@@ -38,6 +38,7 @@ const (
 	artemisStateConnections
 	artemisStateConsumers
 	artemisStateConfirmDisconnect
+	artemisStateConfirmPauseResumeAddress
 )
 
 // ArtemisAppModel is the dedicated TUI model and controller for ActiveMQ Artemis.
@@ -530,8 +531,12 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				rTypes = fmt.Sprintf("[%s]", strings.Join(quoted, ", "))
 			}
+			nameDisplay := a.Name
+			if a.Paused {
+				nameDisplay = "[PAUSED] " + a.Name
+			}
 			addrRows[i] = table.Row{
-				a.Name,
+				nameDisplay,
 				rTypes,
 				fmt.Sprintf("%11d", a.BoundQueues),
 				fmt.Sprintf("%13d", a.Messages),
@@ -637,7 +642,8 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		artemisStateMoveMessage,
 		artemisStateConfirmPauseResume,
 		artemisStateConfirmResetCounter,
-		artemisStateConfirmDisconnect:
+		artemisStateConfirmDisconnect,
+		artemisStateConfirmPauseResumeAddress:
 		if keyStr == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -875,9 +881,37 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 
 		case artemisStateAddresses:
-			if keyStr == "esc" {
+			switch keyStr {
+			case "esc":
 				m.currentState = artemisStateList
 				return m, m.fetchQueues()
+			case "r", "R":
+				return m, m.fetchAddresses()
+			case "p", "P", " ":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.addressesTable.SelectedRow(); len(row) > 0 {
+					addrName := strings.TrimPrefix(row[0], "[PAUSED] ")
+					isPaused := false
+					for _, a := range m.addresses {
+						if a.Name == addrName {
+							isPaused = a.Paused
+							break
+						}
+					}
+					var prompt string
+					if isPaused {
+						prompt = fmt.Sprintf("Resume address %s?", addrName)
+					} else {
+						prompt = fmt.Sprintf("Pause address %s?", addrName)
+					}
+					m.confirmTarget = addrName
+					m.currentState = artemisStateConfirmPauseResumeAddress
+					m.popupForm = NewFormModel(prompt, []string{})
+					return m, m.popupForm.Init()
+				}
 			}
 			var cmd tea.Cmd
 			m.addressesTable, cmd = m.addressesTable.Update(msg)
@@ -1190,7 +1224,7 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 		case artemisStateAddresses:
 			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | [%s] | <%s>ueues | Broker Diagram",
 				y("Addresses"), y("Esc"))
-			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s>efresh", y("Esc"), y("R"))
+			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Pause/Resume | <%s>efresh", y("Esc"), y("P"), y("R"))
 			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case artemisStateMessageList:
 			filterInfo := ""
@@ -1256,7 +1290,7 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 				return lipgloss.NewStyle().MarginLeft(2).Padding(1, 2).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.viewport.View())
 			}
 			return ""
-		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect:
+		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect, artemisStateConfirmPauseResumeAddress:
 			return lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
 		case artemisStateSearch:
 			return lipgloss.NewStyle().MarginLeft(2).Render(m.searchForm.View())
@@ -1839,7 +1873,7 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	var event string
 
-	if m.currentState == artemisStateConfirmDisconnect || m.currentState == artemisStateConfirmPauseResume || m.currentState == artemisStateConfirmResetCounter {
+	if m.currentState == artemisStateConfirmDisconnect || m.currentState == artemisStateConfirmPauseResume || m.currentState == artemisStateConfirmResetCounter || m.currentState == artemisStateConfirmPauseResumeAddress {
 		switch msg.String() {
 		case "y", "Y":
 			event = SubmitOptOk
@@ -1863,6 +1897,10 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.currentState = artemisStateConnections
 			}
+			return m, nil
+		}
+		if m.currentState == artemisStateConfirmPauseResumeAddress {
+			m.currentState = artemisStateAddresses
 			return m, nil
 		}
 		m.currentState = artemisStateList
@@ -1960,7 +1998,11 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.currentState = artemisStateList
-			return m, m.fetchQueues()
+			cmds := []tea.Cmd{m.fetchQueues()}
+			if m.selectedQueue != "" {
+				cmds = append(cmds, m.fetchQueueDetail(m.selectedQueue))
+			}
+			return m, tea.Batch(cmds...)
 		case artemisStateConfirmResetCounter:
 			routingType := "ANYCAST"
 			for _, q := range m.queues {
@@ -1978,7 +2020,37 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.err = fmt.Errorf("message counter reset for queue '%s'", m.selectedQueue)
 			}
 			m.currentState = artemisStateList
-			return m, tea.Batch(m.fetchQueues(), m.fetchBrokerStats())
+			cmds := []tea.Cmd{m.fetchQueues(), m.fetchBrokerStats()}
+			if m.selectedQueue != "" {
+				cmds = append(cmds, m.fetchQueueDetail(m.selectedQueue))
+			}
+			return m, tea.Batch(cmds...)
+		case artemisStateConfirmPauseResumeAddress:
+			isPaused := false
+			for _, a := range m.addresses {
+				if a.Name == m.confirmTarget {
+					isPaused = a.Paused
+					break
+				}
+			}
+			var err error
+			if isPaused {
+				err = m.uc.ResumeAddress(m.confirmTarget)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("address '%s' resumed successfully", m.confirmTarget)
+				}
+			} else {
+				err = m.uc.PauseAddress(m.confirmTarget)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("address '%s' paused successfully", m.confirmTarget)
+				}
+			}
+			m.currentState = artemisStateAddresses
+			return m, m.fetchAddresses()
 		case artemisStateConfirmDisconnect:
 			if m.readOnly {
 				m.err = fmt.Errorf("read-only mode is active")

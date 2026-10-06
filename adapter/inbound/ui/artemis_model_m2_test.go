@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/bubbles/table"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -15,9 +16,13 @@ type mockM2UseCase struct {
 	pausedQueues   map[string]bool
 	resumedQueues  map[string]bool
 	resetCounters  map[string]bool
+	pausedAddrs    map[string]bool
+	resumedAddrs   map[string]bool
 	pauseQueueErr  error
 	resumeQueueErr error
 	resetCountErr  error
+	pauseAddrErr   error
+	resumeAddrErr  error
 }
 
 func newMockM2UseCase() *mockM2UseCase {
@@ -26,6 +31,8 @@ func newMockM2UseCase() *mockM2UseCase {
 		pausedQueues:           make(map[string]bool),
 		resumedQueues:          make(map[string]bool),
 		resetCounters:          make(map[string]bool),
+		pausedAddrs:            make(map[string]bool),
+		resumedAddrs:           make(map[string]bool),
 	}
 }
 
@@ -42,6 +49,16 @@ func (m *mockM2UseCase) ResumeQueue(queueName, routingType string) error {
 func (m *mockM2UseCase) ResetQueueMessageCounter(queueName, routingType string) error {
 	m.resetCounters[queueName] = true
 	return m.resetCountErr
+}
+
+func (m *mockM2UseCase) PauseAddress(addressName string) error {
+	m.pausedAddrs[addressName] = true
+	return m.pauseAddrErr
+}
+
+func (m *mockM2UseCase) ResumeAddress(addressName string) error {
+	m.resumedAddrs[addressName] = true
+	return m.resumeAddrErr
 }
 
 func TestArtemisModel_QueueTable_PausedVisualTag(t *testing.T) {
@@ -299,3 +316,140 @@ func TestArtemisModel_Modal_ErrorPropagation(t *testing.T) {
 		t.Errorf("Expected propagated error in m.err, got %v", confirmedModel.err)
 	}
 }
+
+func TestArtemisModel_Address_PauseModal_WhenUnpaused(t *testing.T) {
+	uc := newMockM2UseCase()
+	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m.currentState = artemisStateAddresses
+
+	m.addresses = []domain.Address{
+		{Name: "ORDERS.ADDRESS", Paused: false},
+	}
+	m.addressesTable.SetRows([]table.Row{
+		{"ORDERS.ADDRESS", "[\"ANYCAST\"]", "1", "10", "100", "false", "1024"},
+	})
+	m.addressesTable.SetCursor(0)
+
+	// Press Shift+P
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'P'}})
+	artemisModel := updated.(*ArtemisAppModel)
+
+	if artemisModel.currentState != artemisStateConfirmPauseResumeAddress {
+		t.Fatalf("Expected artemisStateConfirmPauseResumeAddress, got %v", artemisModel.currentState)
+	}
+
+	expectedPrompt := "Pause address ORDERS.ADDRESS?"
+	if artemisModel.popupForm.Title != expectedPrompt {
+		t.Errorf("Expected prompt %q, got %q", expectedPrompt, artemisModel.popupForm.Title)
+	}
+
+	// Confirm by pressing Enter
+	confirmed, _ := artemisModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	confirmedModel := confirmed.(*ArtemisAppModel)
+
+	if !uc.pausedAddrs["ORDERS.ADDRESS"] {
+		t.Errorf("Expected PauseAddress to be invoked for 'ORDERS.ADDRESS'")
+	}
+	if confirmedModel.currentState != artemisStateAddresses {
+		t.Errorf("Expected return to artemisStateAddresses, got %v", confirmedModel.currentState)
+	}
+	if confirmedModel.err == nil || !strings.Contains(confirmedModel.err.Error(), "paused successfully") {
+		t.Errorf("Expected success notification, got %v", confirmedModel.err)
+	}
+}
+
+func TestArtemisModel_Address_ResumeModal_WhenPaused(t *testing.T) {
+	uc := newMockM2UseCase()
+	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m.currentState = artemisStateAddresses
+
+	m.addresses = []domain.Address{
+		{Name: "PAUSED.ADDR", Paused: true},
+	}
+	m.addressesTable.SetRows([]table.Row{
+		{"[PAUSED] PAUSED.ADDR", "[\"ANYCAST\"]", "1", "0", "100", "false", "0"},
+	})
+	m.addressesTable.SetCursor(0)
+
+	// Press 'p'
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	artemisModel := updated.(*ArtemisAppModel)
+
+	if artemisModel.currentState != artemisStateConfirmPauseResumeAddress {
+		t.Fatalf("Expected artemisStateConfirmPauseResumeAddress, got %v", artemisModel.currentState)
+	}
+
+	expectedPrompt := "Resume address PAUSED.ADDR?"
+	if artemisModel.popupForm.Title != expectedPrompt {
+		t.Errorf("Expected prompt %q, got %q", expectedPrompt, artemisModel.popupForm.Title)
+	}
+
+	// Confirm with 'y' shortcut
+	confirmed, _ := artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	confirmedModel := confirmed.(*ArtemisAppModel)
+
+	if !uc.resumedAddrs["PAUSED.ADDR"] {
+		t.Errorf("Expected ResumeAddress to be invoked for 'PAUSED.ADDR'")
+	}
+	if confirmedModel.currentState != artemisStateAddresses {
+		t.Errorf("Expected return to artemisStateAddresses, got %v", confirmedModel.currentState)
+	}
+}
+
+func TestArtemisModel_Address_Pause_Cancel(t *testing.T) {
+	uc := newMockM2UseCase()
+	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m.currentState = artemisStateAddresses
+
+	m.addresses = []domain.Address{
+		{Name: "CANCEL.ADDR", Paused: false},
+	}
+	m.addressesTable.SetRows([]table.Row{
+		{"CANCEL.ADDR", "[\"ANYCAST\"]", "1", "0", "100", "false", "0"},
+	})
+	m.addressesTable.SetCursor(0)
+
+	// Press 'p'
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	artemisModel := updated.(*ArtemisAppModel)
+
+	// Cancel with 'n'
+	canceled, _ := artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	canceledModel := canceled.(*ArtemisAppModel)
+
+	if len(uc.pausedAddrs) > 0 {
+		t.Errorf("Expected no PauseAddress calls on cancel, got: %+v", uc.pausedAddrs)
+	}
+	if canceledModel.currentState != artemisStateAddresses {
+		t.Errorf("Expected return to artemisStateAddresses, got %v", canceledModel.currentState)
+	}
+}
+
+func TestArtemisModel_Address_Pause_ErrorPropagation(t *testing.T) {
+	uc := newMockM2UseCase()
+	uc.pauseAddrErr = fmt.Errorf("Address locked by broker")
+	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m.currentState = artemisStateAddresses
+
+	m.addresses = []domain.Address{
+		{Name: "ERR.ADDR", Paused: false},
+	}
+	m.addressesTable.SetRows([]table.Row{
+		{"ERR.ADDR", "[\"ANYCAST\"]", "1", "0", "100", "false", "0"},
+	})
+	m.addressesTable.SetCursor(0)
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	artemisModel := updated.(*ArtemisAppModel)
+
+	confirmed, _ := artemisModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	confirmedModel := confirmed.(*ArtemisAppModel)
+
+	if confirmedModel.err == nil || !strings.Contains(confirmedModel.err.Error(), "Address locked by broker") {
+		t.Errorf("Expected propagated error in m.err, got %v", confirmedModel.err)
+	}
+	if confirmedModel.currentState != artemisStateAddresses {
+		t.Errorf("Expected return to artemisStateAddresses, got %v", confirmedModel.currentState)
+	}
+}
+

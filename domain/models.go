@@ -150,6 +150,7 @@ type Address struct {
 	AddressLimitPercent int
 	Paging              bool
 	AddressSize         int64
+	Paused              bool
 }
 
 type Topic struct {
