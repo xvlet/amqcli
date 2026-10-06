@@ -267,6 +267,7 @@ func truncateStr(s string, max int) string {
 }
 
 func stripProtocol(s string) string {
+	s = strings.TrimPrefix(s, "/")
 	if strings.HasPrefix(s, "tcp://") {
 		return s[6:]
 	}

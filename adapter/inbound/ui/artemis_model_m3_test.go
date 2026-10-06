@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,5 +194,155 @@ func TestArtemisModel_M3_SubHeaderAndBodyRender(t *testing.T) {
 	view = app.View()
 	if len(view) == 0 {
 		t.Fatalf("expected non-empty view in Consumers state")
+	}
+}
+
+func TestArtemisModel_M3_AttributeBindingAndNeutralDefaults(t *testing.T) {
+	uc := newMockM3UseCase()
+	// Provide connection and consumer with missing/blank fields to verify neutral '-' defaults
+	uc.connections = []domain.Connection{
+		{
+			Name:          "conn-sparse",
+			RemoteAddress: "/10.0.0.1:44000",
+			Active:        true,
+			CreationTime:  1690000000000,
+			Protocol:      "",
+			ClientID:      "",
+			SessionCount:  0,
+		},
+	}
+	uc.consumers = []domain.Consumer{
+		{
+			ConsumerID:      "cons-sparse",
+			DestinationName: "MY.QUEUE",
+			ClientID:        "",
+			Uptime:          "",
+			Filter:          "",
+			RemoteAddress:   "/10.0.0.1:44000",
+		},
+	}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	// Check connection row building
+	connRows := app.buildConnectionRows(uc.connections)
+	if len(connRows) != 1 {
+		t.Fatalf("expected 1 connection row, got %d", len(connRows))
+	}
+	// Columns: Connection ID | Remote Address | Creation Time | Protocol | Client ID | Session Count
+	if connRows[0][0] != "conn-sparse" {
+		t.Errorf("expected conn-sparse, got %s", connRows[0][0])
+	}
+	if connRows[0][1] != "10.0.0.1:44000" {
+		t.Errorf("expected stripped remote address 10.0.0.1:44000, got %s", connRows[0][1])
+	}
+	if connRows[0][3] != "-" {
+		t.Errorf("expected neutral '-' for empty Protocol, got %s", connRows[0][3])
+	}
+	if connRows[0][4] != "-" {
+		t.Errorf("expected neutral '-' for empty ClientID, got %s", connRows[0][4])
+	}
+	if connRows[0][5] != "0" {
+		t.Errorf("expected '0' for SessionCount, got %s", connRows[0][5])
+	}
+
+	// Check consumer row building
+	consRows := app.buildGlobalConsumerRows(uc.consumers)
+	if len(consRows) != 1 {
+		t.Fatalf("expected 1 consumer row, got %d", len(consRows))
+	}
+	// Columns: Consumer ID | Queue Name | Session ID | Creation Time (Uptime) | Filter | Remote Address
+	if consRows[0][0] != "cons-sparse" {
+		t.Errorf("expected cons-sparse, got %s", consRows[0][0])
+	}
+	if consRows[0][1] != "MY.QUEUE" {
+		t.Errorf("expected MY.QUEUE, got %s", consRows[0][1])
+	}
+	if consRows[0][2] != "-" {
+		t.Errorf("expected neutral '-' for empty SessionID, got %s", consRows[0][2])
+	}
+	if consRows[0][3] != "-" {
+		t.Errorf("expected neutral '-' for empty Uptime, got %s", consRows[0][3])
+	}
+	if consRows[0][4] != "-" {
+		t.Errorf("expected neutral '-' for empty Filter, got %s", consRows[0][4])
+	}
+}
+
+func TestArtemisModel_M3_EmptyTableActionGuard(t *testing.T) {
+	uc := newMockM3UseCase()
+	uc.connections = []domain.Connection{}
+	uc.consumers = []domain.Consumer{}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	// Go to empty connections view and press 'd'
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.connections)
+	app = m.(*ArtemisAppModel)
+
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	app = m.(*ArtemisAppModel)
+	if app.currentState == artemisStateConfirmDisconnect {
+		t.Errorf("should not enter confirm disconnect modal on empty connection table")
+	}
+
+	// Go to empty consumers view and press 'x'
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.consumers)
+	app = m.(*ArtemisAppModel)
+
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	app = m.(*ArtemisAppModel)
+	if app.currentState == artemisStateConfirmDisconnect {
+		t.Errorf("should not enter confirm disconnect modal on empty consumer table")
+	}
+}
+
+func TestArtemisModel_M3_ErrorPropagationOnFailure(t *testing.T) {
+	uc := newMockM3UseCase()
+	uc.closeConnErr = fmt.Errorf("connection 'conn-101' not found on broker")
+	uc.closeConsumerErr = fmt.Errorf("consumer 'cons-201' already closed")
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	// 1. Connection close failure propagation
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.connections)
+	app = m.(*ArtemisAppModel)
+
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	app = m.(*ArtemisAppModel)
+
+	if app.err == nil || !strings.Contains(app.err.Error(), "not found on broker") {
+		t.Fatalf("expected error banner with 'not found on broker', got %v", app.err)
+	}
+
+	// 2. Consumer close failure propagation
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.consumers)
+	app = m.(*ArtemisAppModel)
+
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	app = m.(*ArtemisAppModel)
+
+	if app.err == nil || !strings.Contains(app.err.Error(), "already closed") {
+		t.Fatalf("expected error banner with 'already closed', got %v", app.err)
 	}
 }

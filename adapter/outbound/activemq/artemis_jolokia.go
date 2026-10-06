@@ -620,10 +620,13 @@ func (a *ArtemisJolokiaClient) GetConnections() ([]domain.Connection, error) {
 
 		if rawJSON != "" {
 			var connList []struct {
-				ConnectionID  string `json:"connectionID"`
-				ClientAddress string `json:"clientAddress"`
-				RemoteAddress string `json:"remoteAddress"`
-				CreationTime  int64  `json:"creationTime"`
+				ConnectionID  string      `json:"connectionID"`
+				ClientAddress string      `json:"clientAddress"`
+				RemoteAddress string      `json:"remoteAddress"`
+				CreationTime  int64       `json:"creationTime"`
+				Protocol      string      `json:"protocol"`
+				ClientID      string      `json:"clientID"`
+				SessionCount  interface{} `json:"sessionCount"`
 			}
 			if err := json.Unmarshal([]byte(rawJSON), &connList); err == nil && len(connList) > 0 {
 				var connections []domain.Connection
@@ -635,11 +638,20 @@ func (a *ArtemisJolokiaClient) GetConnections() ([]domain.Connection, error) {
 					addr = strings.TrimPrefix(addr, "/")
 					addr = strings.TrimPrefix(addr, "tcp://")
 
+					sCount := 0
+					if c.SessionCount != nil {
+						sCount = int(parseValInt64(c.SessionCount))
+					}
+
 					connections = append(connections, domain.Connection{
 						Name:          c.ConnectionID,
 						RemoteAddress: addr,
 						Active:        true,
 						Slow:          false,
+						CreationTime:  c.CreationTime,
+						Protocol:      c.Protocol,
+						ClientID:      c.ClientID,
+						SessionCount:  sCount,
 					})
 				}
 				sort.Slice(connections, func(i, j int) bool {
@@ -672,11 +684,32 @@ func (a *ArtemisJolokiaClient) GetConnections() ([]domain.Connection, error) {
 				addr = strings.TrimPrefix(addr, "/")
 				addr = strings.TrimPrefix(addr, "tcp://")
 
+				var creationTime int64
+				if ct, ok := v["CreationTime"]; ok {
+					creationTime = parseValInt64(ct)
+				}
+				protocol := ""
+				if p, ok := v["Protocol"].(string); ok {
+					protocol = p
+				}
+				clientID := ""
+				if cid, ok := v["ClientID"].(string); ok {
+					clientID = cid
+				}
+				sessionCount := 0
+				if sc, ok := v["SessionCount"]; ok {
+					sessionCount = int(parseValInt64(sc))
+				}
+
 				if name != "" {
 					connections = append(connections, domain.Connection{
 						Name:          name,
 						RemoteAddress: addr,
 						Active:        true,
+						CreationTime:  creationTime,
+						Protocol:      protocol,
+						ClientID:      clientID,
+						SessionCount:  sessionCount,
 					})
 				}
 			}
@@ -732,6 +765,8 @@ func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 				DeliveringCount      int64       `json:"deliveringCount"`
 				MessagesAcknowledged int64       `json:"messagesAcknowledged"`
 				CreationTime         int64       `json:"creationTime"`
+				Filter               string      `json:"filter"`
+				FilterString         string      `json:"filterString"`
 			}
 			if err := json.Unmarshal([]byte(rawJSON), &rawConsumers); err == nil {
 				var consumers []domain.Consumer
@@ -748,6 +783,11 @@ func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 						dest = rc.Address
 					}
 
+					filter := rc.Filter
+					if filter == "" {
+						filter = rc.FilterString
+					}
+
 					cID := fmt.Sprintf("%v", rc.ConsumerID)
 					c := domain.Consumer{
 						ConsumerID:       cID,
@@ -757,6 +797,7 @@ func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 						RemoteAddress:    addr,
 						Dequeues:         rc.MessagesAcknowledged,
 						PendingQueueSize: rc.DeliveringCount,
+						Filter:           filter,
 					}
 
 					pid, uptime := a.parseConsumerInfo(c.ClientID, c.ConnectionID)
@@ -823,6 +864,11 @@ func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 		}
 		if v, ok := props["DeliveringCount"].(float64); ok {
 			c.PendingQueueSize = int64(v)
+		}
+		if v, ok := props["Filter"].(string); ok {
+			c.Filter = v
+		} else if v, ok := props["FilterString"].(string); ok {
+			c.Filter = v
 		}
 
 		pid, uptime := a.parseConsumerInfo(c.ClientID, c.ConnectionID)
