@@ -55,6 +55,27 @@ func (m *mockQueueRepo) CopyMessage(queueName string, messageID string, destQueu
 func (m *mockQueueRepo) RetryMessage(queueName string, messageID string) error {
 	return nil
 }
+func (m *mockQueueRepo) PauseQueue(queueName, routingType string) error {
+	return nil
+}
+func (m *mockQueueRepo) ResumeQueue(queueName, routingType string) error {
+	return nil
+}
+func (m *mockQueueRepo) ResetQueueMessageCounter(queueName, routingType string) error {
+	return nil
+}
+func (m *mockQueueRepo) PauseAddress(addressName string) error {
+	return nil
+}
+func (m *mockQueueRepo) ResumeAddress(addressName string) error {
+	return nil
+}
+func (m *mockQueueRepo) CloseConnection(connectionID string) error {
+	return nil
+}
+func (m *mockQueueRepo) CloseConsumer(consumerID string) error {
+	return nil
+}
 
 type mockMessageRepo struct{}
 
@@ -161,3 +182,26 @@ func TestDecodeMessageBody(t *testing.T) {
 		t.Errorf("unknown charset should pass through raw body, got %s", res)
 	}
 }
+
+func TestActiveMQUseCase_OperationalControls(t *testing.T) {
+	qr := &mockQueueRepo{}
+	mr := &mockMessageRepo{}
+	uc := NewActiveMQUseCase(qr, mr, "utf-8")
+
+	if err := uc.PauseQueue("TEST.Q", "ANYCAST"); err != nil {
+		t.Errorf("PauseQueue failed: %v", err)
+	}
+	if err := uc.ResumeQueue("TEST.Q", "ANYCAST"); err != nil {
+		t.Errorf("ResumeQueue failed: %v", err)
+	}
+	if err := uc.ResetQueueMessageCounter("TEST.Q", "ANYCAST"); err != nil {
+		t.Errorf("ResetQueueMessageCounter failed: %v", err)
+	}
+	if err := uc.PauseAddress("TEST.ADDR"); err != nil {
+		t.Errorf("PauseAddress failed: %v", err)
+	}
+	if err := uc.ResumeAddress("TEST.ADDR"); err != nil {
+		t.Errorf("ResumeAddress failed: %v", err)
+	}
+}
+

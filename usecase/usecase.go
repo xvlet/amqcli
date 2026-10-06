@@ -41,6 +41,13 @@ type UseCase interface {
 	MoveMessage(queueName string, messageID string, destQueue string) error
 	RetryMessage(queueName string, messageID string) error
 	GetFullMessageBody(queueName string, messageID string) (string, error)
+	PauseQueue(queueName, routingType string) error
+	ResumeQueue(queueName, routingType string) error
+	ResetQueueMessageCounter(queueName, routingType string) error
+	PauseAddress(addressName string) error
+	ResumeAddress(addressName string) error
+	CloseConnection(connectionID string) error
+	CloseConsumer(consumerID string) error
 }
 
 type activeMQInteractor struct {
@@ -236,3 +243,46 @@ func (u *activeMQInteractor) BrokerType() string {
 func (u *activeMQInteractor) GetAddresses() ([]domain.Address, error) {
 	return u.queueRepo.GetAddresses()
 }
+
+func (u *activeMQInteractor) PauseQueue(queueName, routingType string) error {
+	return u.queueRepo.PauseQueue(queueName, routingType)
+}
+
+func (u *activeMQInteractor) ResumeQueue(queueName, routingType string) error {
+	return u.queueRepo.ResumeQueue(queueName, routingType)
+}
+
+func (u *activeMQInteractor) ResetQueueMessageCounter(queueName, routingType string) error {
+	return u.queueRepo.ResetQueueMessageCounter(queueName, routingType)
+}
+
+func (u *activeMQInteractor) PauseAddress(addressName string) error {
+	return u.queueRepo.PauseAddress(addressName)
+}
+
+func (u *activeMQInteractor) ResumeAddress(addressName string) error {
+	return u.queueRepo.ResumeAddress(addressName)
+}
+
+func (u *activeMQInteractor) CloseConnection(connectionID string) error {
+	trimmed := strings.TrimSpace(connectionID)
+	if trimmed == "" {
+		return fmt.Errorf("connection ID cannot be empty")
+	}
+	if u.queueRepo == nil {
+		return fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.CloseConnection(trimmed)
+}
+
+func (u *activeMQInteractor) CloseConsumer(consumerID string) error {
+	trimmed := strings.TrimSpace(consumerID)
+	if trimmed == "" {
+		return fmt.Errorf("consumer ID cannot be empty")
+	}
+	if u.queueRepo == nil {
+		return fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.CloseConsumer(trimmed)
+}
+

@@ -1096,3 +1096,32 @@ func (j *JolokiaClient) RetryMessage(queueName string, messageID string) error {
 func (j *JolokiaClient) GetAddresses() ([]domain.Address, error) {
 	return []domain.Address{}, nil
 }
+
+func (j *JolokiaClient) PauseQueue(queueName, routingType string) error {
+	return nil
+}
+
+func (j *JolokiaClient) ResumeQueue(queueName, routingType string) error {
+	return nil
+}
+
+func (j *JolokiaClient) ResetQueueMessageCounter(queueName, routingType string) error {
+	return nil
+}
+
+func (j *JolokiaClient) PauseAddress(addressName string) error {
+	return nil
+}
+
+func (j *JolokiaClient) ResumeAddress(addressName string) error {
+	return nil
+}
+
+func (j *JolokiaClient) CloseConnection(connectionID string) error {
+	return nil
+}
+
+func (j *JolokiaClient) CloseConsumer(consumerID string) error {
+	return nil
+}
+

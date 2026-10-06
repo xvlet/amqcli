@@ -33,6 +33,11 @@ const (
 	artemisStateSearch
 	artemisStateConfirmMultiDelete
 	artemisStateMoveMessage
+	artemisStateConfirmPauseResume
+	artemisStateConfirmResetCounter
+	artemisStateConnections
+	artemisStateConsumers
+	artemisStateConfirmDisconnect
 )
 
 // ArtemisAppModel is the dedicated TUI model and controller for ActiveMQ Artemis.
@@ -53,6 +58,15 @@ type ArtemisAppModel struct {
 	queueTable     table.Model
 	addresses      []domain.Address
 	addressesTable table.Model
+
+	connections      []domain.Connection
+	connectionsTable table.Model
+
+	globalConsumers   []domain.Consumer
+	allConsumersTable table.Model
+
+	disconnectTargetID   string
+	disconnectTargetType string
 
 	selectedQueue       string
 	selectedQueueDetail *domain.QueueDetail
@@ -161,24 +175,48 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	conTable := table.New(table.WithColumns(conCols), table.WithFocused(true))
 	conTable.SetStyles(tblStyles)
 
+	connCols := []table.Column{
+		{Title: "Connection ID", Width: 32},
+		{Title: "Remote Address", Width: 24},
+		{Title: "Creation Time", Width: 20},
+		{Title: "Protocol", Width: 10},
+		{Title: "Client ID", Width: 24},
+		{Title: "Session Count", Width: 13},
+	}
+	connTable := table.New(table.WithColumns(connCols), table.WithFocused(true))
+	connTable.SetStyles(tblStyles)
+
+	allConCols := []table.Column{
+		{Title: "Consumer ID", Width: 28},
+		{Title: "Queue Name", Width: 24},
+		{Title: "Session ID", Width: 32},
+		{Title: "Creation Time", Width: 18},
+		{Title: "Filter", Width: 18},
+		{Title: "Remote Address", Width: 22},
+	}
+	allConTable := table.New(table.WithColumns(allConCols), table.WithFocused(true))
+	allConTable.SetStyles(tblStyles)
+
 	now := time.Now()
 	return &ArtemisAppModel{
-		uc:               uc,
-		refreshInterval:  interval,
-		host:             host,
-		env:              strings.ToUpper(env),
-		readOnly:         readOnly,
-		startTime:        now,
-		lastUpdated:      now,
-		activeTab:        TabArtemis,
-		currentState:     artemisStateList,
-		queueTable:       qTable,
-		addressesTable:   addrTable,
-		msgTable:         mTable,
-		consumersTable:   conTable,
-		selectedMessages: make(map[string]bool),
-		searchForm:       NewSearchFormModel(),
-		defaultTTL:       defaultTTL,
+		uc:                uc,
+		refreshInterval:   interval,
+		host:              host,
+		env:               strings.ToUpper(env),
+		readOnly:          readOnly,
+		startTime:         now,
+		lastUpdated:       now,
+		activeTab:         TabArtemis,
+		currentState:      artemisStateList,
+		queueTable:        qTable,
+		addressesTable:    addrTable,
+		msgTable:          mTable,
+		consumersTable:    conTable,
+		connectionsTable:  connTable,
+		allConsumersTable: allConTable,
+		selectedMessages:  make(map[string]bool),
+		searchForm:        NewSearchFormModel(),
+		defaultTTL:        defaultTTL,
 	}
 }
 
@@ -278,6 +316,83 @@ func (m *ArtemisAppModel) fetchMessages() tea.Cmd {
 	}
 }
 
+type globalConsumersMsg []domain.Consumer
+
+func (m *ArtemisAppModel) fetchConnections() tea.Cmd {
+	return func() tea.Msg {
+		c, err := m.uc.GetConnections()
+		if err != nil {
+			return err
+		}
+		return c
+	}
+}
+
+func (m *ArtemisAppModel) fetchConsumers() tea.Cmd {
+	return func() tea.Msg {
+		consumers, err := m.uc.GetAllConsumers()
+		if err != nil {
+			return err
+		}
+		return globalConsumersMsg(consumers)
+	}
+}
+
+func (m *ArtemisAppModel) buildConnectionRows(connections []domain.Connection) []table.Row {
+	rows := make([]table.Row, len(connections))
+	for i, c := range connections {
+		creationStr := "-"
+		if c.CreationTime > 0 {
+			creationStr = time.UnixMilli(c.CreationTime).Format("2006-01-02 15:04:05")
+		}
+		protocol := c.Protocol
+		if protocol == "" {
+			protocol = "-"
+		}
+		clientID := c.ClientID
+		if clientID == "" {
+			clientID = "-"
+		}
+		sessionCount := strconv.Itoa(c.SessionCount)
+		rows[i] = table.Row{
+			c.Name,
+			stripProtocol(c.RemoteAddress),
+			creationStr,
+			protocol,
+			clientID,
+			sessionCount,
+		}
+	}
+	return rows
+}
+
+func (m *ArtemisAppModel) buildGlobalConsumerRows(consumers []domain.Consumer) []table.Row {
+	rows := make([]table.Row, len(consumers))
+	for i, c := range consumers {
+		filter := c.Filter
+		if filter == "" {
+			filter = "-"
+		}
+		sessionID := c.ClientID
+		if sessionID == "" {
+			sessionID = "-"
+		}
+		creationStr := c.Uptime
+		if creationStr == "" {
+			creationStr = "-"
+		}
+		rows[i] = table.Row{
+			c.ConsumerID,
+			c.DestinationName,
+			sessionID,
+			creationStr,
+			filter,
+			stripProtocol(c.RemoteAddress),
+		}
+	}
+	return rows
+}
+
 func (m *ArtemisAppModel) takeSnapshot() tea.Cmd {
 	return func() tea.Msg {
 		now := time.Now()
@@ -363,6 +478,10 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case artemisStateAddresses:
 			return m, tea.Batch(m.fetchAddresses(), nextTickCmd, m.fetchBrokerStats())
+		case artemisStateConnections:
+			return m, tea.Batch(m.fetchConnections(), nextTickCmd, m.fetchBrokerStats())
+		case artemisStateConsumers:
+			return m, tea.Batch(m.fetchConsumers(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateMessageList:
 			return m, tea.Batch(m.fetchMessages(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateQueueInfo:
@@ -424,6 +543,39 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.addressesTable.SetRows(addrRows)
 		return m, nil
 
+	case []domain.Connection:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.connections = msg
+		m.connectionsTable.SetRows(m.buildConnectionRows(msg))
+		if len(msg) > 0 && m.connectionsTable.Cursor() < 0 {
+			m.connectionsTable.SetCursor(0)
+		}
+		return m, nil
+
+	case globalConsumersMsg:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.globalConsumers = msg
+		m.allConsumersTable.SetRows(m.buildGlobalConsumerRows(msg))
+		if len(msg) > 0 && m.allConsumersTable.Cursor() < 0 {
+			m.allConsumersTable.SetCursor(0)
+		}
+		return m, nil
+
+	case []domain.Consumer:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.globalConsumers = msg
+		m.allConsumersTable.SetRows(m.buildGlobalConsumerRows(msg))
+		if len(msg) > 0 && m.allConsumersTable.Cursor() < 0 {
+			m.allConsumersTable.SetCursor(0)
+		}
+		return m, nil
+
 	case *domain.QueueDetail:
 		m.isFetching = false
 		m.err = nil
@@ -482,7 +634,10 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		artemisStateSendTo,
 		artemisStateConfirmDelete,
 		artemisStateConfirmPurge,
-		artemisStateMoveMessage:
+		artemisStateMoveMessage,
+		artemisStateConfirmPauseResume,
+		artemisStateConfirmResetCounter,
+		artemisStateConfirmDisconnect:
 		if keyStr == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -551,7 +706,7 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selectedMessages = make(map[string]bool)
 			return m, m.fetchQueues()
 		}
-		if m.currentState == artemisStateAddresses {
+		if m.currentState == artemisStateAddresses || m.currentState == artemisStateConnections || m.currentState == artemisStateConsumers {
 			m.currentState = artemisStateList
 			return m, m.fetchQueues()
 		}
@@ -564,6 +719,9 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r", "R":
 		if m.currentState == artemisStateMessageDetail {
 			break // Allow message detail to process RetryMessage below
+		}
+		if keyStr == "R" && m.activeTab == TabArtemis && m.currentState == artemisStateList {
+			break // Allow artemisStateList to process ResetQueueMessageCounter below
 		}
 		switch m.activeTab {
 		case TabRuntime:
@@ -578,6 +736,12 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		default:
 			if m.currentState == artemisStateAddresses {
 				return m, m.fetchAddresses()
+			}
+			if m.currentState == artemisStateConnections {
+				return m, m.fetchConnections()
+			}
+			if m.currentState == artemisStateConsumers {
+				return m, m.fetchConsumers()
 			}
 			return m, tea.Batch(m.fetchQueues(), m.fetchBrokerStats())
 		}
@@ -608,20 +772,58 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if row := m.queueTable.SelectedRow(); row != nil {
-					m.selectedQueue = row[0]
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateSendTo
 					m.popupForm = NewFormModel("Send Message to "+m.selectedQueue, []string{"CorrelationID", "TTL (seconds)", "Message Body"})
 					return m, m.popupForm.Init()
 				}
-			case "p", "P":
+			case "p":
 				if m.readOnly {
 					m.err = fmt.Errorf("read-only mode is active")
 					return m, nil
 				}
 				if row := m.queueTable.SelectedRow(); row != nil {
-					m.selectedQueue = row[0]
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateConfirmPurge
 					m.popupForm = NewFormModel(fmt.Sprintf("Purge Queue: %s\nType queue name to confirm", m.selectedQueue), []string{"Queue Name"})
+					return m, m.popupForm.Init()
+				}
+			case "P":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.queueTable.SelectedRow(); row != nil {
+					qName := strings.TrimPrefix(row[0], "[PAUSED] ")
+					m.selectedQueue = qName
+					isPaused := false
+					for _, q := range m.queues {
+						if q.Name == qName {
+							isPaused = q.Paused
+							break
+						}
+					}
+					var prompt string
+					if isPaused {
+						prompt = fmt.Sprintf("Resume queue %s?", qName)
+					} else {
+						prompt = fmt.Sprintf("Pause queue %s?", qName)
+					}
+					m.currentState = artemisStateConfirmPauseResume
+					m.popupForm = NewFormModel(prompt, []string{})
+					return m, m.popupForm.Init()
+				}
+			case "R":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.queueTable.SelectedRow(); row != nil {
+					qName := strings.TrimPrefix(row[0], "[PAUSED] ")
+					m.selectedQueue = qName
+					prompt := fmt.Sprintf("Reset message counter for queue %s?", qName)
+					m.currentState = artemisStateConfirmResetCounter
+					m.popupForm = NewFormModel(prompt, []string{})
 					return m, m.popupForm.Init()
 				}
 			case "d", "D":
@@ -630,14 +832,14 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if row := m.queueTable.SelectedRow(); row != nil {
-					m.confirmTarget = row[0]
+					m.confirmTarget = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateConfirmDelete
 					m.popupForm = NewFormModel(fmt.Sprintf("Delete Queue: %s\nType queue name to confirm", m.confirmTarget), []string{"Queue Name"})
 					return m, m.popupForm.Init()
 				}
 			case "i", "I":
 				if row := m.queueTable.SelectedRow(); row != nil {
-					m.selectedQueue = row[0]
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateQueueInfo
 					m.selectedQueueDetail = nil
 					m.consumersTable.SetCursor(0)
@@ -645,7 +847,7 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			case "enter":
 				if row := m.queueTable.SelectedRow(); row != nil {
-					m.selectedQueue = row[0]
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateMessageList
 					m.msgFirstLoad = true
 					m.messages = []domain.Message{}
@@ -655,14 +857,80 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.filterKeyword = ""
 					return m, m.fetchMessages()
 				}
+			case "n", "N":
+				m.currentState = artemisStateConnections
+				m.connections = nil
+				m.connectionsTable.SetRows([]table.Row{})
+				m.connectionsTable.SetCursor(0)
+				return m, m.fetchConnections()
+			case "k", "K":
+				m.currentState = artemisStateConsumers
+				m.globalConsumers = nil
+				m.allConsumersTable.SetRows([]table.Row{})
+				m.allConsumersTable.SetCursor(0)
+				return m, m.fetchConsumers()
 			}
 			var cmd tea.Cmd
 			m.queueTable, cmd = m.queueTable.Update(msg)
 			return m, cmd
 
 		case artemisStateAddresses:
+			if keyStr == "esc" {
+				m.currentState = artemisStateList
+				return m, m.fetchQueues()
+			}
 			var cmd tea.Cmd
 			m.addressesTable, cmd = m.addressesTable.Update(msg)
+			return m, cmd
+
+		case artemisStateConnections:
+			switch keyStr {
+			case "esc":
+				m.currentState = artemisStateList
+				return m, m.fetchQueues()
+			case "r", "R":
+				return m, m.fetchConnections()
+			case "x", "X", "d", "D":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.connectionsTable.SelectedRow(); len(row) > 0 {
+					m.disconnectTargetID = row[0]
+					m.disconnectTargetType = "connection"
+					prompt := fmt.Sprintf("Are you sure you want to disconnect client %s?", m.disconnectTargetID)
+					m.currentState = artemisStateConfirmDisconnect
+					m.popupForm = NewFormModel(prompt, []string{})
+					return m, m.popupForm.Init()
+				}
+			}
+			var cmd tea.Cmd
+			m.connectionsTable, cmd = m.connectionsTable.Update(msg)
+			return m, cmd
+
+		case artemisStateConsumers:
+			switch keyStr {
+			case "esc":
+				m.currentState = artemisStateList
+				return m, m.fetchQueues()
+			case "r", "R":
+				return m, m.fetchConsumers()
+			case "x", "X", "d", "D":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.allConsumersTable.SelectedRow(); len(row) > 0 {
+					m.disconnectTargetID = row[0]
+					m.disconnectTargetType = "consumer"
+					prompt := fmt.Sprintf("Are you sure you want to close consumer %s?", m.disconnectTargetID)
+					m.currentState = artemisStateConfirmDisconnect
+					m.popupForm = NewFormModel(prompt, []string{})
+					return m, m.popupForm.Init()
+				}
+			}
+			var cmd tea.Cmd
+			m.allConsumersTable, cmd = m.allConsumersTable.Update(msg)
 			return m, cmd
 
 		case artemisStateMessageList:
@@ -904,10 +1172,20 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 	default:
 		switch m.currentState {
 		case artemisStateList:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | <%s>ddresses | [%s] | Broker Diagram",
-				y("A"), y("Queues"))
-			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addresses | <%s> Create | <%s> Delete | <%s> Purge | <%s> Send | <%s> Info | <%s>efresh",
-				y("Enter"), y("A"), y("C"), y("D"), y("P"), y("S"), y("I"), y("R"))
+			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | [%s] | Broker Diagram",
+				y("N"), y("K"), y("A"), y("Queues"))
+			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> Info | <%s>efresh",
+				y("Enter"), y("A"), y("N"), y("K"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("I"), y("r"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+		case artemisStateConnections:
+			subTabs := fmt.Sprintf("Sub-tabs: Status | [%s] | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
+				y("Connections"), y("K"), y("A"), y("Esc"))
+			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Disconnect | <%s>efresh", y("Esc"), y("d/x"), y("R"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+		case artemisStateConsumers:
+			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | [%s] | <%s>ddresses | <%s>ueues | Broker Diagram",
+				y("N"), y("Consumers"), y("A"), y("Esc"))
+			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Close Consumer | <%s>efresh", y("Esc"), y("d/x"), y("R"))
 			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case artemisStateAddresses:
 			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | [%s] | <%s>ueues | Broker Diagram",
@@ -956,6 +1234,10 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
 		case artemisStateAddresses:
 			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.addressesTable.View())
+		case artemisStateConnections:
+			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.connectionsTable.View())
+		case artemisStateConsumers:
+			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.allConsumersTable.View())
 		case artemisStateMessageList:
 			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.msgTable.View())
 		case artemisStateMessageDetail:
@@ -974,7 +1256,7 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 				return lipgloss.NewStyle().MarginLeft(2).Padding(1, 2).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.viewport.View())
 			}
 			return ""
-		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage:
+		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect:
 			return lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
 		case artemisStateSearch:
 			return lipgloss.NewStyle().MarginLeft(2).Render(m.searchForm.View())
@@ -1014,31 +1296,152 @@ func (m *ArtemisAppModel) renderArtemisJMXAttributes(contentW int) string {
 		}
 	}
 
+	qd := m.selectedQueueDetail
+	if qd != nil && qd.Name != "" && qd.Name != qName {
+		qd = nil
+	}
+
 	var rows [][]string
 	rows = append(rows, []string{"Address", qName})
-	if curQueue != nil {
-		rows = append(rows, []string{"AddressMemoryUsagePercentage", fmt.Sprintf("%d", curQueue.MemoryPercentUsage)})
-		rows = append(rows, []string{"ConsumerCount", fmt.Sprintf("%d", curQueue.Consumers)})
-		rows = append(rows, []string{"DeliveringCount", "0"})
-		rows = append(rows, []string{"Durable", fmt.Sprintf("%t", curQueue.Durable)})
-		rows = append(rows, []string{"Filter", "-"})
-		rows = append(rows, []string{"ID", "1"})
-		rows = append(rows, []string{"MaxConsumers", fmt.Sprintf("%d", curQueue.MaxConsumers)})
-		rows = append(rows, []string{"MessageCount", fmt.Sprintf("%d", curQueue.Pending)})
-		rows = append(rows, []string{"MessagesAcknowledged", fmt.Sprintf("%d", curQueue.Dequeued)})
-		rows = append(rows, []string{"MessagesAdded", fmt.Sprintf("%d", curQueue.Enqueued)})
-		rows = append(rows, []string{"MessagesExpired", "0"})
-		rows = append(rows, []string{"MessagesKilled", "0"})
-		rows = append(rows, []string{"Name", curQueue.Name})
-		rows = append(rows, []string{"Paused", "false"})
-		rows = append(rows, []string{"PurgeOnNoConsumers", fmt.Sprintf("%t", curQueue.PurgeOnNoConsumers)})
-		rt := curQueue.RoutingType
+	if curQueue != nil || qd != nil {
+		memUsage := 0
+		if curQueue != nil {
+			memUsage = curQueue.MemoryPercentUsage
+		} else if qd != nil {
+			memUsage = qd.MemoryPercentUsage
+		}
+		rows = append(rows, []string{"AddressMemoryUsagePercentage", fmt.Sprintf("%d", memUsage)})
+
+		consCount := int64(0)
+		if curQueue != nil {
+			consCount = curQueue.Consumers
+		} else if qd != nil {
+			consCount = qd.ConsumerCount
+		}
+		rows = append(rows, []string{"ConsumerCount", fmt.Sprintf("%d", consCount)})
+
+		deliveringStr := "0"
+		if qd != nil {
+			deliveringStr = strconv.FormatInt(qd.DeliveringCount, 10)
+		} else if curQueue != nil {
+			deliveringStr = strconv.FormatInt(curQueue.InFlightCount, 10)
+		}
+		rows = append(rows, []string{"DeliveringCount", deliveringStr})
+
+		durable := false
+		if curQueue != nil {
+			durable = curQueue.Durable
+		} else if qd != nil {
+			durable = qd.Durable
+		}
+		rows = append(rows, []string{"Durable", fmt.Sprintf("%t", durable)})
+
+		filterStr := "-"
+		if qd != nil && qd.Filter != "" {
+			filterStr = qd.Filter
+		} else if curQueue != nil && curQueue.Filter != "" {
+			filterStr = curQueue.Filter
+		}
+		rows = append(rows, []string{"Filter", filterStr})
+
+		idStr := "-"
+		if qd != nil && qd.ID != "" {
+			idStr = qd.ID
+		}
+		rows = append(rows, []string{"ID", idStr})
+
+		maxCons := -1
+		if curQueue != nil {
+			maxCons = curQueue.MaxConsumers
+		} else if qd != nil {
+			maxCons = qd.MaxConsumers
+		}
+		rows = append(rows, []string{"MaxConsumers", fmt.Sprintf("%d", maxCons)})
+
+		msgCount := int64(0)
+		if curQueue != nil {
+			msgCount = curQueue.Pending
+		} else if qd != nil {
+			msgCount = qd.QueueSize
+		}
+		rows = append(rows, []string{"MessageCount", fmt.Sprintf("%d", msgCount)})
+
+		ackCount := int64(0)
+		if curQueue != nil {
+			ackCount = curQueue.Dequeued
+		} else if qd != nil {
+			ackCount = qd.DequeueCount
+		}
+		rows = append(rows, []string{"MessagesAcknowledged", fmt.Sprintf("%d", ackCount)})
+
+		addedCount := int64(0)
+		if curQueue != nil {
+			addedCount = curQueue.Enqueued
+		} else if qd != nil {
+			addedCount = qd.EnqueueCount
+		}
+		rows = append(rows, []string{"MessagesAdded", fmt.Sprintf("%d", addedCount)})
+
+		expiredStr := "0"
+		if qd != nil {
+			expiredStr = strconv.FormatInt(qd.MessagesExpired, 10)
+		} else if curQueue != nil {
+			expiredStr = strconv.FormatInt(curQueue.ExpiredCount, 10)
+		}
+		rows = append(rows, []string{"MessagesExpired", expiredStr})
+
+		killedStr := "0"
+		if qd != nil {
+			killedStr = strconv.FormatInt(qd.MessagesKilled, 10)
+		}
+		rows = append(rows, []string{"MessagesKilled", killedStr})
+
+		nameStr := qName
+		if curQueue != nil {
+			nameStr = curQueue.Name
+		} else if qd != nil && qd.Name != "" {
+			nameStr = qd.Name
+		}
+		rows = append(rows, []string{"Name", nameStr})
+
+		paused := false
+		if qd != nil {
+			paused = qd.Paused
+		} else if curQueue != nil {
+			paused = curQueue.Paused
+		}
+		rows = append(rows, []string{"Paused", strconv.FormatBool(paused)})
+
+		purgeNoCons := false
+		if curQueue != nil {
+			purgeNoCons = curQueue.PurgeOnNoConsumers
+		} else if qd != nil {
+			purgeNoCons = qd.PurgeOnNoConsumers
+		}
+		rows = append(rows, []string{"PurgeOnNoConsumers", fmt.Sprintf("%t", purgeNoCons)})
+
+		rt := ""
+		if curQueue != nil {
+			rt = curQueue.RoutingType
+		} else if qd != nil {
+			rt = qd.RoutingType
+		}
 		if rt == "" {
 			rt = "ANYCAST"
 		}
 		rows = append(rows, []string{"RoutingType", rt})
-		rows = append(rows, []string{"Temporary", "false"})
-		rows = append(rows, []string{"User", "-"})
+
+		temp := false
+		if qd != nil {
+			temp = qd.Temporary
+		}
+		rows = append(rows, []string{"Temporary", strconv.FormatBool(temp)})
+
+		userStr := "-"
+		if qd != nil && qd.User != "" {
+			userStr = qd.User
+		}
+		rows = append(rows, []string{"User", userStr})
 	}
 
 	return m.renderAttributeTable(qName, "Queue Attributes", rows, contentW)
@@ -1046,16 +1449,30 @@ func (m *ArtemisAppModel) renderArtemisJMXAttributes(contentW int) string {
 
 func (m *ArtemisAppModel) renderJMXDiagnosticsAttributes(contentW int) string {
 	var rows [][]string
-	rows = append(rows, []string{"Active", "true"})
-	rows = append(rows, []string{"Architecture", "amd64"})
-	procs := 8
-	if m.jvmStats.AvailableProcessors > 0 {
-		procs = m.jvmStats.AvailableProcessors
+	activeStr := "true"
+	if m.brokerStats.NodeID != "" || m.brokerStats.BrokerName != "" {
+		activeStr = strconv.FormatBool(m.brokerStats.Active)
+	} else if m.brokerStats.Active {
+		activeStr = "true"
 	}
-	rows = append(rows, []string{"AvailableProcessors", fmt.Sprintf("%d", procs)})
+	rows = append(rows, []string{"Active", activeStr})
+	rows = append(rows, []string{"Architecture", "-"})
+	procs := "-"
+	if m.jvmStats.AvailableProcessors > 0 {
+		procs = fmt.Sprintf("%d", m.jvmStats.AvailableProcessors)
+	}
+	rows = append(rows, []string{"AvailableProcessors", procs})
 	rows = append(rows, []string{"BrokerVersion", m.brokerInfo})
-	rows = append(rows, []string{"Name", "default"})
-	rows = append(rows, []string{"NodeID", "artemis-node-01"})
+	brokerName := m.brokerStats.BrokerName
+	if brokerName == "" {
+		brokerName = "default"
+	}
+	rows = append(rows, []string{"Name", brokerName})
+	nodeID := m.brokerStats.NodeID
+	if nodeID == "" {
+		nodeID = "-"
+	}
+	rows = append(rows, []string{"NodeID", nodeID})
 	rows = append(rows, []string{"TotalConnectionCount", fmt.Sprintf("%d", m.brokerStats.TotalConsumerCount+m.brokerStats.TotalProducerCount)})
 	rows = append(rows, []string{"TotalConsumerCount", fmt.Sprintf("%d", m.brokerStats.TotalConsumerCount)})
 	rows = append(rows, []string{"TotalMessageCount", fmt.Sprintf("%d", m.brokerStats.TotalEnqueueCount-m.brokerStats.TotalDequeueCount)})
@@ -1073,7 +1490,8 @@ func (m *ArtemisAppModel) renderJMXDiagnosticsAttributes(contentW int) string {
 	rows = append(rows, []string{"Uptime", uptime})
 	rows = append(rows, []string{"Version", m.brokerInfo})
 
-	return m.renderAttributeTable("org.apache.activemq.artemis:broker=\"default\"", "Broker Diagnostics", rows, contentW)
+	mbeanTitle := fmt.Sprintf("org.apache.activemq.artemis:broker=%q", brokerName)
+	return m.renderAttributeTable(mbeanTitle, "Broker Diagnostics", rows, contentW)
 }
 
 func (m *ArtemisAppModel) renderAttributeTable(title, subTitle string, rows [][]string, contentW int) string {
@@ -1182,11 +1600,11 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	// Card 1: System & Broker
 	var bSys strings.Builder
 	bSys.WriteString(cardTitleStyle.Render("System & Broker") + "\n\n")
-	availProcs := 8
+	availProcs := "-"
 	if stats.AvailableProcessors > 0 {
-		availProcs = stats.AvailableProcessors
+		availProcs = fmt.Sprintf("%d", stats.AvailableProcessors)
 	}
-	bSys.WriteString(renderKV("Available Processors", fmt.Sprintf("%d", availProcs)) + "\n")
+	bSys.WriteString(renderKV("Available Processors", availProcs) + "\n")
 	bSys.WriteString(renderKV("CPU Usage", fmt.Sprintf("%.1f%%", m.brokerStats.CPUUsage)) + "\n")
 	bSys.WriteString(renderKV("CPU Load", fmt.Sprintf("%.1f%% of 100%%", m.brokerStats.CPUUsage)) + "\n")
 	if bar := renderProgressBar(m.brokerStats.CPUUsage, innerW); bar != "" {
@@ -1195,7 +1613,7 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 		bSys.WriteString("\n")
 	}
 
-	loadAvgStr := "0.59"
+	loadAvgStr := "-"
 	if stats.SystemLoadAverage > 0 {
 		loadAvgStr = fmt.Sprintf("%.2f", stats.SystemLoadAverage)
 	}
@@ -1249,7 +1667,7 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	}
 	bJVM.WriteString(renderKV("Uptime", uptimeStr) + "\n")
 
-	loadedClassesStr := "8990"
+	loadedClassesStr := "-"
 	if stats.LoadedClassCount > 0 {
 		loadedClassesStr = fmt.Sprintf("%d", stats.LoadedClassCount)
 	}
@@ -1322,8 +1740,12 @@ func (m *ArtemisAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
 		if rt == "" {
 			rt = "ANYCAST"
 		}
+		qDisplayName := q.Name
+		if q.Paused {
+			qDisplayName = "[PAUSED] " + q.Name
+		}
 		rows[i] = table.Row{
-			q.Name,
+			qDisplayName,
 			addr,
 			rt,
 			"-",
@@ -1385,17 +1807,62 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 		{Title: "Paging", Width: 7},
 		{Title: fmt.Sprintf("%12s", "Address Size"), Width: 12},
 	})
+
+	connSlack := innerUsableWidth - (24 + 20 + 10 + 24 + 13) - 16
+	if connSlack < 20 {
+		connSlack = 20
+	}
+	m.connectionsTable.SetColumns([]table.Column{
+		{Title: "Connection ID", Width: connSlack},
+		{Title: "Remote Address", Width: 24},
+		{Title: "Creation Time", Width: 20},
+		{Title: "Protocol", Width: 10},
+		{Title: "Client ID", Width: 24},
+		{Title: "Session Count", Width: 13},
+	})
+
+	allConSlack := innerUsableWidth - (24 + 32 + 18 + 18 + 22) - 16
+	if allConSlack < 20 {
+		allConSlack = 20
+	}
+	m.allConsumersTable.SetColumns([]table.Column{
+		{Title: "Consumer ID", Width: allConSlack},
+		{Title: "Queue Name", Width: 24},
+		{Title: "Session ID", Width: 32},
+		{Title: "Creation Time", Width: 18},
+		{Title: "Filter", Width: 18},
+		{Title: "Remote Address", Width: 22},
+	})
 }
 
 func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	var event string
-	m.popupForm, cmd, event = m.popupForm.Update(msg)
+
+	if m.currentState == artemisStateConfirmDisconnect || m.currentState == artemisStateConfirmPauseResume || m.currentState == artemisStateConfirmResetCounter {
+		switch msg.String() {
+		case "y", "Y":
+			event = SubmitOptOk
+		case "n", "N":
+			event = SubmitOptCancel
+		}
+	}
+	if event == "" {
+		m.popupForm, cmd, event = m.popupForm.Update(msg)
+	}
 
 	switch event {
 	case SubmitOptCancel:
 		if m.currentState == artemisStateMoveMessage {
 			m.currentState = artemisStateMessageDetail
+			return m, nil
+		}
+		if m.currentState == artemisStateConfirmDisconnect {
+			if m.disconnectTargetType == "consumer" {
+				m.currentState = artemisStateConsumers
+			} else {
+				m.currentState = artemisStateConnections
+			}
 			return m, nil
 		}
 		m.currentState = artemisStateList
@@ -1464,6 +1931,83 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.currentState = artemisStateMessageDetail
 			return m, nil
+		case artemisStateConfirmPauseResume:
+			isPaused := false
+			routingType := "ANYCAST"
+			for _, q := range m.queues {
+				if q.Name == m.selectedQueue {
+					isPaused = q.Paused
+					if q.RoutingType != "" {
+						routingType = q.RoutingType
+					}
+					break
+				}
+			}
+			var err error
+			if isPaused {
+				err = m.uc.ResumeQueue(m.selectedQueue, routingType)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("queue '%s' resumed successfully", m.selectedQueue)
+				}
+			} else {
+				err = m.uc.PauseQueue(m.selectedQueue, routingType)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("queue '%s' paused successfully", m.selectedQueue)
+				}
+			}
+			m.currentState = artemisStateList
+			return m, m.fetchQueues()
+		case artemisStateConfirmResetCounter:
+			routingType := "ANYCAST"
+			for _, q := range m.queues {
+				if q.Name == m.selectedQueue {
+					if q.RoutingType != "" {
+						routingType = q.RoutingType
+					}
+					break
+				}
+			}
+			err := m.uc.ResetQueueMessageCounter(m.selectedQueue, routingType)
+			if err != nil {
+				m.err = err
+			} else {
+				m.err = fmt.Errorf("message counter reset for queue '%s'", m.selectedQueue)
+			}
+			m.currentState = artemisStateList
+			return m, tea.Batch(m.fetchQueues(), m.fetchBrokerStats())
+		case artemisStateConfirmDisconnect:
+			if m.readOnly {
+				m.err = fmt.Errorf("read-only mode is active")
+				if m.disconnectTargetType == "consumer" {
+					m.currentState = artemisStateConsumers
+				} else {
+					m.currentState = artemisStateConnections
+				}
+				return m, nil
+			}
+			if m.disconnectTargetType == "consumer" {
+				err := m.uc.CloseConsumer(m.disconnectTargetID)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("consumer '%s' closed successfully", m.disconnectTargetID)
+				}
+				m.currentState = artemisStateConsumers
+				return m, m.fetchConsumers()
+			} else {
+				err := m.uc.CloseConnection(m.disconnectTargetID)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("client '%s' disconnected successfully", m.disconnectTargetID)
+				}
+				m.currentState = artemisStateConnections
+				return m, m.fetchConnections()
+			}
 		}
 		m.currentState = artemisStateList
 		return m, m.fetchQueues()

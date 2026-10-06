@@ -61,6 +61,14 @@ func (m *mockAdvQueueRepo) CopyMessage(queueName string, messageID string, destQ
 func (m *mockAdvQueueRepo) RetryMessage(queueName string, messageID string) error {
 	return nil
 }
+func (m *mockAdvQueueRepo) PauseQueue(queueName, routingType string) error { return nil }
+func (m *mockAdvQueueRepo) ResumeQueue(queueName, routingType string) error { return nil }
+func (m *mockAdvQueueRepo) ResetQueueMessageCounter(queueName, routingType string) error { return nil }
+func (m *mockAdvQueueRepo) PauseAddress(addressName string) error { return nil }
+func (m *mockAdvQueueRepo) ResumeAddress(addressName string) error { return nil }
+func (m *mockAdvQueueRepo) CloseConnection(connectionID string) error { return nil }
+func (m *mockAdvQueueRepo) CloseConsumer(consumerID string) error { return nil }
+
 
 type mockAdvMsgRepo struct{}
 

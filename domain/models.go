@@ -22,6 +22,7 @@ type Queue struct {
 	MemoryUsageBytes   int64 // Actual memory bytes used
 	MemoryLimit        int64 // Queue memory limit
 	StoreMessageSize   int64 // Actual disk bytes used by persistent messages
+	Paused             bool  // Queue delivery paused status
 }
 
 // Message represents an ActiveMQ Message retrieved via STOMP or Jolokia
@@ -73,6 +74,11 @@ type QueueDetail struct {
 	ExpiryAddress      string
 	User               string
 	ScheduledCount     int64
+	ID                 string
+	Paused             bool
+	DeliveringCount    int64
+	MessagesExpired    int64
+	MessagesKilled     int64
 }
 
 // Consumer represents a client connected to a Queue
@@ -91,6 +97,7 @@ type Consumer struct {
 	Retroactive         bool
 	DispatchedQueueSize int64
 	PendingQueueSize    int64
+	Filter              string
 }
 
 // Connection represents a client connection to the broker
@@ -99,6 +106,10 @@ type Connection struct {
 	RemoteAddress string
 	Active        bool
 	Slow          bool
+	CreationTime  int64
+	Protocol      string
+	ClientID      string
+	SessionCount  int
 }
 
 type BrokerStats struct {
@@ -112,6 +123,9 @@ type BrokerStats struct {
 	TotalProducerCount int64
 	TotalConsumerCount int64
 	Uptime             string
+	NodeID             string
+	BrokerName         string
+	Active             bool
 }
 
 type JVMStats struct {
@@ -164,6 +178,13 @@ type QueueRepository interface {
 	MoveMessage(queueName string, messageID string, destQueue string) error
 	CopyMessage(queueName string, messageID string, destQueue string) error
 	RetryMessage(queueName string, messageID string) error
+	PauseQueue(queueName, routingType string) error
+	ResumeQueue(queueName, routingType string) error
+	ResetQueueMessageCounter(queueName, routingType string) error
+	PauseAddress(addressName string) error
+	ResumeAddress(addressName string) error
+	CloseConnection(connectionID string) error
+	CloseConsumer(consumerID string) error
 }
 
 // MessageRepository defines operations for sending and manipulating Messages

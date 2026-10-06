@@ -547,6 +547,8 @@ func (r *ArtemisRenderer) renderArtemisJMXAttributes(m *AppModel, contentW int, 
 	expStr := "0"
 	schedStr := "0"
 	storeSizeStr := "0 B"
+	idStr := "-"
+	killedStr := "0"
 	if qd != nil {
 		qSizeStr = fmt.Sprintf("%d", qd.QueueSize)
 		consStr = fmt.Sprintf("%d", qd.ConsumerCount)
@@ -556,6 +558,10 @@ func (r *ArtemisRenderer) renderArtemisJMXAttributes(m *AppModel, contentW int, 
 		expStr = fmt.Sprintf("%d", qd.ExpiredCount)
 		schedStr = fmt.Sprintf("%d", qd.ScheduledCount)
 		storeSizeStr = formatBytes(qd.StoreMessageSize)
+		if qd.ID != "" {
+			idStr = qd.ID
+		}
+		killedStr = fmt.Sprintf("%d", qd.MessagesKilled)
 	}
 
 	attrs := []attrItem{
@@ -587,7 +593,7 @@ func (r *ArtemisRenderer) renderArtemisJMXAttributes(m *AppModel, contentW int, 
 		{"GroupFirstKey", "null"},
 		{"GroupRebalance", boolStr(qd != nil && qd.GroupRebalance)},
 		{"GroupRebalancePauseDispatch", "false"},
-		{"ID", "102"},
+		{"ID", idStr},
 		{"InternalQueue", "false"},
 		{"LastValue", "false"},
 		{"LastValueKey", "null"},
@@ -596,7 +602,7 @@ func (r *ArtemisRenderer) renderArtemisJMXAttributes(m *AppModel, contentW int, 
 		{"MessagesAcknowledged", deqStr},
 		{"MessagesAdded", enqStr},
 		{"MessagesExpired", expStr},
-		{"MessagesKilled", "0"},
+		{"MessagesKilled", killedStr},
 		{"NonDestructive", boolStr(qd != nil && qd.NonDestructive)},
 		{"PurgeOnNoConsumers", boolStr(qd != nil && qd.PurgeOnNoConsumers)},
 		{"QueueSize", qSizeStr},
@@ -618,8 +624,13 @@ func (r *ArtemisRenderer) renderArtemisJMXAttributes(m *AppModel, contentW int, 
 	subTabActive := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem).Render("[Attributes]")
 	subTabs := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("  Operations  Chart  Browse Messages  Delete Queue  Send Message")
 
-	mbeanStr := fmt.Sprintf("org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=%q,subcomponent=queues,routing-type=%q,queue=%q",
-		address, strings.ToLower(routingType), qName)
+	brokerName := m.brokerStats.BrokerName
+	if brokerName == "" {
+		brokerName = "default"
+	}
+
+	mbeanStr := fmt.Sprintf("org.apache.activemq.artemis:broker=%q,component=addresses,address=%q,subcomponent=queues,routing-type=%q,queue=%q",
+		brokerName, address, strings.ToLower(routingType), qName)
 
 	b.WriteString(titleStyle.Render(qName) + "\n")
 	b.WriteString(mbeanStyle.Render(mbeanStr) + "\n\n")
@@ -663,7 +674,11 @@ func (r *ArtemisRenderer) renderJMXAttributes(m *AppModel, contentW int, appBord
 	subTabActive := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem).Render("[Attributes]")
 	subTabs := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("  Operations  Chart")
 
-	mbeanStr := "org.apache.activemq.artemis:broker=\"0.0.0.0\""
+	brokerName := m.brokerStats.BrokerName
+	if brokerName == "" {
+		brokerName = "default"
+	}
+	mbeanStr := fmt.Sprintf("org.apache.activemq.artemis:broker=%q", brokerName)
 	b.WriteString(titleStyle.Render(mbeanStr) + "\n\n")
 	b.WriteString(subTabActive + subTabs + "\n")
 
@@ -865,11 +880,11 @@ func (r *ArtemisRenderer) RenderRuntimeDashboard(m *AppModel, contentW int) stri
 	// Card 1: System (System & Broker + File Descriptors)
 	var bSys strings.Builder
 	bSys.WriteString(cardTitleStyle.Render("System & Broker") + "\n\n")
-	availProcs := 8
+	availProcs := "-"
 	if stats.AvailableProcessors > 0 {
-		availProcs = stats.AvailableProcessors
+		availProcs = fmt.Sprintf("%d", stats.AvailableProcessors)
 	}
-	bSys.WriteString(renderKV("Available Processors", fmt.Sprintf("%d", availProcs)) + "\n")
+	bSys.WriteString(renderKV("Available Processors", availProcs) + "\n")
 	bSys.WriteString(renderKV("CPU Usage", fmt.Sprintf("%.1f%%", m.brokerStats.CPUUsage)) + "\n")
 	bSys.WriteString(renderKV("CPU Load", fmt.Sprintf("%.1f%% of 100%%", m.brokerStats.CPUUsage)) + "\n")
 	if bar := renderProgressBar(m.brokerStats.CPUUsage, innerW); bar != "" {
@@ -878,7 +893,7 @@ func (r *ArtemisRenderer) RenderRuntimeDashboard(m *AppModel, contentW int) stri
 		bSys.WriteString("\n")
 	}
 
-	loadAvgStr := "0.59"
+	loadAvgStr := "-"
 	if stats.SystemLoadAverage > 0 {
 		loadAvgStr = fmt.Sprintf("%.2f", stats.SystemLoadAverage)
 	}
@@ -932,7 +947,7 @@ func (r *ArtemisRenderer) RenderRuntimeDashboard(m *AppModel, contentW int) stri
 	}
 	bJVM.WriteString(renderKV("Uptime", uptimeStr) + "\n")
 
-	loadedClassesStr := "8990"
+	loadedClassesStr := "-"
 	if stats.LoadedClassCount > 0 {
 		loadedClassesStr = fmt.Sprintf("%d", stats.LoadedClassCount)
 	}

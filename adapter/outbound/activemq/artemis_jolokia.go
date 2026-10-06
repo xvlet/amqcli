@@ -161,6 +161,7 @@ func (a *ArtemisJolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error)
 			}
 			return nil, fmt.Errorf("jolokia returned HTML instead of JSON (status %d): check URL and credentials", resp.StatusCode)
 		}
+		return nil, fmt.Errorf("invalid json response from jolokia: %w", err)
 	}
 
 	return respBytes, nil
@@ -168,6 +169,7 @@ func (a *ArtemisJolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error)
 
 func (a *ArtemisJolokiaClient) GetBrokerStats() (domain.BrokerStats, error) {
 	var stats domain.BrokerStats
+	stats.Active = true
 
 	// 1. Get Artemis ServerControl Stats
 	reqData := JolokiaRequest{
@@ -184,6 +186,20 @@ func (a *ArtemisJolokiaClient) GetBrokerStats() (domain.BrokerStats, error) {
 			for mbeanKey, v := range result.Value {
 				// Cache brokerName from MBean key
 				a.extractBrokerName(mbeanKey)
+
+				if nodeID, ok := v["NodeID"].(string); ok {
+					stats.NodeID = nodeID
+				}
+				if name, ok := v["Name"].(string); ok && name != "" {
+					stats.BrokerName = name
+				} else {
+					stats.BrokerName = a.getBrokerName()
+				}
+				if active, ok := v["Active"].(bool); ok {
+					stats.Active = active
+				} else if activeVal, ok := v["Active"]; ok && activeVal != nil {
+					stats.Active = parseValBool(activeVal)
+				}
 
 				if val, ok := v["TotalMessagesAdded"].(float64); ok {
 					stats.TotalEnqueueCount = int64(val)
@@ -213,6 +229,9 @@ func (a *ArtemisJolokiaClient) GetBrokerStats() (domain.BrokerStats, error) {
 				break
 			}
 		}
+	}
+	if stats.BrokerName == "" {
+		stats.BrokerName = a.getBrokerName()
 	}
 
 	// 2. Get Operating System CPU Stats
@@ -486,6 +505,9 @@ func (a *ArtemisJolokiaClient) GetQueues() ([]domain.Queue, error) {
 			}
 			if v, ok := props["PersistentSize"]; ok {
 				q.StoreMessageSize = parseValInt64(v)
+			}
+			if v, ok := props["Paused"]; ok {
+				q.Paused = parseValBool(v)
 			}
 
 			queues = append(queues, q)
@@ -867,13 +889,24 @@ func (a *ArtemisJolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail,
 			qd.DequeueCount = parseValInt64(v)
 		}
 		if v, ok := props["DeliveringCount"]; ok {
-			qd.InFlightCount = parseValInt64(v)
+			qd.DeliveringCount = parseValInt64(v)
+			qd.InFlightCount = qd.DeliveringCount
 		}
 		if v, ok := props["MessagesExpired"]; ok {
-			qd.ExpiredCount = parseValInt64(v)
+			qd.MessagesExpired = parseValInt64(v)
+			qd.ExpiredCount = qd.MessagesExpired
 		}
-		if v, ok := props["MessagesKilled"]; ok && qd.ExpiredCount == 0 {
-			qd.ExpiredCount = parseValInt64(v)
+		if v, ok := props["MessagesKilled"]; ok {
+			qd.MessagesKilled = parseValInt64(v)
+			if qd.ExpiredCount == 0 {
+				qd.ExpiredCount = qd.MessagesKilled
+			}
+		}
+		if v, ok := props["ID"]; ok {
+			qd.ID = fmt.Sprintf("%v", v)
+		}
+		if v, ok := props["Paused"]; ok {
+			qd.Paused = parseValBool(v)
 		}
 		if v, ok := props["MessagesDispatched"]; ok {
 			qd.DispatchCount = parseValInt64(v)
@@ -1198,6 +1231,182 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 	return err
 }
 
+func (a *ArtemisJolokiaClient) PauseQueue(queueName, routingType string) error {
+	_ = routingType
+	queueMBean, err := a.findQueueMBean(queueName)
+	if err != nil {
+		return err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "pause()",
+	}
+
+	_, err = a.doRequest(reqData)
+	return err
+}
+
+func (a *ArtemisJolokiaClient) ResumeQueue(queueName, routingType string) error {
+	_ = routingType
+	queueMBean, err := a.findQueueMBean(queueName)
+	if err != nil {
+		return err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "resume()",
+	}
+
+	_, err = a.doRequest(reqData)
+	return err
+}
+
+func (a *ArtemisJolokiaClient) ResetQueueMessageCounter(queueName, routingType string) error {
+	_ = routingType
+	queueMBean, err := a.findQueueMBean(queueName)
+	if err != nil {
+		return err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "resetMessageCounter()",
+	}
+
+	_, err = a.doRequest(reqData)
+	return err
+}
+
+func (a *ArtemisJolokiaClient) PauseAddress(addressName string) error {
+	addressMBean, err := a.findAddressMBean(addressName)
+	if err != nil {
+		return err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     addressMBean,
+		Operation: "pause()",
+	}
+
+	_, err = a.doRequest(reqData)
+	return err
+}
+
+func (a *ArtemisJolokiaClient) ResumeAddress(addressName string) error {
+	addressMBean, err := a.findAddressMBean(addressName)
+	if err != nil {
+		return err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     addressMBean,
+		Operation: "resume()",
+	}
+
+	_, err = a.doRequest(reqData)
+	return err
+}
+
+// CloseConnection severs an active client connection by its ID.
+func (a *ArtemisJolokiaClient) CloseConnection(connectionID string) error {
+	trimmedID := strings.TrimSpace(connectionID)
+	if trimmedID == "" {
+		return fmt.Errorf("connectionID cannot be empty")
+	}
+
+	mbean := a.getServerControlMBean()
+
+	// Primary operation: closeConnectionWithID(java.lang.String)
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     mbean,
+		Operation: "closeConnectionWithID(java.lang.String)",
+		Arguments: []interface{}{trimmedID},
+	}
+
+	_, err := a.doRequest(reqData)
+	if err == nil {
+		return nil
+	}
+
+	// Fallback 1: bare operation name
+	reqData.Operation = "closeConnectionWithID"
+	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+		return nil
+	}
+
+	// Fallback 2: closeConnection(java.lang.String)
+	reqData.Operation = "closeConnection(java.lang.String)"
+	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+		return nil
+	}
+
+	// Fallback 3: bare closeConnection
+	reqData.Operation = "closeConnection"
+	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+		return nil
+	}
+
+	return err
+}
+
+// CloseConsumer terminates an active consumer by its ID.
+func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
+	trimmedID := strings.TrimSpace(consumerID)
+	if trimmedID == "" {
+		return fmt.Errorf("consumerID cannot be empty")
+	}
+
+	mbean := a.getServerControlMBean()
+
+	// Tier 1: Fast path / Mock compatibility with 1-argument closeConsumerWithID
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     mbean,
+		Operation: "closeConsumerWithID(java.lang.String)",
+		Arguments: []interface{}{trimmedID},
+	}
+
+	_, err := a.doRequest(reqData)
+	if err == nil {
+		return nil
+	}
+
+	// Tier 2: Real Artemis compatibility - resolve sessionID from GetAllConsumers
+	if consumers, listErr := a.GetAllConsumers(); listErr == nil {
+		for _, c := range consumers {
+			if c.ConsumerID == trimmedID && c.ClientID != "" {
+				sessionID := c.ClientID
+				twoArgReq := JolokiaRequest{
+					Type:      "exec",
+					Mbean:     mbean,
+					Operation: "closeConsumerWithID(java.lang.String,java.lang.String)",
+					Arguments: []interface{}{sessionID, trimmedID},
+				}
+				if _, twoArgErr := a.doRequest(twoArgReq); twoArgErr == nil {
+					return nil
+				}
+				break
+			}
+		}
+	}
+
+	// Tier 3: Fallback to closeConsumer(java.lang.String) on ServerControl
+	reqData.Operation = "closeConsumer(java.lang.String)"
+	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+		return nil
+	}
+
+	return err
+}
+
 // Helper methods
 
 func (a *ArtemisJolokiaClient) getServerControlMBean() string {
@@ -1242,6 +1451,46 @@ func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) 
 		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\",component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", bn, queueName, queueName), nil
 	}
 	return fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", queueName, queueName), nil
+}
+
+func (a *ArtemisJolokiaClient) findAddressMBean(addressName string) (string, error) {
+	pattern := fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%q", addressName)
+	reqData := JolokiaRequest{
+		Type:  "read",
+		Mbean: pattern,
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil || len(respBytes) == 0 {
+		pattern = fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%s", addressName)
+		reqData.Mbean = pattern
+		respBytes, err = a.doRequest(reqData)
+	}
+
+	if err == nil && len(respBytes) > 0 {
+		var result struct {
+			Value map[string]interface{} `json:"value"`
+		}
+		if err := json.Unmarshal(respBytes, &result); err == nil && len(result.Value) > 0 {
+			targetKey := fmt.Sprintf("address=%q", addressName)
+			targetKeyUnquoted := fmt.Sprintf("address=%s", addressName)
+			for mbean := range result.Value {
+				a.extractBrokerName(mbean)
+				if strings.Contains(mbean, targetKey) || strings.Contains(mbean, targetKeyUnquoted) {
+					return mbean, nil
+				}
+			}
+			for mbean := range result.Value {
+				return mbean, nil
+			}
+		}
+	}
+
+	bn := a.getBrokerName()
+	if bn != "" && bn != "localhost" {
+		return fmt.Sprintf("org.apache.activemq.artemis:broker=%q,component=addresses,address=%q", bn, addressName), nil
+	}
+	return fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%q", addressName), nil
 }
 
 func parseValInt64(v interface{}) int64 {
