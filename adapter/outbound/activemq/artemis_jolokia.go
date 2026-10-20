@@ -1330,8 +1330,7 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 }
 
 func (a *ArtemisJolokiaClient) PauseQueue(queueName, routingType string) error {
-	_ = routingType
-	queueMBean, err := a.findQueueMBean(queueName)
+	queueMBean, err := a.findQueueMBeanWithRouting(queueName, routingType)
 	if err != nil {
 		return err
 	}
@@ -1347,8 +1346,7 @@ func (a *ArtemisJolokiaClient) PauseQueue(queueName, routingType string) error {
 }
 
 func (a *ArtemisJolokiaClient) ResumeQueue(queueName, routingType string) error {
-	_ = routingType
-	queueMBean, err := a.findQueueMBean(queueName)
+	queueMBean, err := a.findQueueMBeanWithRouting(queueName, routingType)
 	if err != nil {
 		return err
 	}
@@ -1364,8 +1362,7 @@ func (a *ArtemisJolokiaClient) ResumeQueue(queueName, routingType string) error 
 }
 
 func (a *ArtemisJolokiaClient) ResetQueueMessageCounter(queueName, routingType string) error {
-	_ = routingType
-	queueMBean, err := a.findQueueMBean(queueName)
+	queueMBean, err := a.findQueueMBeanWithRouting(queueName, routingType)
 	if err != nil {
 		return err
 	}
@@ -1516,8 +1513,17 @@ func (a *ArtemisJolokiaClient) getServerControlMBean() string {
 }
 
 func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) {
+	return a.findQueueMBeanWithRouting(queueName, "")
+}
+
+func (a *ArtemisJolokiaClient) findQueueMBeanWithRouting(queueName, routingType string) (string, error) {
+	rtPattern := "*"
+	if routingType != "" {
+		rtPattern = strings.ToLower(routingType)
+	}
+
 	// Query for queue MBean name
-	pattern := fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=\"%s\"", queueName)
+	pattern := fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=%s,queue=\"%s\"", rtPattern, queueName)
 	reqData := JolokiaRequest{
 		Type:  "read",
 		Mbean: pattern,
@@ -1526,7 +1532,7 @@ func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) 
 	respBytes, err := a.doRequest(reqData)
 	if err != nil || len(respBytes) == 0 {
 		// Fallback without quotes
-		pattern = fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", queueName)
+		pattern = fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=%s,queue=%s", rtPattern, queueName)
 		reqData.Mbean = pattern
 		respBytes, err = a.doRequest(reqData)
 		if err != nil {
@@ -1543,12 +1549,17 @@ func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) 
 		}
 	}
 
+	defaultRT := "anycast"
+	if routingType != "" {
+		defaultRT = strings.ToLower(routingType)
+	}
+
 	// Default template if query returned empty
 	bn := a.getBrokerName()
 	if bn != "" && bn != "localhost" {
-		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\",component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", bn, queueName, queueName), nil
+		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\",component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"%s\",queue=\"%s\"", bn, queueName, defaultRT, queueName), nil
 	}
-	return fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"anycast\",queue=\"%s\"", queueName, queueName), nil
+	return fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=\"%s\",subcomponent=queues,routing-type=\"%s\",queue=\"%s\"", queueName, defaultRT, queueName), nil
 }
 
 func (a *ArtemisJolokiaClient) findAddressMBean(addressName string) (string, error) {

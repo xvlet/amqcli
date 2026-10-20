@@ -703,3 +703,187 @@ func TestArtemisModel_TopicTab_VimNavigation(t *testing.T) {
 		t.Fatalf("expected cursor at 0 after 'k', got %d", app.topicTable.Cursor())
 	}
 }
+
+func TestClassicModel_QueueInfo_FocusToggle(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+			queues: []domain.Queue{
+				{Name: "TEST.Q", Pending: 10, Consumers: 2},
+			},
+			queueDetail: &domain.QueueDetail{
+				Name: "TEST.Q",
+				Consumers: []domain.Consumer{
+					{ConsumerID: "c1", ClientID: "client1"},
+				},
+				Producers: []domain.Producer{
+					{ProducerID: "p1", ClientID: "prod1"},
+				},
+			},
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ClassicAppModel)
+	m, _ = app.Update(uc.queues)
+	app = m.(*ClassicAppModel)
+
+	// Enter Queue Info via 'i'
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateQueueInfo {
+		t.Fatalf("expected classicStateQueueInfo, got %v", app.currentState)
+	}
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected initial queueDetailTab 0, got %d", app.queueDetailTab)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ClassicAppModel)
+	}
+
+	// Verify command bar contains Switch Con/Prod
+	viewStr := app.View()
+	if !strings.Contains(viewStr, "Switch Con/Prod") {
+		t.Errorf("expected view to contain 'Switch Con/Prod', got:\n%s", viewStr)
+	}
+
+	// Toggle to Producers via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ClassicAppModel)
+	if app.queueDetailTab != 1 {
+		t.Fatalf("expected queueDetailTab 1 on Tab, got %d", app.queueDetailTab)
+	}
+
+	// Toggle back to Consumers via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ClassicAppModel)
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected queueDetailTab 0 on second Tab, got %d", app.queueDetailTab)
+	}
+
+	// Exit via Esc
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateList {
+		t.Fatalf("expected classicStateList on Esc, got %v", app.currentState)
+	}
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected queueDetailTab reset to 0, got %d", app.queueDetailTab)
+	}
+}
+
+func TestArtemisModel_QueueInfo_FocusToggle(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "artemis",
+			queues: []domain.Queue{
+				{Name: "TEST.Q", Pending: 10, Consumers: 2},
+			},
+			queueDetail: &domain.QueueDetail{
+				Name: "TEST.Q",
+				Consumers: []domain.Consumer{
+					{ConsumerID: "c1", ClientID: "client1"},
+				},
+				Producers: []domain.Producer{
+					{ProducerID: "p1", ClientID: "prod1"},
+				},
+			},
+		},
+	}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.queues)
+	app = m.(*ArtemisAppModel)
+
+	// Enter Queue Info via 'i'
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateQueueInfo {
+		t.Fatalf("expected artemisStateQueueInfo, got %v", app.currentState)
+	}
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected initial queueDetailTab 0, got %d", app.queueDetailTab)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ArtemisAppModel)
+	}
+
+	// Verify command bar contains Switch Con/Prod
+	viewStr := app.View()
+	if !strings.Contains(viewStr, "Switch Con/Prod") {
+		t.Errorf("expected view to contain 'Switch Con/Prod', got:\n%s", viewStr)
+	}
+
+	// Toggle to Producers via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ArtemisAppModel)
+	if app.queueDetailTab != 1 {
+		t.Fatalf("expected queueDetailTab 1 on Tab, got %d", app.queueDetailTab)
+	}
+
+	// Toggle back to Consumers via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ArtemisAppModel)
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected queueDetailTab 0 on second Tab, got %d", app.queueDetailTab)
+	}
+
+	// Exit via Esc
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateList {
+		t.Fatalf("expected artemisStateList on Esc, got %v", app.currentState)
+	}
+	if app.queueDetailTab != 0 {
+		t.Fatalf("expected queueDetailTab reset to 0, got %d", app.queueDetailTab)
+	}
+}
+
+func TestClassicModel_TopicDetail_RefreshNilGuard(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ClassicAppModel)
+
+	app.currentState = classicStateTopicDetail
+	app.selectedTopicDetail = nil // simulates loading in progress
+
+	// Press 'r' - must not panic, must return nil cmd
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if cmd != nil {
+		t.Errorf("expected nil cmd when selectedTopicDetail is nil, got %v", cmd)
+	}
+	_ = m
+}
+
+func TestArtemisModel_TopicDetail_RefreshNilGuard(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "artemis",
+		},
+	}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	app.currentState = artemisStateTopicDetail
+	app.selectedTopicDetail = nil // simulates loading in progress
+
+	// Press 'r' - must not panic, must return nil cmd
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if cmd != nil {
+		t.Errorf("expected nil cmd when selectedTopicDetail is nil, got %v", cmd)
+	}
+	_ = m
+}

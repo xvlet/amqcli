@@ -84,6 +84,7 @@ type ArtemisAppModel struct {
 	topicProducersTable   table.Model
 	queueProducersTable   table.Model
 	topicDetailTab        int // 0: Subscribers, 1: Producers
+	queueDetailTab        int // 0: Consumers, 1: Producers
 
 	messages        []domain.Message
 	selectedMessage *domain.Message
@@ -949,8 +950,10 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if row := m.queueTable.SelectedRow(); row != nil {
 					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateQueueInfo
+					m.queueDetailTab = 0
 					m.selectedQueueDetail = nil
 					m.consumersTable.SetCursor(0)
+					m.queueProducersTable.SetCursor(0)
 					return m, m.fetchQueueDetail(m.selectedQueue)
 				}
 			case "enter":
@@ -1449,8 +1452,8 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 			)
 		case artemisStateQueueInfo:
 			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Queue Info: %s | Action: <%s> Back | <%s>efresh",
-					m.selectedQueue, y("Esc"), y("R")),
+				fmt.Sprintf("Queue Info: %s | Action: <%s> Back | <%s> Switch Con/Prod | <%s>efresh",
+					m.selectedQueue, y("Esc"), y("Tab"), y("R")),
 			)
 		}
 	}
@@ -2483,12 +2486,24 @@ func (m *ArtemisAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "esc":
 		m.currentState = artemisStateList
+		m.queueDetailTab = 0
+		return m, nil
+	case "tab", "1", "2", "left", "right":
+		if m.queueDetailTab == 0 {
+			m.queueDetailTab = 1
+		} else {
+			m.queueDetailTab = 0
+		}
 		return m, nil
 	case "r", "R":
 		return m, m.fetchQueueDetail(m.selectedQueue)
 	}
 	var cmd tea.Cmd
-	m.consumersTable, cmd = m.consumersTable.Update(msg)
+	if m.queueDetailTab == 0 {
+		m.consumersTable, cmd = m.consumersTable.Update(msg)
+	} else {
+		m.queueProducersTable, cmd = m.queueProducersTable.Update(msg)
+	}
 	return m, cmd
 }
 
@@ -2711,6 +2726,7 @@ func (m *ArtemisAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		if m.selectedTopicDetail != nil {
 			return m, m.fetchTopicDetail(m.selectedTopicDetail.Name)
 		}
+		return m, nil
 	}
 
 	var cmd tea.Cmd

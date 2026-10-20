@@ -67,6 +67,7 @@ type ClassicAppModel struct {
 	topicProducersTable   table.Model
 	queueProducersTable   table.Model
 	topicDetailTab        int // 0: Subscribers, 1: Producers
+	queueDetailTab        int // 0: Consumers, 1: Producers
 
 	activeSubTab int // 0: Queue, 1: Topic (htop-style Main/I/O tab switching)
 
@@ -636,8 +637,10 @@ func (m *ClassicAppModel) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if row := m.queueTable.SelectedRow(); row != nil {
 			m.selectedQueue = row[0]
 			m.currentState = classicStateQueueInfo
+			m.queueDetailTab = 0
 			m.selectedQueueDetail = nil
 			m.consumersTable.SetCursor(0)
+			m.queueProducersTable.SetCursor(0)
 			return m, m.fetchQueueDetail(m.selectedQueue)
 		}
 	case "u", "U":
@@ -769,6 +772,7 @@ func (m *ClassicAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		if m.selectedTopicDetail != nil {
 			return m, m.fetchTopicDetail(m.selectedTopicDetail.Name)
 		}
+		return m, nil
 	}
 
 	var cmd tea.Cmd
@@ -967,12 +971,24 @@ func (m *ClassicAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "esc":
 		m.currentState = classicStateList
+		m.queueDetailTab = 0
+		return m, nil
+	case "tab", "1", "2", "left", "right":
+		if m.queueDetailTab == 0 {
+			m.queueDetailTab = 1
+		} else {
+			m.queueDetailTab = 0
+		}
 		return m, nil
 	case "r", "R":
 		return m, m.fetchQueueDetail(m.selectedQueue)
 	}
 	var cmd tea.Cmd
-	m.consumersTable, cmd = m.consumersTable.Update(msg)
+	if m.queueDetailTab == 0 {
+		m.consumersTable, cmd = m.consumersTable.Update(msg)
+	} else {
+		m.queueProducersTable, cmd = m.queueProducersTable.Update(msg)
+	}
 	return m, cmd
 }
 
@@ -1449,8 +1465,8 @@ func (m *ClassicAppModel) View() string {
 		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
 			fmt.Sprintf("Queue Info: %s", m.selectedQueue),
 		)
-		commands := fmt.Sprintf("Command: <%s> Back | <%s>efresh",
-			y("Esc"), y("R"))
+		commands := fmt.Sprintf("Command: <%s> Back | <%s> Switch Con/Prod | <%s>efresh",
+			y("Esc"), y("Tab"), y("R"))
 		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateConnections:
 		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
