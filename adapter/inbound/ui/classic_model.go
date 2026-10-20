@@ -1164,7 +1164,7 @@ func (m *ClassicAppModel) View() string {
 	var connPart string
 	brokerInfoStr := ""
 	if m.brokerInfo != "" {
-		brokerInfoStr = fmt.Sprintf(" (%s)", m.brokerInfo)
+		brokerInfoStr = fmt.Sprintf(" [%s]", m.brokerInfo)
 	}
 	if m.err != nil && !strings.Contains(m.err.Error(), "read-only") && !strings.Contains(m.err.Error(), "snapshot") {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Error).Render(fmt.Sprintf("%s Disconnected", m.host))
@@ -1174,26 +1174,20 @@ func (m *ClassicAppModel) View() string {
 
 	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I ")
 
-	headerLeft := connPart
-	headerSpace := m.width - lipgloss.Width(headerLeft) - lipgloss.Width(logoText) - 2
-	if headerSpace < 0 {
-		headerSpace = 0
-	}
-	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, headerLeft, strings.Repeat(" ", headerSpace), logoText)
-
+	var headerLeft string
 	var subHeader string
 	switch m.currentState {
 	case classicStateList:
-		tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 0))
 		commands := fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
 			y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe,
 			y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe, y("U"), dimPipe, y("o"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateTopics:
-		tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 1))
 		commands := fmt.Sprintf("Command: <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
 			y("Esc/Tab"), y("R"), y("n"), y("o"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateMessageList:
 		pending := int64(0)
 		for _, q := range m.queues {
@@ -1208,27 +1202,42 @@ func (m *ClassicAppModel) View() string {
 				fmt.Sprintf(" [Filter: %s (%s)]", m.filterKeyword, m.filterType),
 			)
 		}
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Browsing: %s (%d/%d)%s | Command: <%s> Back | <%s> Detail | [%s] Delete | [%s] Purge | [%s]ime Delete | [%s]earch | <%s> Select",
-				m.selectedQueue, len(m.getFilteredMessages()), pending, filterInfo,
-				y("Esc"), y("Enter"), y("d"), y("D"), y("P"), y("/"), y("Space")),
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
+			fmt.Sprintf("Browsing: %s (%d/%d)%s", m.selectedQueue, len(m.getFilteredMessages()), pending, filterInfo),
 		)
+		commands := fmt.Sprintf("Command: <%s> Back | <%s> Detail | [%s] Delete | [%s] Purge | [%s]ime Delete | [%s]earch | <%s> Select",
+			y("Esc"), y("Enter"), y("d"), y("D"), y("P"), y("/"), y("Space"))
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateMessageDetail:
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Browsing: %s | Command: <%s> Back | [%s]opy | [%s] Delete | [%s] Move | [%s] Retry",
-				m.selectedQueue, y("Esc"), y("C"), y("d"), y("m"), y("r")),
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
+			fmt.Sprintf("Browsing: %s", m.selectedQueue),
 		)
+		commands := fmt.Sprintf("Command: <%s> Back | [%s]opy | [%s] Delete | [%s] Move | [%s] Retry",
+			y("Esc"), y("C"), y("d"), y("m"), y("r"))
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateQueueInfo:
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Queue Info: %s | Command: <%s> Back | <%s>efresh",
-				m.selectedQueue, y("Esc"), y("R")),
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
+			fmt.Sprintf("Queue Info: %s", m.selectedQueue),
 		)
+		commands := fmt.Sprintf("Command: <%s> Back | <%s>efresh",
+			y("Esc"), y("R"))
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateConnections:
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Connections: %d | Command: <%s> Back | <%s>efresh",
-				len(m.connections), y("Esc"), y("R")),
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
+			fmt.Sprintf("Connections: %d", len(m.connections)),
 		)
+		commands := fmt.Sprintf("Command: <%s> Back | <%s>efresh",
+			y("Esc"), y("R"))
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+	default:
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 0))
 	}
+
+	headerSpace := m.width - lipgloss.Width(headerLeft) - lipgloss.Width(logoText) - 2
+	if headerSpace < 0 {
+		headerSpace = 0
+	}
+	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, headerLeft, strings.Repeat(" ", headerSpace), logoText)
 
 	var body string
 	switch m.currentState {
@@ -1272,7 +1281,15 @@ func (m *ClassicAppModel) View() string {
 	versionStr := lipgloss.NewStyle().Foreground(AppTheme.Border).Render(fmt.Sprintf("amqcli (%s)", config.Version))
 
 	leftBottomBlock := fmt.Sprintf("%s%s", y("q"), g(" : Quit"))
-	rightBottomBlock := fmt.Sprintf("%s%s%s%s%s", topUsageRight, dimPipe, lastUpdatedText, dimPipe, versionStr)
+	var rightParts []string
+	if topUsageRight != "" {
+		rightParts = append(rightParts, topUsageRight)
+	}
+	if connPart != "" {
+		rightParts = append(rightParts, connPart)
+	}
+	rightParts = append(rightParts, lastUpdatedText, versionStr)
+	rightBottomBlock := strings.Join(rightParts, dimPipe)
 
 	spaceW := contentW - lipgloss.Width(leftBottomBlock) - lipgloss.Width(rightBottomBlock)
 	if spaceW < 0 {

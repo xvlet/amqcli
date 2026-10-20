@@ -1186,7 +1186,7 @@ func (m *ArtemisAppModel) View() string {
 	var connPart string
 	brokerInfoStr := ""
 	if m.brokerInfo != "" {
-		brokerInfoStr = fmt.Sprintf(" (%s)", m.brokerInfo)
+		brokerInfoStr = fmt.Sprintf(" [%s]", m.brokerInfo)
 	}
 	if m.err != nil && !strings.Contains(m.err.Error(), "read-only") && !strings.Contains(m.err.Error(), "snapshot") {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Error).Render(fmt.Sprintf("%s Disconnected", m.host))
@@ -1196,19 +1196,18 @@ func (m *ArtemisAppModel) View() string {
 
 	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I ")
 
-	headerLeft := connPart
-	headerSpace := m.width - lipgloss.Width(headerLeft) - lipgloss.Width(logoText) - 2
+	topNav := m.renderTopNav()
+	headerSpace := m.width - lipgloss.Width(topNav) - lipgloss.Width(logoText) - 2
 	if headerSpace < 0 {
 		headerSpace = 0
 	}
-	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, headerLeft, strings.Repeat(" ", headerSpace), logoText)
+	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, topNav, strings.Repeat(" ", headerSpace), logoText)
 
-	topNav := m.renderTopNav()
 	subHeader := m.renderSubMenu()
 	body := m.renderBody(contentW)
-	footer := m.renderFooter(contentW)
+	footer := m.renderFooter(contentW, connPart)
 
-	return lipgloss.JoinVertical(lipgloss.Left, topHeader, topNav, subHeader, body, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, topHeader, subHeader, body, footer)
 }
 
 func (m *ArtemisAppModel) renderTopNav() string {
@@ -1803,7 +1802,7 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	return lipgloss.NewStyle().MarginLeft(2).Render(runtimeHdr + cards)
 }
 
-func (m *ArtemisAppModel) renderFooter(contentW int) string {
+func (m *ArtemisAppModel) renderFooter(contentW int, connPart string) string {
 	y := lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Render
 	g := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render
 	dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" | ")
@@ -1814,7 +1813,12 @@ func (m *ArtemisAppModel) renderFooter(contentW int) string {
 	lastUpdatedText := g(fmt.Sprintf("Last Updated: %s", timeStr))
 	versionStr := lipgloss.NewStyle().Foreground(AppTheme.Border).Render(fmt.Sprintf("amqcli (%s)", config.Version))
 
-	rightBlock := fmt.Sprintf("%s%s%s", lastUpdatedText, dimPipe, versionStr)
+	var rightParts []string
+	if connPart != "" {
+		rightParts = append(rightParts, connPart)
+	}
+	rightParts = append(rightParts, lastUpdatedText, versionStr)
+	rightBlock := strings.Join(rightParts, dimPipe)
 
 	spaceW := contentW - lipgloss.Width(leftBlock) - lipgloss.Width(rightBlock)
 	if spaceW < 0 {
