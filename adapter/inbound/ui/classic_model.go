@@ -683,18 +683,6 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selectedTopicDetail = nil
 			return m, m.fetchTopicDetail(topicName)
 		}
-	case "k", "K":
-		cursor := m.topicTable.Cursor()
-		if cursor < 0 && len(m.topics) > 0 {
-			cursor = 0
-		}
-		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
-			topicName := m.topics[cursor].Name
-			m.currentState = classicStateTopicDetail
-			m.topicDetailTab = 0
-			m.selectedTopicDetail = nil
-			return m, m.fetchTopicDetail(topicName)
-		}
 	case "p", "P":
 		cursor := m.topicTable.Cursor()
 		if cursor < 0 && len(m.topics) > 0 {

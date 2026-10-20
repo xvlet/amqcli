@@ -602,3 +602,92 @@ func TestClassicModel_QueueInfo_Producers(t *testing.T) {
 		t.Fatalf("expected 1 queue producer row, got %d", len(app.queueProducersTable.Rows()))
 	}
 }
+
+func TestClassicModel_TopicTab_VimNavigation(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+			topics: []domain.Topic{
+				{Name: "TOPIC.1", ConsumerCount: 1},
+				{Name: "TOPIC.2", ConsumerCount: 2},
+			},
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ClassicAppModel)
+
+	// Switch to Topic tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app = m.(*ClassicAppModel)
+	m, _ = app.Update(uc.topics)
+	app = m.(*ClassicAppModel)
+
+	// Initial cursor is 0
+	if app.topicTable.Cursor() != 0 {
+		t.Fatalf("expected cursor at 0, got %d", app.topicTable.Cursor())
+	}
+
+	// Move DOWN via 'j'
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	app = m.(*ClassicAppModel)
+	if app.topicTable.Cursor() != 1 {
+		t.Fatalf("expected cursor at 1 after 'j', got %d", app.topicTable.Cursor())
+	}
+	if app.currentState != classicStateTopics {
+		t.Fatalf("expected state classicStateTopics after 'j', got %v", app.currentState)
+	}
+
+	// Move UP via 'k' - MUST move cursor back to 0, NOT enter Topic Details!
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateTopics {
+		t.Fatalf("expected state classicStateTopics after 'k', got %v (must NOT enter topic details)", app.currentState)
+	}
+	if app.topicTable.Cursor() != 0 {
+		t.Fatalf("expected cursor at 0 after 'k', got %d", app.topicTable.Cursor())
+	}
+}
+
+func TestArtemisModel_TopicTab_VimNavigation(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "artemis",
+			topics: []domain.Topic{
+				{Name: "TOPIC.A", ConsumerCount: 1},
+				{Name: "TOPIC.B", ConsumerCount: 2},
+			},
+		},
+	}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	// Switch to Topic tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.topics)
+	app = m.(*ArtemisAppModel)
+
+	// Move DOWN via 'j'
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	app = m.(*ArtemisAppModel)
+	if app.topicTable.Cursor() != 1 {
+		t.Fatalf("expected cursor at 1 after 'j', got %d", app.topicTable.Cursor())
+	}
+	if app.currentState != artemisStateTopics {
+		t.Fatalf("expected state artemisStateTopics after 'j', got %v", app.currentState)
+	}
+
+	// Move UP via 'k' - MUST move cursor back to 0, NOT enter Topic Details!
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateTopics {
+		t.Fatalf("expected state artemisStateTopics after 'k', got %v (must NOT enter topic details)", app.currentState)
+	}
+	if app.topicTable.Cursor() != 0 {
+		t.Fatalf("expected cursor at 0 after 'k', got %d", app.topicTable.Cursor())
+	}
+}

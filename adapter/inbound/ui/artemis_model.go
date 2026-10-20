@@ -1065,20 +1065,6 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "n", "N":
 				m.currentState = artemisStateConnections
 				return m, m.fetchConnections()
-			case "k", "K":
-				cursor := m.topicTable.Cursor()
-				if cursor < 0 && len(m.topics) > 0 {
-					cursor = 0
-				}
-				if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
-					topicName := m.topics[cursor].Name
-					m.currentState = artemisStateTopicDetail
-					m.topicDetailTab = 0
-					m.selectedTopicDetail = nil
-					return m, m.fetchTopicDetail(topicName)
-				}
-				m.currentState = artemisStateConsumers
-				return m, m.fetchConsumers()
 			}
 			var cmd tea.Cmd
 			m.topicTable, cmd = m.topicTable.Update(msg)
