@@ -25,8 +25,10 @@ type UseCase interface {
 	GetQueues() ([]domain.Queue, error)
 	GetAddresses() ([]domain.Address, error)
 	GetTopics() ([]domain.Topic, error)
+	GetTopicDetail(name string) (*domain.TopicDetail, error)
 	GetConnections() ([]domain.Connection, error)
 	GetAllConsumers() ([]domain.Consumer, error)
+	GetAllProducers() ([]domain.Producer, error)
 	GetQueueDetail(name string) (*domain.QueueDetail, error)
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
@@ -299,5 +301,19 @@ func (u *activeMQInteractor) CloseConsumer(consumerID string) error {
 		return fmt.Errorf("queue repository not initialized")
 	}
 	return u.queueRepo.CloseConsumer(trimmed)
+}
+
+func (u *activeMQInteractor) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetTopicDetail(name)
+}
+
+func (u *activeMQInteractor) GetAllProducers() ([]domain.Producer, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetAllProducers()
 }
 

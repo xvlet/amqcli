@@ -78,6 +78,12 @@ func (m *mockQueueRepo) CloseConnection(connectionID string) error {
 func (m *mockQueueRepo) CloseConsumer(consumerID string) error {
 	return nil
 }
+func (m *mockQueueRepo) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	return &domain.TopicDetail{Name: name}, nil
+}
+func (m *mockQueueRepo) GetAllProducers() ([]domain.Producer, error) {
+	return []domain.Producer{{ProducerID: "prod-1", DestinationName: "TEST.Q"}}, nil
+}
 
 type mockMessageRepo struct{}
 
@@ -217,6 +223,16 @@ func TestActiveMQUseCase_OperationalControls(t *testing.T) {
 	}
 	if err := uc.DeleteTopic("TEST.TOPIC"); err != nil {
 		t.Errorf("DeleteTopic failed: %v", err)
+	}
+
+	td, err := uc.GetTopicDetail("TEST.TOPIC")
+	if err != nil || td == nil || td.Name != "TEST.TOPIC" {
+		t.Errorf("GetTopicDetail failed: %v, %v", td, err)
+	}
+
+	prods, err := uc.GetAllProducers()
+	if err != nil || len(prods) == 0 {
+		t.Errorf("GetAllProducers failed: %v, %v", prods, err)
 	}
 }
 

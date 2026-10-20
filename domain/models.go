@@ -56,6 +56,7 @@ type QueueDetail struct {
 	StoreMessageSize   int64
 	AverageBlockedTime float64
 	Consumers          []Consumer
+	Producers          []Producer
 
 	// Artemis specific metadata
 	Address            string
@@ -160,6 +161,29 @@ type Topic struct {
 	ConsumerCount int64
 }
 
+// Producer represents an ActiveMQ message producer client
+type Producer struct {
+	ProducerID      string
+	ClientID        string
+	ConnectionID    string
+	DestinationName string
+	DestinationType string // "Queue" or "Topic"
+	RemoteAddress   string
+	SentCount       int64
+	BlockedTime     int64
+	User            string
+}
+
+// TopicDetail represents extended statistics and active clients of a Topic
+type TopicDetail struct {
+	Name          string
+	ConsumerCount int64
+	EnqueueCount  int64
+	DequeueCount  int64
+	Subscribers   []Consumer
+	Producers     []Producer
+}
+
 // QueueRepository defines operations for managing Queues and their messages
 type QueueRepository interface {
 	GetBrokerStats() (BrokerStats, error)
@@ -169,9 +193,11 @@ type QueueRepository interface {
 	GetQueues() ([]Queue, error)
 	GetAddresses() ([]Address, error)
 	GetTopics() ([]Topic, error)
+	GetTopicDetail(name string) (*TopicDetail, error)
 	GetQueueDetail(name string) (*QueueDetail, error)
 	GetConnections() ([]Connection, error)
 	GetAllConsumers() ([]Consumer, error)
+	GetAllProducers() ([]Producer, error)
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
 	PurgeQueue(name string) error

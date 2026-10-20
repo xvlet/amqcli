@@ -618,31 +618,38 @@ func (j *JolokiaClient) GetTopics() ([]domain.Topic, error) {
 }
 
 func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
-	reqData := JolokiaRequest{
-		Type:  "read",
-		Mbean: "org.apache.activemq:type=Broker,brokerName=*,destinationType=Queue,destinationName=*,endpoint=Consumer,clientId=*,consumerId=*",
+	patterns := []string{
+		"org.apache.activemq:type=Broker,brokerName=*,destinationType=Queue,destinationName=*,endpoint=Consumer,clientId=*,consumerId=*",
+		"org.apache.activemq:type=Broker,brokerName=*,destinationType=Topic,destinationName=*,endpoint=Consumer,clientId=*,consumerId=*",
 	}
 
-	respBytes, err := j.doRequest(reqData)
-	if err != nil {
-		if strings.Contains(err.Error(), "status 404") {
-			return []domain.Consumer{}, nil
+	mergedValues := make(map[string]map[string]interface{})
+	for _, pattern := range patterns {
+		reqData := JolokiaRequest{
+			Type:  "read",
+			Mbean: pattern,
 		}
-		return nil, err
+		respBytes, err := j.doRequest(reqData)
+		if err == nil {
+			var result struct {
+				Value map[string]map[string]interface{} `json:"value"`
+			}
+			if err := json.Unmarshal(respBytes, &result); err == nil && len(result.Value) > 0 {
+				for k, v := range result.Value {
+					mergedValues[k] = v
+				}
+			}
+		}
 	}
 
-	var result struct {
-		Value map[string]map[string]interface{} `json:"value"`
-	}
-
-	if err := json.Unmarshal(respBytes, &result); err != nil {
-		return nil, err
+	if len(mergedValues) == 0 {
+		return []domain.Consumer{}, nil
 	}
 
 	var consumers []domain.Consumer
 	var batchReqs []JolokiaRequest
 
-	for id, props := range result.Value {
+	for id, props := range mergedValues {
 		c := domain.Consumer{
 			ConsumerID: id,
 		}
@@ -654,11 +661,16 @@ func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 		}
 
 		parts := strings.Split(id, ",")
+		destType := ""
 		for _, p := range parts {
 			if strings.HasPrefix(p, "destinationName=") {
 				c.DestinationName = strings.TrimPrefix(p, "destinationName=")
-				break
+			} else if strings.HasPrefix(p, "destinationType=") {
+				destType = strings.TrimPrefix(p, "destinationType=")
 			}
+		}
+		if destType == "Topic" && !strings.HasPrefix(c.DestinationName, "topic://") {
+			c.DestinationName = "topic://" + c.DestinationName
 		}
 
 		if conn, ok := props["Connection"].(map[string]interface{}); ok {
@@ -712,7 +724,7 @@ func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 								remoteAddrMap[res.Request.Mbean] = res.Value
 							}
 							for i, c := range consumers {
-								for _, props := range result.Value {
+								for _, props := range mergedValues {
 									if props["ClientId"] == c.ClientID && props["ConnectionId"] == c.ConnectionID {
 										if conn, ok := props["Connection"].(map[string]interface{}); ok {
 											if objName, ok := conn["objectName"].(string); ok {
@@ -920,6 +932,14 @@ func (j *JolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail, error)
 			pid, uptime := j.parseConsumerInfo(qd.Consumers[i].ClientID, qd.Consumers[i].ConnectionID)
 			qd.Consumers[i].PID = pid
 			qd.Consumers[i].Uptime = uptime
+		}
+	}
+
+	// 3. Fetch Producers for this Queue
+	allProds, _ := j.GetAllProducers()
+	for _, p := range allProds {
+		if p.DestinationName == name && (p.DestinationType == "Queue" || p.DestinationType == "") {
+			qd.Producers = append(qd.Producers, p)
 		}
 	}
 
@@ -1145,5 +1165,162 @@ func (j *JolokiaClient) CloseConnection(connectionID string) error {
 
 func (j *JolokiaClient) CloseConsumer(consumerID string) error {
 	return nil
+}
+
+func (j *JolokiaClient) GetAllProducers() ([]domain.Producer, error) {
+	reqData := JolokiaRequest{
+		Type:  "read",
+		Mbean: fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Producer,*", j.getBrokerName()),
+	}
+
+	respBytes, err := j.doRequest(reqData)
+	if err != nil {
+		if strings.Contains(err.Error(), "status 404") {
+			return []domain.Producer{}, nil
+		}
+		return nil, err
+	}
+
+	var result struct {
+		Value map[string]map[string]interface{} `json:"value"`
+	}
+
+	if err := json.Unmarshal(respBytes, &result); err != nil {
+		return []domain.Producer{}, nil
+	}
+
+	var producers []domain.Producer
+	for id, props := range result.Value {
+		p := domain.Producer{
+			ProducerID: id,
+		}
+		if v, ok := props["ClientId"].(string); ok {
+			p.ClientID = v
+		}
+		if v, ok := props["ConnectionId"].(string); ok {
+			p.ConnectionID = v
+		}
+		if v, ok := props["DestinationName"].(string); ok {
+			p.DestinationName = v
+		}
+		if v, ok := props["DestinationType"].(string); ok {
+			p.DestinationType = v
+		}
+		if v, ok := props["SentCount"].(float64); ok {
+			p.SentCount = int64(v)
+		}
+		if v, ok := props["BlockedTime"].(float64); ok {
+			p.BlockedTime = int64(v)
+		}
+		if v, ok := props["UserName"].(string); ok {
+			p.User = v
+		} else if v, ok := props["User"].(string); ok {
+			p.User = v
+		}
+
+		parts := strings.Split(id, ",")
+		for _, part := range parts {
+			if strings.HasPrefix(part, "destinationName=") && p.DestinationName == "" {
+				p.DestinationName = strings.TrimPrefix(part, "destinationName=")
+			}
+			if strings.HasPrefix(part, "destinationType=") && p.DestinationType == "" {
+				p.DestinationType = strings.TrimPrefix(part, "destinationType=")
+			}
+			if strings.HasPrefix(part, "producerId=") {
+				p.ProducerID = strings.TrimPrefix(part, "producerId=")
+			}
+		}
+
+		producers = append(producers, p)
+	}
+
+	sort.Slice(producers, func(i, k int) bool {
+		if producers[i].DestinationName == producers[k].DestinationName {
+			return producers[i].ProducerID < producers[k].ProducerID
+		}
+		return producers[i].DestinationName < producers[k].DestinationName
+	})
+
+	return producers, nil
+}
+
+func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Topic,destinationName=%s", j.getBrokerName(), name)
+	reqData := JolokiaRequest{
+		Type:  "read",
+		Mbean: mbean,
+	}
+
+	respBytes, err := j.doRequest(reqData)
+	if err != nil {
+		return nil, err
+	}
+
+	var result struct {
+		Value map[string]interface{} `json:"value"`
+	}
+
+	if err := json.Unmarshal(respBytes, &result); err != nil {
+		return nil, err
+	}
+
+	td := &domain.TopicDetail{
+		Name: name,
+	}
+	if v, ok := result.Value["ConsumerCount"].(float64); ok {
+		td.ConsumerCount = int64(v)
+	}
+	if v, ok := result.Value["EnqueueCount"].(float64); ok {
+		td.EnqueueCount = int64(v)
+	}
+	if v, ok := result.Value["DequeueCount"].(float64); ok {
+		td.DequeueCount = int64(v)
+	}
+
+	// Fetch Subscribers for this Topic
+	subPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Topic,destinationName=%s,consumerId=*,*", j.getBrokerName(), name)
+	subReq := JolokiaRequest{
+		Type:  "read",
+		Mbean: subPattern,
+	}
+	if subRespBytes, err := j.doRequest(subReq); err == nil {
+		var subResult struct {
+			Value map[string]map[string]interface{} `json:"value"`
+		}
+		if err := json.Unmarshal(subRespBytes, &subResult); err == nil {
+			for id, props := range subResult.Value {
+				c := domain.Consumer{
+					ConsumerID:      id,
+					DestinationName: name,
+				}
+				if v, ok := props["ClientId"].(string); ok {
+					c.ClientID = v
+				}
+				if v, ok := props["ConnectionId"].(string); ok {
+					c.ConnectionID = v
+				}
+				if v, ok := props["EnqueueCounter"].(float64); ok {
+					c.Enqueues = int64(v)
+				}
+				if v, ok := props["DequeueCounter"].(float64); ok {
+					c.Dequeues = int64(v)
+				}
+				if v, ok := props["Selector"].(string); ok {
+					c.Filter = v
+				}
+				td.Subscribers = append(td.Subscribers, c)
+			}
+		}
+	}
+
+	// Fetch Producers for this Topic
+	allProds, _ := j.GetAllProducers()
+	for _, p := range allProds {
+		if p.DestinationName == name && (p.DestinationType == "Topic" || p.DestinationType == "") {
+			td.Producers = append(td.Producers, p)
+		}
+	}
+
+	return td, nil
 }
 

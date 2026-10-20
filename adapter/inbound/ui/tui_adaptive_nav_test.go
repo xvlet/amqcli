@@ -45,6 +45,12 @@ func (m *mockAdaptiveE2EUseCase) GetConnections() ([]domain.Connection, error) {
 func (m *mockAdaptiveE2EUseCase) GetAllConsumers() ([]domain.Consumer, error) {
 	return m.consumers, m.err
 }
+func (m *mockAdaptiveE2EUseCase) GetAllProducers() ([]domain.Producer, error) {
+	return []domain.Producer{}, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	return &domain.TopicDetail{Name: name}, m.err
+}
 func (m *mockAdaptiveE2EUseCase) GetQueueDetail(name string) (*domain.QueueDetail, error) {
 	if m.queueDetail != nil {
 		return m.queueDetail, m.err

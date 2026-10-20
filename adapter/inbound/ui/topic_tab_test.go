@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,14 @@ type mockTopicUseCase struct {
 	createdTopics []string
 	deletedTopics []string
 	sentTopics    []string
+	topicDetail   *domain.TopicDetail
+}
+
+func (m *mockTopicUseCase) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	if m.topicDetail != nil {
+		return m.topicDetail, m.err
+	}
+	return &domain.TopicDetail{Name: name}, m.err
 }
 
 func (m *mockTopicUseCase) CreateTopic(name string) error {
@@ -388,5 +397,208 @@ func TestArtemisModel_TopicControls_CRUD(t *testing.T) {
 	}
 	if app.currentState != artemisStateTopics {
 		t.Fatalf("expected artemisStateTopics after delete submit, got %v", app.currentState)
+	}
+}
+
+func TestClassicModel_TopicDetails_SubscribersAndProducers(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+			topics: []domain.Topic{
+				{Name: "ORDERS.TOPIC", ConsumerCount: 1, EnqueueCount: 100, DequeueCount: 80},
+			},
+		},
+		topicDetail: &domain.TopicDetail{
+			Name:          "ORDERS.TOPIC",
+			ConsumerCount: 1,
+			EnqueueCount:  100,
+			DequeueCount:  80,
+			Subscribers: []domain.Consumer{
+				{ConsumerID: "cons-101", ClientID: "client-sub-1", RemoteAddress: "192.168.1.50:5000", Enqueues: 100, Dequeues: 80, Filter: "region = 'KR'"},
+			},
+			Producers: []domain.Producer{
+				{ProducerID: "prod-201", ClientID: "client-pub-1", RemoteAddress: "192.168.1.60:6000", SentCount: 100, User: "order-service"},
+			},
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ClassicAppModel)
+
+	// Switch to Topic tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app = m.(*ClassicAppModel)
+	m, _ = app.Update(uc.topics)
+	app = m.(*ClassicAppModel)
+
+	// 1. Press Enter to view Topic Details
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateTopicDetail {
+		t.Fatalf("expected classicStateTopicDetail on Enter, got %v", app.currentState)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ClassicAppModel)
+	}
+
+	// Verify subscribers table populated
+	if len(app.topicSubscribersTable.Rows()) != 1 {
+		t.Fatalf("expected 1 subscriber row, got %d", len(app.topicSubscribersTable.Rows()))
+	}
+	if app.topicDetailTab != 0 {
+		t.Errorf("expected initial topicDetailTab 0 (Subscribers), got %d", app.topicDetailTab)
+	}
+
+	// 2. Switch to Producers sub-tab via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ClassicAppModel)
+	if app.topicDetailTab != 1 {
+		t.Errorf("expected topicDetailTab 1 (Producers) on Tab, got %d", app.topicDetailTab)
+	}
+	if len(app.topicProducersTable.Rows()) != 1 {
+		t.Fatalf("expected 1 producer row, got %d", len(app.topicProducersTable.Rows()))
+	}
+
+	// View rendering check
+	viewStr := app.View()
+	if !strings.Contains(viewStr, "Active Subscribers (1)") || !strings.Contains(viewStr, "Active Producers (1)") {
+		t.Errorf("expected view to contain subscriber and producer sub-tabs, got:\n%s", viewStr)
+	}
+
+	// 3. Return via Esc
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateTopics {
+		t.Fatalf("expected return to classicStateTopics on Esc, got %v", app.currentState)
+	}
+
+	// 4. Test direct 'p' key jump to Producers
+	m, cmd = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateTopicDetail || app.topicDetailTab != 1 {
+		t.Fatalf("expected classicStateTopicDetail with tab 1 on 'p', got state %v, tab %d", app.currentState, app.topicDetailTab)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ClassicAppModel)
+	}
+	_ = app
+}
+
+func TestArtemisModel_TopicDetails_SubscribersAndProducers(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "artemis",
+			topics: []domain.Topic{
+				{Name: "CHAT.TOPIC", ConsumerCount: 2, EnqueueCount: 50, DequeueCount: 50},
+			},
+		},
+		topicDetail: &domain.TopicDetail{
+			Name:          "CHAT.TOPIC",
+			ConsumerCount: 2,
+			EnqueueCount:  50,
+			DequeueCount:  50,
+			Subscribers: []domain.Consumer{
+				{ConsumerID: "sub-1", ClientID: "user-1", RemoteAddress: "127.0.0.1:4001"},
+			},
+			Producers: []domain.Producer{
+				{ProducerID: "pub-1", ClientID: "sender-1", RemoteAddress: "127.0.0.1:4002", SentCount: 50},
+			},
+		},
+	}
+
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	// Switch to Topic tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app = m.(*ArtemisAppModel)
+	m, _ = app.Update(uc.topics)
+	app = m.(*ArtemisAppModel)
+
+	// 1. Press Enter to view Topic Details
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateTopicDetail {
+		t.Fatalf("expected artemisStateTopicDetail on Enter, got %v", app.currentState)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ArtemisAppModel)
+	}
+
+	// Verify subscribers table
+	if len(app.topicSubscribersTable.Rows()) != 1 {
+		t.Fatalf("expected 1 subscriber row, got %d", len(app.topicSubscribersTable.Rows()))
+	}
+
+	// 2. Switch to Producers via Tab
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ArtemisAppModel)
+	if app.topicDetailTab != 1 {
+		t.Errorf("expected topicDetailTab 1 on Tab, got %d", app.topicDetailTab)
+	}
+	if len(app.topicProducersTable.Rows()) != 1 {
+		t.Fatalf("expected 1 producer row, got %d", len(app.topicProducersTable.Rows()))
+	}
+
+	// 3. Return via Esc
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateTopics {
+		t.Fatalf("expected return to artemisStateTopics on Esc, got %v", app.currentState)
+	}
+	_ = app
+}
+
+func TestClassicModel_QueueInfo_Producers(t *testing.T) {
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+			queues: []domain.Queue{
+				{Name: "ORDERS.Q", Pending: 5, Consumers: 1, Enqueued: 20, Dequeued: 15},
+			},
+			queueDetail: &domain.QueueDetail{
+				Name:          "ORDERS.Q",
+				ConsumerCount: 1,
+				ProducerCount: 1,
+				Consumers: []domain.Consumer{
+					{ConsumerID: "c1", ClientID: "client-1", RemoteAddress: "127.0.0.1:5001"},
+				},
+				Producers: []domain.Producer{
+					{ProducerID: "p1", ClientID: "client-2", RemoteAddress: "127.0.0.1:5002", SentCount: 20},
+				},
+			},
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ClassicAppModel)
+
+	// Deliver queue list
+	m, _ = app.Update(uc.queues)
+	app = m.(*ClassicAppModel)
+
+	// Press 'I' for Queue Info
+	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("I")})
+	app = m.(*ClassicAppModel)
+	if app.currentState != classicStateQueueInfo {
+		t.Fatalf("expected classicStateQueueInfo on 'I', got %v", app.currentState)
+	}
+	if cmd != nil {
+		m, _ = app.Update(cmd())
+		app = m.(*ClassicAppModel)
+	}
+
+	viewStr := app.View()
+	if !strings.Contains(viewStr, "Active Consumers") || !strings.Contains(viewStr, "Active Producers") {
+		t.Errorf("expected Queue Info view to contain Active Consumers and Active Producers, got:\n%s", viewStr)
+	}
+	if len(app.queueProducersTable.Rows()) != 1 {
+		t.Fatalf("expected 1 queue producer row, got %d", len(app.queueProducersTable.Rows()))
 	}
 }

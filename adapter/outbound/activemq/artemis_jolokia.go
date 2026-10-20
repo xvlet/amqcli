@@ -1106,6 +1106,14 @@ func (a *ArtemisJolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail,
 		}
 	}
 
+	// Populate Producers for this Queue
+	allProds, _ := a.GetAllProducers()
+	for _, p := range allProds {
+		if p.DestinationName == name || strings.EqualFold(p.DestinationName, name) {
+			qd.Producers = append(qd.Producers, p)
+		}
+	}
+
 	return qd, nil
 }
 
@@ -1836,4 +1844,129 @@ func (a *ArtemisJolokiaClient) GetAddresses() ([]domain.Address, error) {
 	})
 
 	return addresses, nil
+}
+
+func (a *ArtemisJolokiaClient) GetAllProducers() ([]domain.Producer, error) {
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     a.getServerControlMBean(),
+		Operation: "listProducersAsJSON(java.lang.String)",
+		Arguments: []interface{}{"{}"},
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err == nil {
+		var rawJSON string
+		var resultStr struct {
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(respBytes, &resultStr); err == nil && resultStr.Value != "" {
+			rawJSON = resultStr.Value
+		} else {
+			var resultMap struct {
+				Value map[string]string `json:"value"`
+			}
+			if err := json.Unmarshal(respBytes, &resultMap); err == nil && len(resultMap.Value) > 0 {
+				for _, v := range resultMap.Value {
+					rawJSON = v
+					break
+				}
+			}
+		}
+
+		if rawJSON != "" {
+			var rawProducers []struct {
+				ID            interface{} `json:"id"`
+				ProducerID    interface{} `json:"producerID"`
+				ConnectionID  string      `json:"connectionID"`
+				SessionID     string      `json:"sessionID"`
+				Address       string      `json:"address"`
+				RemoteAddress string      `json:"remoteAddress"`
+				ClientAddress string      `json:"clientAddress"`
+				User          string      `json:"user"`
+				MsgSent       int64       `json:"msgSent"`
+				MessagesSent  int64       `json:"messagesSent"`
+			}
+			if err := json.Unmarshal([]byte(rawJSON), &rawProducers); err == nil {
+				var producers []domain.Producer
+				for _, rp := range rawProducers {
+					pID := fmt.Sprintf("%v", rp.ID)
+					if pID == "" || pID == "<nil>" {
+						pID = fmt.Sprintf("%v", rp.ProducerID)
+					}
+					addr := rp.RemoteAddress
+					if addr == "" {
+						addr = rp.ClientAddress
+					}
+					addr = strings.TrimPrefix(addr, "/")
+					addr = strings.TrimPrefix(addr, "tcp://")
+
+					sent := rp.MsgSent
+					if sent == 0 {
+						sent = rp.MessagesSent
+					}
+
+					producers = append(producers, domain.Producer{
+						ProducerID:      pID,
+						ClientID:        rp.SessionID,
+						ConnectionID:    rp.ConnectionID,
+						DestinationName: rp.Address,
+						RemoteAddress:   addr,
+						SentCount:       sent,
+						User:            rp.User,
+					})
+				}
+				sort.Slice(producers, func(i, j int) bool {
+					if producers[i].DestinationName == producers[j].DestinationName {
+						return producers[i].ProducerID < producers[j].ProducerID
+					}
+					return producers[i].DestinationName < producers[j].DestinationName
+				})
+				return producers, nil
+			}
+		}
+	}
+	return []domain.Producer{}, nil
+}
+
+func (a *ArtemisJolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	topics, err := a.GetTopics()
+	if err != nil {
+		return nil, err
+	}
+	var matched *domain.Topic
+	for _, t := range topics {
+		if t.Name == name {
+			matched = &t
+			break
+		}
+	}
+	if matched == nil {
+		return &domain.TopicDetail{
+			Name: name,
+		}, nil
+	}
+
+	td := &domain.TopicDetail{
+		Name:          matched.Name,
+		ConsumerCount: matched.ConsumerCount,
+		EnqueueCount:  matched.EnqueueCount,
+		DequeueCount:  matched.DequeueCount,
+	}
+
+	allConsumers, _ := a.GetAllConsumers()
+	for _, c := range allConsumers {
+		if c.DestinationName == name || strings.EqualFold(c.DestinationName, name) {
+			td.Subscribers = append(td.Subscribers, c)
+		}
+	}
+
+	allProducers, _ := a.GetAllProducers()
+	for _, p := range allProducers {
+		if p.DestinationName == name || strings.EqualFold(p.DestinationName, name) {
+			td.Producers = append(td.Producers, p)
+		}
+	}
+
+	return td, nil
 }

@@ -38,6 +38,7 @@ const (
 	classicStateCreateTopic
 	classicStateSendToTopic
 	classicStateConfirmDeleteTopic
+	classicStateTopicDetail
 )
 
 // ClassicAppModel is the dedicated TUI model and controller for ActiveMQ Classic.
@@ -60,6 +61,12 @@ type ClassicAppModel struct {
 	msgTable         table.Model
 	connectionsTable table.Model
 	consumersTable   table.Model
+
+	selectedTopicDetail   *domain.TopicDetail
+	topicSubscribersTable table.Model
+	topicProducersTable   table.Model
+	queueProducersTable   table.Model
+	topicDetailTab        int // 0: Subscribers, 1: Producers
 
 	activeSubTab int // 0: Queue, 1: Topic (htop-style Main/I/O tab switching)
 
@@ -171,21 +178,47 @@ func NewClassicAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	conTable.SetStyles(tblStyles)
 	topTable.SetStyles(tblStyles)
 
+	prodCols := []table.Column{
+		{Title: "Producer ID", Width: 28},
+		{Title: "Client ID", Width: 24},
+		{Title: "Remote Address", Width: 22},
+		{Title: "Sent", Width: 12},
+		{Title: "User", Width: 12},
+	}
+	qProdTable := table.New(table.WithColumns(prodCols), table.WithFocused(true))
+	qProdTable.SetStyles(tblStyles)
+	tProdTable := table.New(table.WithColumns(prodCols), table.WithFocused(true))
+	tProdTable.SetStyles(tblStyles)
+
+	subCols := []table.Column{
+		{Title: "Consumer ID", Width: 28},
+		{Title: "Client ID", Width: 24},
+		{Title: "Remote Address", Width: 22},
+		{Title: "Enqueued", Width: 10},
+		{Title: "Dequeued", Width: 10},
+		{Title: "Filter", Width: 14},
+	}
+	tSubTable := table.New(table.WithColumns(subCols), table.WithFocused(true))
+	tSubTable.SetStyles(tblStyles)
+
 	return &ClassicAppModel{
-		uc:               uc,
-		refreshInterval:  interval,
-		host:             host,
-		env:              strings.ToUpper(env),
-		viewStats:        viewStats,
-		readOnly:         readOnly,
-		lastUpdated:      time.Now(),
-		queueTable:       qTable,
-		topicTable:       topTable,
-		msgTable:         mTable,
-		connectionsTable: cTable,
-		consumersTable:   conTable,
-		currentState:     classicStateList,
-		defaultTTL:       defaultTTL,
+		uc:                    uc,
+		refreshInterval:       interval,
+		host:                  host,
+		env:                   strings.ToUpper(env),
+		viewStats:             viewStats,
+		readOnly:              readOnly,
+		lastUpdated:           time.Now(),
+		queueTable:            qTable,
+		topicTable:            topTable,
+		msgTable:              mTable,
+		connectionsTable:      cTable,
+		consumersTable:        conTable,
+		topicSubscribersTable: tSubTable,
+		topicProducersTable:   tProdTable,
+		queueProducersTable:   qProdTable,
+		currentState:          classicStateList,
+		defaultTTL:            defaultTTL,
 		selectedMessages: make(map[string]bool),
 		searchForm:       NewSearchFormModel(),
 	}
@@ -384,6 +417,11 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.fetchQueues(), m.fetchTopics(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		case classicStateTopics:
 			return m, tea.Batch(m.fetchTopics(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
+		case classicStateTopicDetail:
+			if m.selectedTopicDetail != nil {
+				return m, tea.Batch(m.fetchTopicDetail(m.selectedTopicDetail.Name), nextTickCmd, m.fetchBrokerStats())
+			}
+			return m, nextTickCmd
 		case classicStateMessageList:
 			return m, tea.Batch(m.fetchMessages(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		case classicStateQueueInfo:
@@ -447,6 +485,18 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.consumersTable.SetRows(rows)
+			m.queueProducersTable.SetRows(m.buildProducerRows(msg.Producers))
+		}
+		return m, nil
+
+	case *domain.TopicDetail:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.selectedTopicDetail = msg
+		if msg != nil {
+			m.topicSubscribersTable.SetRows(m.buildTopicSubscriberRows(msg.Subscribers))
+			m.topicProducersTable.SetRows(m.buildProducerRows(msg.Producers))
 		}
 		return m, nil
 
@@ -493,6 +543,8 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateList(msg)
 		case classicStateTopics:
 			return m.updateTopics(msg)
+		case classicStateTopicDetail:
+			return m.updateTopicDetail(msg)
 		case classicStateMessageList:
 			return m.updateMessageList(msg)
 		case classicStateMessageDetail:
@@ -619,6 +671,42 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.activeSubTab = 0
 		m.currentState = classicStateList
 		return m, m.fetchQueues()
+	case "enter":
+		cursor := m.topicTable.Cursor()
+		if cursor < 0 && len(m.topics) > 0 {
+			cursor = 0
+		}
+		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+			topicName := m.topics[cursor].Name
+			m.currentState = classicStateTopicDetail
+			m.topicDetailTab = 0
+			m.selectedTopicDetail = nil
+			return m, m.fetchTopicDetail(topicName)
+		}
+	case "k", "K":
+		cursor := m.topicTable.Cursor()
+		if cursor < 0 && len(m.topics) > 0 {
+			cursor = 0
+		}
+		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+			topicName := m.topics[cursor].Name
+			m.currentState = classicStateTopicDetail
+			m.topicDetailTab = 0
+			m.selectedTopicDetail = nil
+			return m, m.fetchTopicDetail(topicName)
+		}
+	case "p", "P":
+		cursor := m.topicTable.Cursor()
+		if cursor < 0 && len(m.topics) > 0 {
+			cursor = 0
+		}
+		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+			topicName := m.topics[cursor].Name
+			m.currentState = classicStateTopicDetail
+			m.topicDetailTab = 1
+			m.selectedTopicDetail = nil
+			return m, m.fetchTopicDetail(topicName)
+		}
 	case "c", "C", "alt+c":
 		if m.readOnly {
 			m.err = fmt.Errorf("read-only mode is active")
@@ -673,6 +761,45 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.topicTable, cmd = m.topicTable.Update(msg)
 	return m, cmd
+}
+
+func (m *ClassicAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return m, tea.Quit
+	case "esc":
+		m.currentState = classicStateTopics
+		return m, nil
+	case "tab", "1", "2", "left", "right":
+		if m.topicDetailTab == 0 {
+			m.topicDetailTab = 1
+		} else {
+			m.topicDetailTab = 0
+		}
+		return m, nil
+	case "r", "R":
+		if m.selectedTopicDetail != nil {
+			return m, m.fetchTopicDetail(m.selectedTopicDetail.Name)
+		}
+	}
+
+	var cmd tea.Cmd
+	if m.topicDetailTab == 0 {
+		m.topicSubscribersTable, cmd = m.topicSubscribersTable.Update(msg)
+	} else {
+		m.topicProducersTable, cmd = m.topicProducersTable.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m *ClassicAppModel) fetchTopicDetail(name string) tea.Cmd {
+	return func() tea.Msg {
+		td, err := m.uc.GetTopicDetail(name)
+		if err != nil {
+			return err
+		}
+		return td
+	}
 }
 
 func (m *ClassicAppModel) updateMessageList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1289,8 +1416,19 @@ func (m *ClassicAppModel) View() string {
 		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateTopics:
 		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 1))
-		commands := fmt.Sprintf("Command: [%s]reate | [%s]end to | [%s]elete | <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
-			y("C"), y("S"), y("D"), y("Esc/Tab"), y("R"), y("n"), y("o"))
+		commands := fmt.Sprintf("Command: [%s] View Sub/Prod | [%s]reate | [%s]end to | [%s]elete | <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
+			y("Enter"), y("C"), y("S"), y("D"), y("Esc/Tab"), y("R"), y("n"), y("o"))
+		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+	case classicStateTopicDetail:
+		topicName := ""
+		if m.selectedTopicDetail != nil {
+			topicName = m.selectedTopicDetail.Name
+		}
+		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
+			fmt.Sprintf("Topic Details: %s", topicName),
+		)
+		commands := fmt.Sprintf("Command: <%s> Back to Topics | <%s> Switch Sub/Prod | <%s>efresh",
+			y("Esc"), y("Tab"), y("R"))
 		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateMessageList:
 		pending := int64(0)
@@ -1349,6 +1487,8 @@ func (m *ClassicAppModel) View() string {
 		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
 	case classicStateTopics:
 		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.topicTable.View())
+	case classicStateTopicDetail:
+		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.renderTopicDetail(contentW))
 	case classicStateMessageList:
 		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.msgTable.View())
 	case classicStateMessageDetail:
@@ -1570,7 +1710,91 @@ func (m *ClassicAppModel) renderQueueInfo(contentW int) string {
 	} else {
 		tableStr = m.consumersTable.View()
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr)
+
+	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	var prodTableStr string
+	if len(qd.Producers) == 0 {
+		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
+	} else {
+		prodTableStr = m.queueProducersTable.View()
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
+}
+
+func (m *ClassicAppModel) renderTopicDetail(contentW int) string {
+	if m.selectedTopicDetail == nil {
+		return lipgloss.NewStyle().MarginLeft(2).Render("Loading topic details...")
+	}
+	td := m.selectedTopicDetail
+	var b strings.Builder
+	indent := "  "
+	lbl := func(s string) string {
+		labelStyle := lipgloss.NewStyle().Background(lipgloss.Color("238")).Foreground(lipgloss.Color("255")).Bold(true)
+		padded := s
+		for len(padded) < 18 {
+			padded += " "
+		}
+		return labelStyle.Render("[" + padded + "]")
+	}
+	b.WriteString("\n" + indent + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Topic Statistics: "+td.Name+" ] ") + "\n")
+	fmt.Fprintf(&b, "%s  %s %-20d    %s %s\n", indent, lbl(" Consumer Count "), td.ConsumerCount, lbl(" Total Enqueued "), formatWithCommas(td.EnqueueCount))
+	fmt.Fprintf(&b, "%s  %s %-20s    %s %s\n\n", indent, lbl(" Destination "), "topic://"+td.Name, lbl(" Total Dequeued "), formatWithCommas(td.DequeueCount))
+
+	subCount := len(td.Subscribers)
+	prodCount := len(td.Producers)
+	subTabTitle := fmt.Sprintf("Active Subscribers (%d)", subCount)
+	prodTabTitle := fmt.Sprintf("Active Producers (%d)", prodCount)
+
+	tabBar := RenderHtopTabs([]string{subTabTitle, prodTabTitle}, m.topicDetailTab)
+	b.WriteString(indent + tabBar + "\n\n")
+
+	var tableStr string
+	if m.topicDetailTab == 0 {
+		if subCount == 0 {
+			tableStr = fmt.Sprintf("%s  No active subscribers for this topic.\n", indent)
+		} else {
+			tableStr = m.topicSubscribersTable.View()
+		}
+	} else {
+		if prodCount == 0 {
+			tableStr = fmt.Sprintf("%s  No active producers for this topic.\n", indent)
+		} else {
+			tableStr = m.topicProducersTable.View()
+		}
+	}
+
+	helpBar := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(fmt.Sprintf("%s<Tab/1/2> Switch View | <R>efresh | <Esc> Back to Topics", indent))
+	return lipgloss.JoinVertical(lipgloss.Left, b.String(), tableStr, "\n", helpBar)
+}
+
+func (m *ClassicAppModel) buildProducerRows(producers []domain.Producer) []table.Row {
+	rows := make([]table.Row, len(producers))
+	for i, p := range producers {
+		rows[i] = table.Row{
+			p.ProducerID,
+			p.ClientID,
+			stripProtocol(p.RemoteAddress),
+			strconv.FormatInt(p.SentCount, 10),
+			p.User,
+		}
+	}
+	return rows
+}
+
+func (m *ClassicAppModel) buildTopicSubscriberRows(subs []domain.Consumer) []table.Row {
+	rows := make([]table.Row, len(subs))
+	for i, c := range subs {
+		rows[i] = table.Row{
+			c.ConsumerID,
+			c.ClientID,
+			stripProtocol(c.RemoteAddress),
+			strconv.FormatInt(c.Enqueues, 10),
+			strconv.FormatInt(c.Dequeues, 10),
+			c.Filter,
+		}
+	}
+	return rows
 }
 
 func (m *ClassicAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
@@ -1703,4 +1927,32 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
 		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	})
+
+	prodSlack := innerUsableWidth - 70 - 2
+	if prodSlack < 16 {
+		prodSlack = 16
+	}
+	prodCols := []table.Column{
+		{Title: "Producer ID", Width: prodSlack},
+		{Title: "Client ID", Width: 24},
+		{Title: "Remote Address", Width: 22},
+		{Title: "Sent", Width: 12},
+		{Title: "User", Width: 12},
+	}
+	m.topicProducersTable.SetColumns(prodCols)
+	m.queueProducersTable.SetColumns(prodCols)
+
+	subSlack := innerUsableWidth - 80 - 2
+	if subSlack < 16 {
+		subSlack = 16
+	}
+	subCols := []table.Column{
+		{Title: "Consumer ID", Width: subSlack},
+		{Title: "Client ID", Width: 24},
+		{Title: "Remote Address", Width: 22},
+		{Title: "Enqueued", Width: 10},
+		{Title: "Dequeued", Width: 10},
+		{Title: "Filter", Width: 14},
+	}
+	m.topicSubscribersTable.SetColumns(subCols)
 }

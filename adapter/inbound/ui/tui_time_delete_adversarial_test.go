@@ -41,11 +41,13 @@ func (m *mockAdvQueueRepo) GetJVMStats() (domain.JVMStats, error)   { return dom
 func (m *mockAdvQueueRepo) GetQueues() ([]domain.Queue, error)      { return nil, nil }
 func (m *mockAdvQueueRepo) GetAddresses() ([]domain.Address, error) { return nil, nil }
 func (m *mockAdvQueueRepo) GetTopics() ([]domain.Topic, error)      { return nil, nil }
+func (m *mockAdvQueueRepo) GetTopicDetail(name string) (*domain.TopicDetail, error) { return nil, nil }
 func (m *mockAdvQueueRepo) GetQueueDetail(name string) (*domain.QueueDetail, error) {
 	return nil, nil
 }
 func (m *mockAdvQueueRepo) GetConnections() ([]domain.Connection, error) { return nil, nil }
 func (m *mockAdvQueueRepo) GetAllConsumers() ([]domain.Consumer, error)  { return nil, nil }
+func (m *mockAdvQueueRepo) GetAllProducers() ([]domain.Producer, error)  { return nil, nil }
 func (m *mockAdvQueueRepo) CreateQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) DeleteQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) PurgeQueue(name string) error                 { return nil }
