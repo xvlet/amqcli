@@ -1135,6 +1135,31 @@ func (j *JolokiaClient) RetryMessage(queueName string, messageID string) error {
 	return err
 }
 
+func (j *JolokiaClient) RetryAllMessages(queueName string) (int, error) {
+	return 0, fmt.Errorf("retry all messages is only supported on Artemis brokers")
+}
+
+func (j *JolokiaClient) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), queueName)
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     mbean,
+		Operation: "moveMatchingMessagesTo(java.lang.String,java.lang.String)",
+		Arguments: []interface{}{"", destQueue},
+	}
+	respBytes, err := j.doRequest(reqData)
+	if err != nil {
+		return 0, err
+	}
+	var res struct {
+		Value interface{} `json:"value"`
+	}
+	if err := json.Unmarshal(respBytes, &res); err == nil && res.Value != nil {
+		return int(parseValInt64(res.Value)), nil
+	}
+	return 0, nil
+}
+
 func (j *JolokiaClient) GetAddresses() ([]domain.Address, error) {
 	return []domain.Address{}, nil
 }

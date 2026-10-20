@@ -42,6 +42,9 @@ const (
 	artemisStateSearch
 	artemisStateConfirmMultiDelete
 	artemisStateMoveMessage
+	artemisStateCopyMessage
+	artemisStateConfirmRetryAll
+	artemisStateConfirmMoveAll
 	artemisStateConfirmPauseResume
 	artemisStateConfirmResetCounter
 	artemisStateConnections
@@ -741,6 +744,9 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		artemisStateConfirmDelete,
 		artemisStateConfirmPurge,
 		artemisStateMoveMessage,
+		artemisStateCopyMessage,
+		artemisStateConfirmRetryAll,
+		artemisStateConfirmMoveAll,
 		artemisStateConfirmPauseResume,
 		artemisStateConfirmResetCounter,
 		artemisStateConfirmDisconnect,
@@ -893,6 +899,28 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
 					m.currentState = artemisStateSendTo
 					m.popupForm = NewFormModel("Send Message to "+m.selectedQueue, []string{"CorrelationID", "TTL (seconds)", "Message Body"})
+					return m, m.popupForm.Init()
+				}
+			case "Y":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.queueTable.SelectedRow(); row != nil {
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
+					m.currentState = artemisStateConfirmRetryAll
+					m.popupForm = NewFormModel(fmt.Sprintf("Retry ALL messages in '%s' back to original queues? (y/n)", m.selectedQueue), []string{})
+					return m, m.popupForm.Init()
+				}
+			case "M":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if row := m.queueTable.SelectedRow(); row != nil {
+					m.selectedQueue = strings.TrimPrefix(row[0], "[PAUSED] ")
+					m.currentState = artemisStateConfirmMoveAll
+					m.popupForm = NewFormModel(fmt.Sprintf("Move ALL Messages from [%s]", m.selectedQueue), []string{"Destination Queue Name"})
 					return m, m.popupForm.Init()
 				}
 			case "p":
@@ -1239,6 +1267,56 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						}
 					}
 				}
+			case "c", "C":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				dispMsgs := m.getFilteredMessages()
+				if row := m.msgTable.SelectedRow(); row != nil && len(dispMsgs) > 0 {
+					cursor := m.msgTable.Cursor()
+					if cursor >= 0 && cursor < len(dispMsgs) {
+						m.selectedMessage = &dispMsgs[cursor]
+						m.currentState = artemisStateCopyMessage
+						m.popupForm = NewFormModel("Copy Message", []string{"Destination Queue Name"})
+						return m, m.popupForm.Init()
+					}
+				}
+			case "m":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				dispMsgs := m.getFilteredMessages()
+				if row := m.msgTable.SelectedRow(); row != nil && len(dispMsgs) > 0 {
+					cursor := m.msgTable.Cursor()
+					if cursor >= 0 && cursor < len(dispMsgs) {
+						m.selectedMessage = &dispMsgs[cursor]
+						m.currentState = artemisStateMoveMessage
+						m.popupForm = NewFormModel("Move Message", []string{"Destination Queue Name"})
+						return m, m.popupForm.Init()
+					}
+				}
+			case "M":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if m.selectedQueue != "" {
+					m.currentState = artemisStateConfirmMoveAll
+					m.popupForm = NewFormModel(fmt.Sprintf("Move ALL Messages from [%s]", m.selectedQueue), []string{"Destination Queue Name"})
+					return m, m.popupForm.Init()
+				}
+			case "Y":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if m.selectedQueue != "" {
+					m.currentState = artemisStateConfirmRetryAll
+					m.popupForm = NewFormModel(fmt.Sprintf("Retry ALL messages in '%s' back to original queues? (y/n)", m.selectedQueue), []string{})
+					return m, m.popupForm.Init()
+				}
 			}
 			var cmd tea.Cmd
 			m.msgTable, cmd = m.msgTable.Update(msg)
@@ -1246,12 +1324,22 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		case artemisStateMessageDetail:
 			switch keyStr {
-			case "c", "C":
+			case "c":
 				if m.selectedMessage != nil {
 					_ = clipboard.WriteAll(m.selectedMessage.Body)
 					m.err = fmt.Errorf("payload copied to clipboard")
 				}
 				return m, nil
+			case "C":
+				if m.readOnly {
+					m.err = fmt.Errorf("read-only mode is active")
+					return m, nil
+				}
+				if m.selectedMessage != nil {
+					m.currentState = artemisStateCopyMessage
+					m.popupForm = NewFormModel("Copy Message", []string{"Destination Queue Name"})
+					return m, m.popupForm.Init()
+				}
 			case "d", "D":
 				if m.readOnly {
 					m.err = fmt.Errorf("read-only mode is active")
@@ -1410,8 +1498,8 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
 			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | [%s] | <%s>opics | Broker Diagram",
 				y("N"), y("K"), y("A"), y("Queues"), y("T"))
-			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Topics | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> Info | <%s>efresh",
-				y("Enter"), y("A"), y("N"), y("K"), y("T"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("I"), y("r"))
+			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Topics | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> MoveAll | <%s> RetryAll | <%s> Info | <%s>efresh",
+				y("Enter"), y("A"), y("N"), y("K"), y("T"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("M"), y("Y"), y("I"), y("r"))
 			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs+" | "+action)
 		case artemisStateTopics:
 			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
@@ -1451,13 +1539,13 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 				)
 			}
 			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Browsing Messages: %s (%d messages)%s | Action: <%s> Back | <%s> Detail | [%s]elete | [%s]earch | <%s> Select | <%s>efresh",
-					m.selectedQueue, len(m.getFilteredMessages()), filterInfo, y("Esc"), y("Enter"), y("D"), y("/"), y("Space"), y("R")),
+				fmt.Sprintf("Browsing Messages: %s (%d messages)%s | Action: <%s> Back | <%s> Detail | <%s>opy | <%s> Move | <%s> MoveAll | <%s> RetryAll | [%s]elete | [%s]earch | <%s> Select | <%s>efresh",
+					m.selectedQueue, len(m.getFilteredMessages()), filterInfo, y("Esc"), y("Enter"), y("C"), y("m"), y("M"), y("Y"), y("D"), y("/"), y("Space"), y("R")),
 			)
 		case artemisStateMessageDetail:
 			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Message Detail: %s | Action: <%s> Back | [%s]opy | [%s]elete | [%s] Move | [%s] Retry",
-					m.selectedQueue, y("Esc"), y("C"), y("D"), y("M"), y("R")),
+				fmt.Sprintf("Message Detail: %s | Action: <%s> Back | <%s> Clip | <%s>opy Queue | [%s]elete | [%s] Move | [%s] Retry",
+					m.selectedQueue, y("Esc"), y("c"), y("C"), y("D"), y("M"), y("R")),
 			)
 		case artemisStateQueueInfo:
 			return lipgloss.NewStyle().MarginLeft(2).Render(
@@ -1511,7 +1599,7 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 				return lipgloss.NewStyle().MarginLeft(2).Padding(1, 2).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.viewport.View())
 			}
 			return ""
-		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect, artemisStateConfirmPauseResumeAddress,
+		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateCopyMessage, artemisStateConfirmRetryAll, artemisStateConfirmMoveAll, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect, artemisStateConfirmPauseResumeAddress,
 			artemisStateCreateTopic, artemisStateSendToTopic, artemisStateConfirmDeleteTopic:
 			return lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
 		case artemisStateSearch:
@@ -2155,7 +2243,7 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	var event string
 
-	if m.currentState == artemisStateConfirmDisconnect || m.currentState == artemisStateConfirmPauseResume || m.currentState == artemisStateConfirmResetCounter || m.currentState == artemisStateConfirmPauseResumeAddress {
+	if m.currentState == artemisStateConfirmDisconnect || m.currentState == artemisStateConfirmPauseResume || m.currentState == artemisStateConfirmResetCounter || m.currentState == artemisStateConfirmPauseResumeAddress || m.currentState == artemisStateConfirmRetryAll {
 		switch msg.String() {
 		case "y", "Y":
 			event = SubmitOptOk
@@ -2169,8 +2257,12 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch event {
 	case SubmitOptCancel:
-		if m.currentState == artemisStateMoveMessage {
+		if m.currentState == artemisStateMoveMessage || m.currentState == artemisStateCopyMessage {
 			m.currentState = artemisStateMessageDetail
+			return m, nil
+		}
+		if m.currentState == artemisStateConfirmRetryAll || m.currentState == artemisStateConfirmMoveAll {
+			m.currentState = artemisStateList
 			return m, nil
 		}
 		if m.currentState == artemisStateConfirmDisconnect {
@@ -2228,14 +2320,13 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.fetchTopics()
 		case artemisStateSendToTopic:
 			if len(vals) >= 3 {
-				corrID := vals[0]
 				ttl := m.defaultTTL
 				if vals[1] != "" {
 					if ttlSec, err := strconv.Atoi(vals[1]); err == nil && ttlSec >= 0 {
 						ttl = time.Duration(ttlSec) * time.Second
 					}
 				}
-				body := vals[2]
+				corrID, headers, body := ExtractHeadersAndBody(vals[0], vals[2])
 				selectedTopic := ""
 				cursor := m.topicTable.Cursor()
 				if cursor < 0 && len(m.topics) > 0 {
@@ -2244,7 +2335,12 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
 					selectedTopic = m.topics[cursor].Name
 				}
-				err := m.uc.SendToTopic(selectedTopic, corrID, ttl, body)
+				var err error
+				if len(headers) > 0 {
+					err = m.uc.SendToTopicWithHeaders(selectedTopic, corrID, ttl, headers, body)
+				} else {
+					err = m.uc.SendToTopic(selectedTopic, corrID, ttl, body)
+				}
 				if err != nil {
 					m.err = err
 				} else {
@@ -2273,15 +2369,19 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case artemisStateSendTo:
 			if len(vals) >= 3 {
-				corrID := vals[0]
 				ttl := m.defaultTTL
 				if vals[1] != "" {
 					if ttlSec, err := strconv.Atoi(vals[1]); err == nil && ttlSec >= 0 {
 						ttl = time.Duration(ttlSec) * time.Second
 					}
 				}
-				body := vals[2]
-				err := m.uc.SendToQueue(m.selectedQueue, corrID, ttl, body)
+				corrID, headers, body := ExtractHeadersAndBody(vals[0], vals[2])
+				var err error
+				if len(headers) > 0 {
+					err = m.uc.SendToQueueWithHeaders(m.selectedQueue, corrID, ttl, headers, body)
+				} else {
+					err = m.uc.SendToQueue(m.selectedQueue, corrID, ttl, body)
+				}
 				if err != nil {
 					m.err = err
 				} else {
@@ -2305,6 +2405,44 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.currentState = artemisStateMessageDetail
 			return m, nil
+		case artemisStateCopyMessage:
+			if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" && m.selectedMessage != nil {
+				destQueue := strings.TrimSpace(vals[0])
+				msgID := m.selectedMessage.MessageID
+				err := m.uc.CopyMessage(m.selectedQueue, msgID, destQueue)
+				if err != nil {
+					m.err = err
+					m.currentState = artemisStateMessageDetail
+					return m, nil
+				}
+				m.err = fmt.Errorf("message '%s' copied to '%s'", msgID, destQueue)
+				m.currentState = artemisStateMessageList
+				m.selectedMessage = nil
+				return m, m.fetchMessages()
+			}
+			m.currentState = artemisStateMessageDetail
+			return m, nil
+		case artemisStateConfirmRetryAll:
+			retried, err := m.uc.RetryAllMessages(m.selectedQueue)
+			if err != nil {
+				m.err = err
+			} else {
+				m.err = fmt.Errorf("%d message(s) retried in '%s'", retried, m.selectedQueue)
+			}
+			m.currentState = artemisStateList
+			return m, m.fetchQueues()
+		case artemisStateConfirmMoveAll:
+			if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+				destQueue := strings.TrimSpace(vals[0])
+				moved, err := m.uc.MoveAllMessages(m.selectedQueue, destQueue)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("%d message(s) moved from '%s' to '%s'", moved, m.selectedQueue, destQueue)
+				}
+			}
+			m.currentState = artemisStateList
+			return m, m.fetchQueues()
 		case artemisStateConfirmPauseResume:
 			isPaused := false
 			routingType := "ANYCAST"

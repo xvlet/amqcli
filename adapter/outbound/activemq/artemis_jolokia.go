@@ -1329,6 +1329,58 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 	return err
 }
 
+func (a *ArtemisJolokiaClient) RetryAllMessages(queueName string) (int, error) {
+	queueMBean, err := a.findQueueMBean(queueName)
+	if err != nil {
+		return 0, err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "retryMessages(java.lang.String)",
+		Arguments: []interface{}{""},
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil {
+		return 0, err
+	}
+	var res struct {
+		Value interface{} `json:"value"`
+	}
+	if err := json.Unmarshal(respBytes, &res); err == nil && res.Value != nil {
+		return int(parseValInt64(res.Value)), nil
+	}
+	return 0, nil
+}
+
+func (a *ArtemisJolokiaClient) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	queueMBean, err := a.findQueueMBean(queueName)
+	if err != nil {
+		return 0, err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "moveMessages(java.lang.String,java.lang.String)",
+		Arguments: []interface{}{"", destQueue},
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil {
+		return 0, err
+	}
+	var res struct {
+		Value interface{} `json:"value"`
+	}
+	if err := json.Unmarshal(respBytes, &res); err == nil && res.Value != nil {
+		return int(parseValInt64(res.Value)), nil
+	}
+	return 0, nil
+}
+
 func (a *ArtemisJolokiaClient) PauseQueue(queueName, routingType string) error {
 	queueMBean, err := a.findQueueMBeanWithRouting(queueName, routingType)
 	if err != nil {

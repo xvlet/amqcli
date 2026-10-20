@@ -207,6 +207,8 @@ type QueueRepository interface {
 	MoveMessage(queueName string, messageID string, destQueue string) error
 	CopyMessage(queueName string, messageID string, destQueue string) error
 	RetryMessage(queueName string, messageID string) error
+	RetryAllMessages(queueName string) (int, error)
+	MoveAllMessages(queueName string, destQueue string) (int, error)
 	PauseQueue(queueName, routingType string) error
 	ResumeQueue(queueName, routingType string) error
 	ResetQueueMessageCounter(queueName, routingType string) error
@@ -221,7 +223,9 @@ type MessageRepository interface {
 	BrowseQueue(queueName string) ([]Message, error)
 	BrowseQueueWithPagination(queueName string, limit int, selector string) ([]Message, error)
 	SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error
+	SendMessageWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error
 	SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error
+	SendTopicMessageWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error
 	BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]Message, error)
 	DeleteMessagesByCorrelationID(queueName string, correlationID string) error
 	DeleteMessagesBySelector(queueName string, selector string) error

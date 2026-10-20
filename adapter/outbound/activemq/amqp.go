@@ -53,6 +53,10 @@ func (a *AmqpClient) connect(ctx context.Context) (*amqp.Conn, error) {
 }
 
 func (a *AmqpClient) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
+	return a.SendMessageWithHeaders(queueName, correlationID, ttl, nil, body)
+}
+
+func (a *AmqpClient) SendMessageWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), a.sessionTimeout)
 	defer cancel()
 
@@ -83,11 +87,22 @@ func (a *AmqpClient) SendMessage(queueName string, correlationID string, ttl tim
 			TTL: time.Duration(ttl),
 		}
 	}
+	if len(headers) > 0 {
+		appProps := make(map[string]interface{}, len(headers))
+		for k, v := range headers {
+			appProps[k] = v
+		}
+		msg.ApplicationProperties = appProps
+	}
 
 	return sender.Send(ctx, msg, nil)
 }
 
 func (a *AmqpClient) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
+	return a.SendTopicMessageWithHeaders(topicName, correlationID, ttl, nil, body)
+}
+
+func (a *AmqpClient) SendTopicMessageWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), a.sessionTimeout)
 	defer cancel()
 
@@ -121,6 +136,13 @@ func (a *AmqpClient) SendTopicMessage(topicName string, correlationID string, tt
 		msg.Header = &amqp.MessageHeader{
 			TTL: time.Duration(ttl),
 		}
+	}
+	if len(headers) > 0 {
+		appProps := make(map[string]interface{}, len(headers))
+		for k, v := range headers {
+			appProps[k] = v
+		}
+		msg.ApplicationProperties = appProps
 	}
 
 	return sender.Send(ctx, msg, nil)

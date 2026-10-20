@@ -273,3 +273,82 @@ func safePercent(used, max int64) float64 {
 	}
 	return float64(used) / float64(max) * 100.0
 }
+
+// ParseHeaderProperties parses comma-separated key=value pairs into a string map.
+func ParseHeaderProperties(headerStr string) map[string]string {
+	headerStr = strings.TrimSpace(headerStr)
+	if headerStr == "" {
+		return nil
+	}
+	headers := make(map[string]string)
+	parts := strings.Split(headerStr, ",")
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		kv := strings.SplitN(p, "=", 2)
+		if len(kv) == 2 {
+			k := strings.TrimSpace(kv[0])
+			v := strings.TrimSpace(kv[1])
+			if k != "" {
+				headers[k] = v
+			}
+		}
+	}
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers
+}
+
+// ExtractHeadersAndBody extracts custom headers either from key=val pairs in corrField
+// or from an RFC-822 style header block ("Key: Value\n\nBody") in bodyField.
+func ExtractHeadersAndBody(corrField, bodyField string) (string, map[string]string, string) {
+	corrID := strings.TrimSpace(corrField)
+	headers := make(map[string]string)
+
+	if strings.Contains(corrField, "=") {
+		kvs := ParseHeaderProperties(corrField)
+		for k, v := range kvs {
+			lowerK := strings.ToLower(k)
+			if lowerK == "correlationid" || lowerK == "correlation-id" || lowerK == "cid" {
+				corrID = v
+			} else {
+				headers[k] = v
+			}
+		}
+	}
+
+	body := bodyField
+	if idx := strings.Index(bodyField, "\n\n"); idx != -1 {
+		headerSection := bodyField[:idx]
+		lines := strings.Split(headerSection, "\n")
+		isHeaders := true
+		tempHeaders := make(map[string]string)
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			parts := strings.SplitN(line, ":", 2)
+			if len(parts) == 2 && !strings.Contains(parts[0], " ") && strings.TrimSpace(parts[0]) != "" {
+				tempHeaders[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+			} else {
+				isHeaders = false
+				break
+			}
+		}
+		if isHeaders && len(tempHeaders) > 0 {
+			for k, v := range tempHeaders {
+				headers[k] = v
+			}
+			body = bodyField[idx+2:]
+		}
+	}
+
+	if len(headers) == 0 {
+		headers = nil
+	}
+	return corrID, headers, body
+}

@@ -36,7 +36,9 @@ type UseCase interface {
 	CreateTopic(name string) error
 	DeleteTopic(name string) error
 	SendToTopic(topicName string, correlationID string, ttl time.Duration, body string) error
+	SendToTopicWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error
 	SendToQueue(queueName string, correlationID string, ttl time.Duration, body string) error
+	SendToQueueWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error
 	BrowseOldMessages(queueName string, correlationID string) ([]domain.Message, error)
 	DeleteOldMessages(queueName string, correlationID string) error
 	DeleteMessagesByTime(queueName string, olderThanStr string) error
@@ -44,7 +46,10 @@ type UseCase interface {
 	BrowseQueueWithPagination(name string, limit int, selector string) ([]domain.Message, error)
 	DeleteMessage(queueName string, messageID string) error
 	MoveMessage(queueName string, messageID string, destQueue string) error
+	CopyMessage(queueName string, messageID string, destQueue string) error
 	RetryMessage(queueName string, messageID string) error
+	RetryAllMessages(queueName string) (int, error)
+	MoveAllMessages(queueName string, destQueue string) (int, error)
 	GetFullMessageBody(queueName string, messageID string) (string, error)
 	PauseQueue(queueName, routingType string) error
 	ResumeQueue(queueName, routingType string) error
@@ -131,8 +136,16 @@ func (u *activeMQInteractor) SendToTopic(topicName string, correlationID string,
 	return u.messageRepo.SendTopicMessage(topicName, correlationID, ttl, body)
 }
 
+func (u *activeMQInteractor) SendToTopicWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
+	return u.messageRepo.SendTopicMessageWithHeaders(topicName, correlationID, ttl, headers, body)
+}
+
 func (u *activeMQInteractor) SendToQueue(queueName string, correlationID string, ttl time.Duration, body string) error {
 	return u.messageRepo.SendMessage(queueName, correlationID, ttl, body)
+}
+
+func (u *activeMQInteractor) SendToQueueWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
+	return u.messageRepo.SendMessageWithHeaders(queueName, correlationID, ttl, headers, body)
 }
 
 func (u *activeMQInteractor) BrowseOldMessages(queueName string, correlationID string) ([]domain.Message, error) {
@@ -183,8 +196,20 @@ func (u *activeMQInteractor) MoveMessage(queueName string, messageID string, des
 	return u.queueRepo.MoveMessage(queueName, messageID, destQueue)
 }
 
+func (u *activeMQInteractor) CopyMessage(queueName string, messageID string, destQueue string) error {
+	return u.queueRepo.CopyMessage(queueName, messageID, destQueue)
+}
+
 func (u *activeMQInteractor) RetryMessage(queueName string, messageID string) error {
 	return u.queueRepo.RetryMessage(queueName, messageID)
+}
+
+func (u *activeMQInteractor) RetryAllMessages(queueName string) (int, error) {
+	return u.queueRepo.RetryAllMessages(queueName)
+}
+
+func (u *activeMQInteractor) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	return u.queueRepo.MoveAllMessages(queueName, destQueue)
 }
 
 func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID string) (body string, retErr error) {

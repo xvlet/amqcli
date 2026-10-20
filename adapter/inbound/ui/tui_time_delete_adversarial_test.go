@@ -65,6 +65,12 @@ func (m *mockAdvQueueRepo) CopyMessage(queueName string, messageID string, destQ
 func (m *mockAdvQueueRepo) RetryMessage(queueName string, messageID string) error {
 	return nil
 }
+func (m *mockAdvQueueRepo) RetryAllMessages(queueName string) (int, error) {
+	return 0, nil
+}
+func (m *mockAdvQueueRepo) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	return 0, nil
+}
 func (m *mockAdvQueueRepo) PauseQueue(queueName, routingType string) error               { return nil }
 func (m *mockAdvQueueRepo) ResumeQueue(queueName, routingType string) error              { return nil }
 func (m *mockAdvQueueRepo) ResetQueueMessageCounter(queueName, routingType string) error { return nil }
@@ -82,7 +88,13 @@ func (m *mockAdvMsgRepo) BrowseQueueWithPagination(queueName string, limit int, 
 func (m *mockAdvMsgRepo) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
 	return nil
 }
+func (m *mockAdvMsgRepo) SendMessageWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
+	return nil
+}
 func (m *mockAdvMsgRepo) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
+	return nil
+}
+func (m *mockAdvMsgRepo) SendTopicMessageWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
 	return nil
 }
 func (m *mockAdvMsgRepo) BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]domain.Message, error) {

@@ -77,12 +77,18 @@ func (s *StompClient) connect() (*stomp.Conn, error) {
 	return stomp.Dial("tcp", s.url, opts...)
 }
 
-func buildSendOpts(correlationID string, msgID string, ttl time.Duration) []func(*frame.Frame) error {
+func buildSendOpts(correlationID string, msgID string, ttl time.Duration, headers ...map[string]string) []func(*frame.Frame) error {
 	opts := []func(*frame.Frame) error{
 		stomp.SendOpt.Header("JMSCorrelationID", correlationID),
 		stomp.SendOpt.Header("correlation-id", correlationID),
 		stomp.SendOpt.Header("message-id", msgID),
 		stomp.SendOpt.Header("persistent", "true"),
+	}
+
+	if len(headers) > 0 && headers[0] != nil {
+		for k, v := range headers[0] {
+			opts = append(opts, stomp.SendOpt.Header(k, v))
+		}
 	}
 
 	if ttl > 0 {
@@ -94,6 +100,10 @@ func buildSendOpts(correlationID string, msgID string, ttl time.Duration) []func
 }
 
 func (s *StompClient) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
+	return s.SendMessageWithHeaders(queueName, correlationID, ttl, nil, body)
+}
+
+func (s *StompClient) SendMessageWithHeaders(queueName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
 	conn, err := s.connect()
 	if err != nil {
 		return err
@@ -101,12 +111,16 @@ func (s *StompClient) SendMessage(queueName string, correlationID string, ttl ti
 	defer func() { _ = conn.Disconnect() }()
 
 	msgID := generateActiveMQMessageID()
-	opts := buildSendOpts(correlationID, msgID, ttl)
+	opts := buildSendOpts(correlationID, msgID, ttl, headers)
 
 	return conn.Send("/queue/"+queueName, "text/plain", []byte(body), opts...)
 }
 
 func (s *StompClient) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
+	return s.SendTopicMessageWithHeaders(topicName, correlationID, ttl, nil, body)
+}
+
+func (s *StompClient) SendTopicMessageWithHeaders(topicName string, correlationID string, ttl time.Duration, headers map[string]string, body string) error {
 	conn, err := s.connect()
 	if err != nil {
 		return err
@@ -114,7 +128,7 @@ func (s *StompClient) SendTopicMessage(topicName string, correlationID string, t
 	defer func() { _ = conn.Disconnect() }()
 
 	msgID := generateActiveMQMessageID()
-	opts := buildSendOpts(correlationID, msgID, ttl)
+	opts := buildSendOpts(correlationID, msgID, ttl, headers)
 
 	dest := topicName
 	if !strings.HasPrefix(dest, "/topic/") {

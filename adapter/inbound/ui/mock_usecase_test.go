@@ -58,7 +58,13 @@ func (m *mockAdaptiveE2EUseCase) DeleteTopic(name string) error { return m.err }
 func (m *mockAdaptiveE2EUseCase) SendToTopic(t string, c string, ttl time.Duration, b string) error {
 	return m.err
 }
+func (m *mockAdaptiveE2EUseCase) SendToTopicWithHeaders(t string, c string, ttl time.Duration, h map[string]string, b string) error {
+	return m.err
+}
 func (m *mockAdaptiveE2EUseCase) SendToQueue(q string, c string, t time.Duration, b string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) SendToQueueWithHeaders(q string, c string, t time.Duration, h map[string]string, b string) error {
 	return m.err
 }
 func (m *mockAdaptiveE2EUseCase) BrowseOldMessages(q string, c string) ([]domain.Message, error) {
@@ -74,7 +80,12 @@ func (m *mockAdaptiveE2EUseCase) BrowseQueueWithPagination(name string, limit in
 }
 func (m *mockAdaptiveE2EUseCase) DeleteMessage(q string, id string) error            { return m.err }
 func (m *mockAdaptiveE2EUseCase) MoveMessage(q string, id string, dest string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) CopyMessage(q string, id string, dest string) error { return m.err }
 func (m *mockAdaptiveE2EUseCase) RetryMessage(q string, id string) error             { return m.err }
+func (m *mockAdaptiveE2EUseCase) RetryAllMessages(queueName string) (int, error)     { return 0, m.err }
+func (m *mockAdaptiveE2EUseCase) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	return 0, m.err
+}
 func (m *mockAdaptiveE2EUseCase) GetFullMessageBody(q string, id string) (string, error) {
 	return "", m.err
 }
