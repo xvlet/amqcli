@@ -90,6 +90,12 @@ func (m *mockQueueRepo) GetTopicDetail(name string) (*domain.TopicDetail, error)
 func (m *mockQueueRepo) GetAllProducers() ([]domain.Producer, error) {
 	return []domain.Producer{{ProducerID: "prod-1", DestinationName: "TEST.Q"}}, nil
 }
+func (m *mockQueueRepo) GetSessions() ([]domain.Session, error) {
+	return []domain.Session{{ID: "sess-1"}}, nil
+}
+func (m *mockQueueRepo) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	return []domain.Session{{ID: "sess-1", ConnectionID: connectionID}}, nil
+}
 
 type mockMessageRepo struct{}
 

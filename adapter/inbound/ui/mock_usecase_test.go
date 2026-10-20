@@ -18,6 +18,7 @@ type mockAdaptiveE2EUseCase struct {
 	topics      []domain.Topic
 	connections []domain.Connection
 	consumers   []domain.Consumer
+	sessions    []domain.Session
 	queueDetail *domain.QueueDetail
 	messages    []domain.Message
 	err         error
@@ -40,6 +41,12 @@ func (m *mockAdaptiveE2EUseCase) GetAllConsumers() ([]domain.Consumer, error) {
 }
 func (m *mockAdaptiveE2EUseCase) GetAllProducers() ([]domain.Producer, error) {
 	return []domain.Producer{}, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetSessions() ([]domain.Session, error) {
+	return m.sessions, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	return m.sessions, m.err
 }
 func (m *mockAdaptiveE2EUseCase) GetTopicDetail(name string) (*domain.TopicDetail, error) {
 	return &domain.TopicDetail{Name: name}, m.err

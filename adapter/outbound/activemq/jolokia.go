@@ -1164,6 +1164,14 @@ func (j *JolokiaClient) GetAddresses() ([]domain.Address, error) {
 	return []domain.Address{}, nil
 }
 
+func (j *JolokiaClient) GetSessions() ([]domain.Session, error) {
+	return []domain.Session{}, nil
+}
+
+func (j *JolokiaClient) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	return []domain.Session{}, nil
+}
+
 func (j *JolokiaClient) PauseQueue(queueName, routingType string) error {
 	return nil
 }

@@ -491,6 +491,15 @@ func (a *ArtemisJolokiaClient) GetQueues() ([]domain.Queue, error) {
 			}
 			if v, ok := props["DeliveringCount"]; ok {
 				q.InFlightCount = parseValInt64(v)
+				q.DeliveringCount = parseValInt64(v)
+			}
+			if v, ok := props["ScheduledCount"]; ok {
+				q.ScheduledCount = parseValInt64(v)
+			}
+			if v, ok := props["Paging"]; ok {
+				q.Paging = parseValBool(v)
+			} else if v, ok := props["IsPaging"]; ok {
+				q.Paging = parseValBool(v)
 			}
 			if v, ok := props["MessagesExpired"]; ok {
 				q.ExpiredCount = parseValInt64(v)
@@ -721,6 +730,110 @@ func (a *ArtemisJolokiaClient) GetConnections() ([]domain.Connection, error) {
 	}
 
 	return []domain.Connection{}, nil
+}
+
+func (a *ArtemisJolokiaClient) GetSessions() ([]domain.Session, error) {
+	return a.GetSessionsByConnection("")
+}
+
+func (a *ArtemisJolokiaClient) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	var reqData JolokiaRequest
+	if connectionID != "" {
+		reqData = JolokiaRequest{
+			Type:      "exec",
+			Mbean:     a.getServerControlMBean(),
+			Operation: "listSessionsAsJSON(java.lang.String)",
+			Arguments: []interface{}{connectionID},
+		}
+	} else {
+		reqData = JolokiaRequest{
+			Type:      "exec",
+			Mbean:     a.getServerControlMBean(),
+			Operation: "listSessionsAsJSON()",
+		}
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil && connectionID == "" {
+		reqData = JolokiaRequest{
+			Type:      "exec",
+			Mbean:     a.getServerControlMBean(),
+			Operation: "listSessionsAsJSON(java.lang.String)",
+			Arguments: []interface{}{""},
+		}
+		respBytes, err = a.doRequest(reqData)
+	}
+	if err != nil {
+		return []domain.Session{}, err
+	}
+
+	var rawJSON string
+	var resultStr struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(respBytes, &resultStr); err == nil && resultStr.Value != "" {
+		rawJSON = resultStr.Value
+	} else {
+		var resultMap struct {
+			Value map[string]string `json:"value"`
+		}
+		if err := json.Unmarshal(respBytes, &resultMap); err == nil && len(resultMap.Value) > 0 {
+			for _, v := range resultMap.Value {
+				rawJSON = v
+				break
+			}
+		}
+	}
+
+	if rawJSON != "" {
+		var rawSessions []struct {
+			ID            interface{} `json:"id"`
+			SessionID     interface{} `json:"sessionID"`
+			ConnectionID  string      `json:"connectionID"`
+			User          string      `json:"user"`
+			CreationTime  int64       `json:"creationTime"`
+			ConsumerCount interface{} `json:"consumerCount"`
+			ProducerCount interface{} `json:"producerCount"`
+			Closed        bool        `json:"closed"`
+		}
+		if err := json.Unmarshal([]byte(rawJSON), &rawSessions); err == nil {
+			var sessions []domain.Session
+			for _, rs := range rawSessions {
+				sID := fmt.Sprintf("%v", rs.ID)
+				if sID == "" || sID == "<nil>" {
+					sID = fmt.Sprintf("%v", rs.SessionID)
+				}
+				cCount := 0
+				if rs.ConsumerCount != nil {
+					cCount = int(parseValInt64(rs.ConsumerCount))
+				}
+				pCount := 0
+				if rs.ProducerCount != nil {
+					pCount = int(parseValInt64(rs.ProducerCount))
+				}
+
+				if connectionID != "" && rs.ConnectionID != "" && rs.ConnectionID != connectionID {
+					continue
+				}
+
+				sessions = append(sessions, domain.Session{
+					ID:            sID,
+					ConnectionID:  rs.ConnectionID,
+					User:          rs.User,
+					CreationTime:  rs.CreationTime,
+					ConsumerCount: cCount,
+					ProducerCount: pCount,
+					Closed:        rs.Closed,
+				})
+			}
+			sort.Slice(sessions, func(i, j int) bool {
+				return strings.ToLower(sessions[i].ID) < strings.ToLower(sessions[j].ID)
+			})
+			return sessions, nil
+		}
+	}
+
+	return []domain.Session{}, nil
 }
 
 func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {

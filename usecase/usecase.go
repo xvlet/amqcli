@@ -29,6 +29,8 @@ type UseCase interface {
 	GetConnections() ([]domain.Connection, error)
 	GetAllConsumers() ([]domain.Consumer, error)
 	GetAllProducers() ([]domain.Producer, error)
+	GetSessions() ([]domain.Session, error)
+	GetSessionsByConnection(connectionID string) ([]domain.Session, error)
 	GetQueueDetail(name string) (*domain.QueueDetail, error)
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
@@ -340,4 +342,18 @@ func (u *activeMQInteractor) GetAllProducers() ([]domain.Producer, error) {
 		return nil, fmt.Errorf("queue repository not initialized")
 	}
 	return u.queueRepo.GetAllProducers()
+}
+
+func (u *activeMQInteractor) GetSessions() ([]domain.Session, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetSessions()
+}
+
+func (u *activeMQInteractor) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetSessionsByConnection(connectionID)
 }

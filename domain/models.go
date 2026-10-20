@@ -23,6 +23,9 @@ type Queue struct {
 	MemoryLimit        int64 // Queue memory limit
 	StoreMessageSize   int64 // Actual disk bytes used by persistent messages
 	Paused             bool  // Queue delivery paused status
+	Paging             bool  // Queue delivery paging status
+	ScheduledCount     int64 // Messages scheduled for future delivery
+	DeliveringCount    int64 // Messages currently being delivered to consumers
 }
 
 // Message represents an ActiveMQ Message retrieved via STOMP or Jolokia
@@ -184,6 +187,17 @@ type TopicDetail struct {
 	Producers     []Producer
 }
 
+// Session represents an active client session on the broker
+type Session struct {
+	ID            string
+	ConnectionID  string
+	User          string
+	CreationTime  int64
+	ConsumerCount int
+	ProducerCount int
+	Closed        bool
+}
+
 // QueueRepository defines operations for managing Queues and their messages
 type QueueRepository interface {
 	GetBrokerStats() (BrokerStats, error)
@@ -198,6 +212,8 @@ type QueueRepository interface {
 	GetConnections() ([]Connection, error)
 	GetAllConsumers() ([]Consumer, error)
 	GetAllProducers() ([]Producer, error)
+	GetSessions() ([]Session, error)
+	GetSessionsByConnection(connectionID string) ([]Session, error)
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
 	PurgeQueue(name string) error

@@ -48,6 +48,10 @@ func (m *mockAdvQueueRepo) GetQueueDetail(name string) (*domain.QueueDetail, err
 func (m *mockAdvQueueRepo) GetConnections() ([]domain.Connection, error) { return nil, nil }
 func (m *mockAdvQueueRepo) GetAllConsumers() ([]domain.Consumer, error)  { return nil, nil }
 func (m *mockAdvQueueRepo) GetAllProducers() ([]domain.Producer, error)  { return nil, nil }
+func (m *mockAdvQueueRepo) GetSessions() ([]domain.Session, error)       { return nil, nil }
+func (m *mockAdvQueueRepo) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
+	return nil, nil
+}
 func (m *mockAdvQueueRepo) CreateQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) DeleteQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) PurgeQueue(name string) error                 { return nil }
