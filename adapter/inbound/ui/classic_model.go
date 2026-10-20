@@ -35,6 +35,9 @@ const (
 	classicStateTimeDeletePopup
 	classicStateMoveMessage
 	classicStateTopics
+	classicStateCreateTopic
+	classicStateSendToTopic
+	classicStateConfirmDeleteTopic
 )
 
 // ClassicAppModel is the dedicated TUI model and controller for ActiveMQ Classic.
@@ -155,9 +158,9 @@ func NewClassicAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	// Topic Table (htop-style Topic tab)
 	topCols := []table.Column{
 		{Title: "Name", Width: 46},
-		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
+		{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
+		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
+		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	}
 	topTable := table.New(table.WithColumns(topCols), table.WithFocused(true))
 
@@ -422,6 +425,9 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastUpdated = time.Now()
 		m.topics = msg
 		m.topicTable.SetRows(m.buildTopicRows(msg))
+		if len(msg) > 0 && m.topicTable.Cursor() < 0 {
+			m.topicTable.SetCursor(0)
+		}
 		return m, nil
 
 	case *domain.QueueDetail:
@@ -495,7 +501,8 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateQueueInfo(msg)
 		case classicStateConnections:
 			return m.updateConnections(msg)
-		case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage:
+		case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage,
+			classicStateCreateTopic, classicStateSendToTopic, classicStateConfirmDeleteTopic:
 			return m.updatePopup(msg)
 		case classicStateSearch:
 			return m.updateSearch(msg)
@@ -612,6 +619,46 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.activeSubTab = 0
 		m.currentState = classicStateList
 		return m, m.fetchQueues()
+	case "c", "C", "alt+c":
+		if m.readOnly {
+			m.err = fmt.Errorf("read-only mode is active")
+			return m, nil
+		}
+		m.currentState = classicStateCreateTopic
+		m.popupForm = NewFormModel("Create Topic", []string{"Topic Name"})
+		return m, m.popupForm.Init()
+	case "s", "S", "alt+s":
+		if m.readOnly {
+			m.err = fmt.Errorf("read-only mode is active")
+			return m, nil
+		}
+		selectedTopic := ""
+		cursor := m.topicTable.Cursor()
+		if cursor < 0 && len(m.topics) > 0 {
+			cursor = 0
+		}
+		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+			selectedTopic = m.topics[cursor].Name
+		}
+		m.currentState = classicStateSendToTopic
+		m.popupForm = NewFormModel("Send Message to "+selectedTopic, []string{"CorrelationID", "TTL (seconds)", "Message Body"})
+		return m, m.popupForm.Init()
+	case "d", "D", "alt+d":
+		if m.readOnly {
+			m.err = fmt.Errorf("read-only mode is active")
+			return m, nil
+		}
+		cursor := m.topicTable.Cursor()
+		if cursor < 0 && len(m.topics) > 0 {
+			cursor = 0
+		}
+		if len(m.topics) == 0 || cursor < 0 || cursor >= len(m.topics) {
+			return m, nil
+		}
+		m.confirmTarget = m.topics[cursor].Name
+		m.currentState = classicStateConfirmDeleteTopic
+		m.popupForm = NewFormModel(fmt.Sprintf("Delete Topic: %s\nType topic name to confirm", m.confirmTarget), []string{"Topic Name"})
+		return m, m.popupForm.Init()
 	case "r", "R":
 		return m, tea.Batch(m.fetchTopics(), m.fetchBrokerStats())
 	case "o", "O":
@@ -837,6 +884,10 @@ func (m *ClassicAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch event {
 	case SubmitOptCancel:
+		if m.currentState == classicStateCreateTopic || m.currentState == classicStateSendToTopic || m.currentState == classicStateConfirmDeleteTopic {
+			m.currentState = classicStateTopics
+			return m, nil
+		}
 		if m.currentState == classicStateMoveMessage {
 			m.currentState = classicStateMessageDetail
 			return m, nil
@@ -917,6 +968,56 @@ func (m *ClassicAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.currentState = classicStateMessageDetail
 			return m, nil
+		case classicStateCreateTopic:
+			if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+				topicName := strings.TrimSpace(vals[0])
+				err := m.uc.CreateTopic(topicName)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("topic '%s' created successfully", topicName)
+				}
+			}
+			m.currentState = classicStateTopics
+			return m, m.fetchTopics()
+		case classicStateConfirmDeleteTopic:
+			if len(vals) > 0 && strings.TrimSpace(vals[0]) == m.confirmTarget {
+				err := m.uc.DeleteTopic(m.confirmTarget)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("topic '%s' deleted successfully", m.confirmTarget)
+				}
+			}
+			m.currentState = classicStateTopics
+			return m, m.fetchTopics()
+		case classicStateSendToTopic:
+			if len(vals) >= 3 {
+				corrID := vals[0]
+				ttl := m.defaultTTL
+				if vals[1] != "" {
+					if ttlSec, err := strconv.Atoi(vals[1]); err == nil && ttlSec >= 0 {
+						ttl = time.Duration(ttlSec) * time.Second
+					}
+				}
+				body := vals[2]
+				selectedTopic := ""
+				cursor := m.topicTable.Cursor()
+				if cursor < 0 && len(m.topics) > 0 {
+					cursor = 0
+				}
+				if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+					selectedTopic = m.topics[cursor].Name
+				}
+				err := m.uc.SendToTopic(selectedTopic, corrID, ttl, body)
+				if err != nil {
+					m.err = err
+				} else {
+					m.err = fmt.Errorf("message sent to topic '%s'", selectedTopic)
+				}
+			}
+			m.currentState = classicStateTopics
+			return m, m.fetchTopics()
 		}
 		m.currentState = classicStateList
 		return m, m.fetchQueues()
@@ -1188,8 +1289,8 @@ func (m *ClassicAppModel) View() string {
 		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateTopics:
 		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 1))
-		commands := fmt.Sprintf("Command: <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
-			y("Esc/Tab"), y("R"), y("n"), y("o"))
+		commands := fmt.Sprintf("Command: [%s]reate | [%s]end to | [%s]elete | <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
+			y("C"), y("S"), y("D"), y("Esc/Tab"), y("R"), y("n"), y("o"))
 		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case classicStateMessageList:
 		pending := int64(0)
@@ -1269,7 +1370,8 @@ func (m *ClassicAppModel) View() string {
 		body = lipgloss.NewStyle().MarginLeft(2).Padding(0, 1).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.renderQueueInfo(contentW))
 	case classicStateConnections:
 		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.connectionsTable.View())
-	case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage:
+	case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage,
+		classicStateCreateTopic, classicStateSendToTopic, classicStateConfirmDeleteTopic:
 		body = lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
 	case classicStateSearch:
 		body = lipgloss.NewStyle().MarginLeft(2).Render(m.searchForm.View())
@@ -1506,9 +1608,9 @@ func (m *ClassicAppModel) buildTopicRows(topics []domain.Topic) []table.Row {
 	for i, t := range topics {
 		rows[i] = table.Row{
 			t.Name,
-			fmt.Sprintf("%14d", t.ConsumerCount),
-			fmt.Sprintf("%14d", t.EnqueueCount),
-			fmt.Sprintf("%14d", t.DequeueCount),
+			fmt.Sprintf("%12d", t.ConsumerCount),
+			fmt.Sprintf("%12d", t.EnqueueCount),
+			fmt.Sprintf("%12d", t.DequeueCount),
 		}
 	}
 	return rows
@@ -1587,9 +1689,8 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 		{Title: "Action", Width: 10},
 	})
 
-	// Topic table resizing: 4 columns
-	// Fixed: 14 + 14 + 14 = 42 + 4*2 cell padding (8) = 50 fixed overhead
-	topNameW := innerUsableWidth - 50 - 2
+	// Topic table resizing: 4 columns (matching Queue table 12s width & names)
+	topNameW := innerUsableWidth - 44 - 2
 	if topNameW > 46 {
 		topNameW = 46
 	}
@@ -1598,8 +1699,8 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 	}
 	m.topicTable.SetColumns([]table.Column{
 		{Title: "Name", Width: topNameW},
-		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
+		{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
+		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
+		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	})
 }

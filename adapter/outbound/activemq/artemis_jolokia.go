@@ -1156,6 +1156,50 @@ func (a *ArtemisJolokiaClient) DeleteQueue(name string) error {
 	return nil
 }
 
+func (a *ArtemisJolokiaClient) CreateTopic(name string) error {
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     a.getServerControlMBean(),
+		Operation: "createAddress(java.lang.String,java.lang.String)",
+		Arguments: []interface{}{name, "MULTICAST"},
+	}
+
+	_, err := a.doRequest(reqData)
+	if err != nil {
+		// Fallback for createQueue with MULTICAST routing
+		reqData.Operation = "createQueue(java.lang.String,java.lang.String,java.lang.String)"
+		reqData.Arguments = []interface{}{name, name, "MULTICAST"}
+		_, err2 := a.doRequest(reqData)
+		if err2 == nil {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (a *ArtemisJolokiaClient) DeleteTopic(name string) error {
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     a.getServerControlMBean(),
+		Operation: "deleteAddress(java.lang.String)",
+		Arguments: []interface{}{name},
+	}
+
+	_, err := a.doRequest(reqData)
+	if err != nil {
+		// Fallback: destroyQueue
+		reqData.Operation = "destroyQueue(java.lang.String,boolean)"
+		reqData.Arguments = []interface{}{name, true}
+		_, err2 := a.doRequest(reqData)
+		if err2 == nil {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 func (a *ArtemisJolokiaClient) PurgeQueue(name string) error {
 	queueMBean, err := a.findQueueMBean(name)
 	if err != nil {

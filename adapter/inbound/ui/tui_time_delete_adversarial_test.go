@@ -49,6 +49,8 @@ func (m *mockAdvQueueRepo) GetAllConsumers() ([]domain.Consumer, error)  { retur
 func (m *mockAdvQueueRepo) CreateQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) DeleteQueue(name string) error                { return nil }
 func (m *mockAdvQueueRepo) PurgeQueue(name string) error                 { return nil }
+func (m *mockAdvQueueRepo) CreateTopic(name string) error                { return nil }
+func (m *mockAdvQueueRepo) DeleteTopic(name string) error                { return nil }
 func (m *mockAdvQueueRepo) RemoveMessage(queueName string, messageID string) error {
 	return nil
 }
@@ -77,6 +79,9 @@ func (m *mockAdvMsgRepo) BrowseQueueWithPagination(queueName string, limit int, 
 	return nil, nil
 }
 func (m *mockAdvMsgRepo) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
+	return nil
+}
+func (m *mockAdvMsgRepo) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
 	return nil
 }
 func (m *mockAdvMsgRepo) BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]domain.Message, error) {

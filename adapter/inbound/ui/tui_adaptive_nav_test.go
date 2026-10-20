@@ -54,6 +54,11 @@ func (m *mockAdaptiveE2EUseCase) GetQueueDetail(name string) (*domain.QueueDetai
 func (m *mockAdaptiveE2EUseCase) CreateQueue(name string) error { return m.err }
 func (m *mockAdaptiveE2EUseCase) DeleteQueue(name string) error { return m.err }
 func (m *mockAdaptiveE2EUseCase) PurgeQueue(name string) error  { return m.err }
+func (m *mockAdaptiveE2EUseCase) CreateTopic(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) DeleteTopic(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) SendToTopic(t string, c string, ttl time.Duration, b string) error {
+	return m.err
+}
 func (m *mockAdaptiveE2EUseCase) SendToQueue(q string, c string, t time.Duration, b string) error {
 	return m.err
 }

@@ -43,6 +43,8 @@ func (m *mockQueueRepo) GetAllConsumers() ([]domain.Consumer, error) {
 func (m *mockQueueRepo) CreateQueue(name string) error { return nil }
 func (m *mockQueueRepo) DeleteQueue(name string) error { return nil }
 func (m *mockQueueRepo) PurgeQueue(name string) error  { return nil }
+func (m *mockQueueRepo) CreateTopic(name string) error { return nil }
+func (m *mockQueueRepo) DeleteTopic(name string) error { return nil }
 func (m *mockQueueRepo) RemoveMessage(queueName string, messageID string) error {
 	return nil
 }
@@ -86,6 +88,9 @@ func (m *mockMessageRepo) BrowseQueueWithPagination(queueName string, limit int,
 	return []domain.Message{{MessageID: "1", Body: "hello"}}, nil
 }
 func (m *mockMessageRepo) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
+	return nil
+}
+func (m *mockMessageRepo) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
 	return nil
 }
 func (m *mockMessageRepo) BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]domain.Message, error) {
@@ -202,6 +207,16 @@ func TestActiveMQUseCase_OperationalControls(t *testing.T) {
 	}
 	if err := uc.ResumeAddress("TEST.ADDR"); err != nil {
 		t.Errorf("ResumeAddress failed: %v", err)
+	}
+
+	if err := uc.CreateTopic("TEST.TOPIC"); err != nil {
+		t.Errorf("CreateTopic failed: %v", err)
+	}
+	if err := uc.SendToTopic("TEST.TOPIC", "corr-1", 10*time.Second, "payload"); err != nil {
+		t.Errorf("SendToTopic failed: %v", err)
+	}
+	if err := uc.DeleteTopic("TEST.TOPIC"); err != nil {
+		t.Errorf("DeleteTopic failed: %v", err)
 	}
 }
 

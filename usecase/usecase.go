@@ -31,6 +31,9 @@ type UseCase interface {
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
 	PurgeQueue(name string) error
+	CreateTopic(name string) error
+	DeleteTopic(name string) error
+	SendToTopic(topicName string, correlationID string, ttl time.Duration, body string) error
 	SendToQueue(queueName string, correlationID string, ttl time.Duration, body string) error
 	BrowseOldMessages(queueName string, correlationID string) ([]domain.Message, error)
 	DeleteOldMessages(queueName string, correlationID string) error
@@ -112,6 +115,18 @@ func (u *activeMQInteractor) DeleteQueue(name string) error {
 
 func (u *activeMQInteractor) PurgeQueue(name string) error {
 	return u.queueRepo.PurgeQueue(name)
+}
+
+func (u *activeMQInteractor) CreateTopic(name string) error {
+	return u.queueRepo.CreateTopic(name)
+}
+
+func (u *activeMQInteractor) DeleteTopic(name string) error {
+	return u.queueRepo.DeleteTopic(name)
+}
+
+func (u *activeMQInteractor) SendToTopic(topicName string, correlationID string, ttl time.Duration, body string) error {
+	return u.messageRepo.SendTopicMessage(topicName, correlationID, ttl, body)
 }
 
 func (u *activeMQInteractor) SendToQueue(queueName string, correlationID string, ttl time.Duration, body string) error {

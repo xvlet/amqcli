@@ -106,6 +106,23 @@ func (s *StompClient) SendMessage(queueName string, correlationID string, ttl ti
 	return conn.Send("/queue/"+queueName, "text/plain", []byte(body), opts...)
 }
 
+func (s *StompClient) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
+	conn, err := s.connect()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Disconnect() }()
+
+	msgID := generateActiveMQMessageID()
+	opts := buildSendOpts(correlationID, msgID, ttl)
+
+	dest := topicName
+	if !strings.HasPrefix(dest, "/topic/") {
+		dest = "/topic/" + strings.TrimPrefix(dest, "/")
+	}
+	return conn.Send(dest, "text/plain", []byte(body), opts...)
+}
+
 func (s *StompClient) BrowseQueue(queueName string) ([]domain.Message, error) {
 	return s.BrowseQueueWithPagination(queueName, s.browseLimit, "")
 }

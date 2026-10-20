@@ -1023,6 +1023,28 @@ func (j *JolokiaClient) DeleteQueue(name string) error {
 	return err
 }
 
+func (j *JolokiaClient) CreateTopic(name string) error {
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.getBrokerName()),
+		Operation: "addTopic",
+		Arguments: []interface{}{name},
+	}
+	_, err := j.doRequest(reqData)
+	return err
+}
+
+func (j *JolokiaClient) DeleteTopic(name string) error {
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", j.getBrokerName()),
+		Operation: "removeTopic",
+		Arguments: []interface{}{name},
+	}
+	_, err := j.doRequest(reqData)
+	return err
+}
+
 func (j *JolokiaClient) PurgeQueue(name string) error {
 	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", j.getBrokerName(), name)
 	reqData := JolokiaRequest{

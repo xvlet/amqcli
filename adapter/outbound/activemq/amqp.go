@@ -3,6 +3,7 @@ package activemq
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/xvlet/amqcli/config"
@@ -68,6 +69,45 @@ func (a *AmqpClient) SendMessage(queueName string, correlationID string, ttl tim
 	defer func() { _ = session.Close(ctx) }()
 
 	sender, err := session.NewSender(ctx, queueName, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sender.Close(ctx) }()
+
+	msg := amqp.NewMessage([]byte(body))
+	msg.Properties = &amqp.MessageProperties{
+		CorrelationID: correlationID,
+	}
+	if ttl > 0 {
+		msg.Header = &amqp.MessageHeader{
+			TTL: time.Duration(ttl),
+		}
+	}
+
+	return sender.Send(ctx, msg, nil)
+}
+
+func (a *AmqpClient) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), a.sessionTimeout)
+	defer cancel()
+
+	conn, err := a.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	session, err := conn.NewSession(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = session.Close(ctx) }()
+
+	target := topicName
+	if !strings.HasPrefix(target, "topic://") {
+		target = "topic://" + target
+	}
+	sender, err := session.NewSender(ctx, target, nil)
 	if err != nil {
 		return err
 	}

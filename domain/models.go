@@ -175,6 +175,8 @@ type QueueRepository interface {
 	CreateQueue(name string) error
 	DeleteQueue(name string) error
 	PurgeQueue(name string) error
+	CreateTopic(name string) error
+	DeleteTopic(name string) error
 	RemoveMessage(queueName string, messageID string) error
 	MoveMessage(queueName string, messageID string, destQueue string) error
 	CopyMessage(queueName string, messageID string, destQueue string) error
@@ -193,6 +195,7 @@ type MessageRepository interface {
 	BrowseQueue(queueName string) ([]Message, error)
 	BrowseQueueWithPagination(queueName string, limit int, selector string) ([]Message, error)
 	SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error
+	SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error
 	BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]Message, error)
 	DeleteMessagesByCorrelationID(queueName string, correlationID string) error
 	DeleteMessagesBySelector(queueName string, selector string) error
