@@ -36,6 +36,20 @@ var AppTheme = Theme{
 	ActiveItem: lipgloss.Color("#eed49f"), // Yellow (Active selection key hints)
 }
 
+var (
+	titleStyle = lipgloss.NewStyle().MarginLeft(2).Bold(true).Foreground(AppTheme.Primary)
+	appBorder  = lipgloss.NormalBorder()
+)
+
+func init() {
+	if lipgloss.ColorProfile() == termenv.Ascii {
+		appBorder = lipgloss.Border{
+			Top: "-", Bottom: "-", Left: "|", Right: "|",
+			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
+		}
+	}
+}
+
 // DefaultTableStyles returns unified, professional table styles across Classic and Artemis.
 func DefaultTableStyles() table.Styles {
 	detectedProfile := lipgloss.ColorProfile()

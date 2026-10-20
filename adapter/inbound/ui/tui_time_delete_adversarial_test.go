@@ -133,20 +133,20 @@ func TestAdversarial_TimeDelete_BrokerTimeouts(t *testing.T) {
 				deleteTimeErr: tc.err,
 			}
 
-			model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+			model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 			m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-			appModel := m.(*AppModel)
+			appModel := m.(*ClassicAppModel)
 
-			// Setup in stateTimeDeletePopup
+			// Setup in classicStateTimeDeletePopup
 			appModel.selectedQueue = "ORDERS.TIMEOUT"
-			appModel.currentState = stateTimeDeletePopup
+			appModel.currentState = classicStateTimeDeletePopup
 			appModel.timeDeleteVal = "3"
 			appModel.timeDeleteUnit = "h"
 			appModel.timeDeleteFocus = 1 // OK button
 
 			// Press Enter to trigger deletion
 			m, cmd := appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-			appModel = m.(*AppModel)
+			appModel = m.(*ClassicAppModel)
 
 			// 1. Error MUST be stored in m.err
 			if appModel.err == nil {
@@ -156,9 +156,9 @@ func TestAdversarial_TimeDelete_BrokerTimeouts(t *testing.T) {
 				t.Errorf("Expected error %q, got %q", tc.err.Error(), appModel.err.Error())
 			}
 
-			// 2. Must transition back to stateMessageList
-			if appModel.currentState != stateMessageList {
-				t.Errorf("Expected currentState == stateMessageList, got %v", appModel.currentState)
+			// 2. Must transition back to classicStateMessageList
+			if appModel.currentState != classicStateMessageList {
+				t.Errorf("Expected currentState == classicStateMessageList, got %v", appModel.currentState)
 			}
 
 			// 3. Cmd must be nil (no refetch scheduled on error)
@@ -191,7 +191,7 @@ func TestAdversarial_TimeDelete_BrokerTimeouts(t *testing.T) {
 						}
 					}()
 					m, _ = appModel.Update(k)
-					appModel = m.(*AppModel)
+					appModel = m.(*ClassicAppModel)
 					_ = appModel.View()
 				}()
 			}
@@ -254,18 +254,18 @@ func TestAdversarial_TimeDelete_MalformedDurationStrings(t *testing.T) {
 			deleteTimeErr: fmt.Errorf("invalid days format: d"),
 		}
 
-		model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "ORDERS.EMPTY"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteVal = "" // Empty input!
 		appModel.timeDeleteUnit = "d"
 		appModel.timeDeleteFocus = 1 // OK button
 
 		m, cmd := appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		appModel = m.(*AppModel)
+		appModel = m.(*ClassicAppModel)
 
 		if appModel.err == nil {
 			t.Fatalf("Expected error when deleting with empty input, got nil")
@@ -273,8 +273,8 @@ func TestAdversarial_TimeDelete_MalformedDurationStrings(t *testing.T) {
 		if !strings.Contains(appModel.err.Error(), "invalid days format: d") {
 			t.Errorf("Expected 'invalid days format: d', got %v", appModel.err)
 		}
-		if appModel.currentState != stateMessageList {
-			t.Errorf("Expected stateMessageList, got %v", appModel.currentState)
+		if appModel.currentState != classicStateMessageList {
+			t.Errorf("Expected classicStateMessageList, got %v", appModel.currentState)
 		}
 		if cmd != nil {
 			t.Errorf("Expected nil cmd, got %v", cmd)
@@ -316,18 +316,18 @@ func TestAdversarial_TimeDelete_PermissionDenied(t *testing.T) {
 				deleteTimeErr: pe.err,
 			}
 
-			model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+			model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 			m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-			appModel := m.(*AppModel)
+			appModel := m.(*ClassicAppModel)
 
 			appModel.selectedQueue = "SECURE.QUEUE"
-			appModel.currentState = stateTimeDeletePopup
+			appModel.currentState = classicStateTimeDeletePopup
 			appModel.timeDeleteVal = "24"
 			appModel.timeDeleteUnit = "h"
 			appModel.timeDeleteFocus = 1
 
 			m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-			appModel = m.(*AppModel)
+			appModel = m.(*ClassicAppModel)
 
 			if appModel.err == nil || appModel.err.Error() != pe.err.Error() {
 				t.Fatalf("Expected permission error %q, got %v", pe.err, appModel.err)
@@ -353,18 +353,18 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 			deleteTimeErr: errors.New("failed to delete from empty queue"),
 		}
 
-		model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "EMPTY.Q"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteVal = "1"
 		appModel.timeDeleteUnit = "d"
 		appModel.timeDeleteFocus = 1
 
 		m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		appModel = m.(*AppModel)
+		appModel = m.(*ClassicAppModel)
 
 		// Render View()
 		defer func() {
@@ -389,18 +389,18 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 			deleteTimeErr: verbErr,
 		}
 
-		model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "VERB.Q"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteVal = "1"
 		appModel.timeDeleteUnit = "d"
 		appModel.timeDeleteFocus = 1
 
 		m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		appModel = m.(*AppModel)
+		appModel = m.(*ClassicAppModel)
 
 		defer func() {
 			if r := recover(); r != nil {
@@ -424,18 +424,18 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 			deleteTimeErr: errors.New(hugeErrMsg),
 		}
 
-		model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "HUGE.Q"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteVal = "1"
 		appModel.timeDeleteUnit = "d"
 		appModel.timeDeleteFocus = 1
 
 		m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		appModel = m.(*AppModel)
+		appModel = m.(*ClassicAppModel)
 
 		defer func() {
 			if r := recover(); r != nil {
@@ -454,19 +454,19 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 			},
 		}
 
-		model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "STRESS.Q"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteFocus = 0
 		appModel.timeDeleteVal = ""
 
 		// Hit backspace 50 times on empty string
 		for i := 0; i < 50; i++ {
 			m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-			appModel = m.(*AppModel)
+			appModel = m.(*ClassicAppModel)
 		}
 		if appModel.timeDeleteVal != "" {
 			t.Errorf("Expected empty val after backspaces, got %q", appModel.timeDeleteVal)
@@ -475,7 +475,7 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 		// Hit '9' 50 times (should be capped at 5 characters)
 		for i := 0; i < 50; i++ {
 			m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("9")})
-			appModel = m.(*AppModel)
+			appModel = m.(*ClassicAppModel)
 		}
 		if len(appModel.timeDeleteVal) > 5 {
 			t.Errorf("Expected timeDeleteVal to be capped at 5 chars, got length %d (%q)",
@@ -486,7 +486,7 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 		units := []rune{'m', 'h', 'd', 'M', 'H', 'D', 'm', 'd'}
 		for _, u := range units {
 			m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{u}})
-			appModel = m.(*AppModel)
+			appModel = m.(*ClassicAppModel)
 		}
 		if appModel.timeDeleteUnit != "d" {
 			t.Errorf("Expected final unit 'd', got %q", appModel.timeDeleteUnit)
@@ -495,12 +495,12 @@ func TestAdversarial_TimeDelete_NilSafetyAndRobustness(t *testing.T) {
 
 	// E. Check behavior when appModel.uc is nil
 	t.Run("NilUseCase_HandledOrGuarded", func(t *testing.T) {
-		model := NewAppModel(nil, 5*time.Second, "127.0.0.1", "dev", false)
+		model := NewClassicAppModel(nil, 5*time.Second, "127.0.0.1", "dev", false)
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-		appModel := m.(*AppModel)
+		appModel := m.(*ClassicAppModel)
 
 		appModel.selectedQueue = "NIL.UC.Q"
-		appModel.currentState = stateTimeDeletePopup
+		appModel.currentState = classicStateTimeDeletePopup
 		appModel.timeDeleteVal = "1"
 		appModel.timeDeleteUnit = "d"
 		appModel.timeDeleteFocus = 1

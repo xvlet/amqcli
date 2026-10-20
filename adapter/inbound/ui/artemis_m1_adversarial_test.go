@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -240,59 +239,5 @@ func TestAdversarial_ActiveFalse_WhenUninitializedOrEmpty(t *testing.T) {
 	if strings.Contains(view, "Active") {
 		// Log observation for challenger report
 		t.Logf("Empirical observation: BrokerStats with empty NodeID/BrokerName and Active=false renders:\n%s", view)
-	}
-}
-
-// TestAdversarial_LegacyView_HardcodedCheck verifies view_artemis.go behavior
-// and checks if any hardcoded values remain in legacy views.
-func TestAdversarial_LegacyView_HardcodedCheck(t *testing.T) {
-	renderer := &ArtemisRenderer{}
-	appModel := AppModel{
-		selectedQueue: "TEST.LEGACY",
-		queues: []domain.Queue{
-			{Name: "TEST.LEGACY", RoutingType: "ANYCAST"},
-		},
-		selectedQueueDetail: &domain.QueueDetail{
-			Name:           "TEST.LEGACY",
-			ID:             "dynamic-id-999",
-			MessagesKilled: 88,
-		},
-		brokerStats: domain.BrokerStats{
-			NodeID:     "custom-node-uuid",
-			BrokerName: "custom-broker-name",
-			Active:     false,
-		},
-	}
-
-	// 1. renderArtemisJMXAttributes
-	renderedArtemisJMX := renderer.renderArtemisJMXAttributes(&appModel, 200, lipgloss.NormalBorder())
-	if strings.Contains(renderedArtemisJMX, "102") {
-		t.Errorf("Legacy renderArtemisJMXAttributes still contains hardcoded '102'")
-	}
-	if strings.Contains(renderedArtemisJMX, "0.0.0.0") {
-		t.Errorf("Legacy renderArtemisJMXAttributes still contains hardcoded '0.0.0.0'")
-	}
-	if !strings.Contains(renderedArtemisJMX, "dynamic-id-999") {
-		t.Errorf("Legacy renderArtemisJMXAttributes missing dynamic ID 'dynamic-id-999'")
-	}
-	if !strings.Contains(renderedArtemisJMX, "88") {
-		t.Errorf("Legacy renderArtemisJMXAttributes missing MessagesKilled '88'")
-	}
-	if !strings.Contains(renderedArtemisJMX, `broker="custom-broker-name"`) {
-		t.Errorf("Legacy renderArtemisJMXAttributes missing dynamic broker name")
-	}
-
-	// 2. renderJMXAttributes (TabJMX in legacy view)
-	renderedJMX := renderer.renderJMXAttributes(&appModel, 120, lipgloss.NormalBorder())
-	if strings.Contains(renderedJMX, "0.0.0.0") {
-		t.Errorf("Legacy renderJMXAttributes still contains hardcoded '0.0.0.0'")
-	}
-	if !strings.Contains(renderedJMX, `broker="custom-broker-name"`) {
-		t.Errorf("Legacy renderJMXAttributes missing dynamic broker name")
-	}
-
-	// Check if legacy renderJMXAttributes has hardcoded broker-node-0
-	if strings.Contains(renderedJMX, "broker-node-0") {
-		t.Logf("Empirical finding: legacy view_artemis.go renderJMXAttributes still contains 'broker-node-0' for NodeID instead of m.brokerStats.NodeID")
 	}
 }

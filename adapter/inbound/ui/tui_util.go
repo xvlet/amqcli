@@ -2,157 +2,119 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/termenv"
+	"github.com/xvlet/amqcli/domain"
+	"time"
 )
 
-func (m *AppModel) recalculateTableWidths() {
-	if m.width <= 0 {
-		return
+type (
+	brokerInfoMsg    string
+	brokerStatsMsg   domain.BrokerStats
+	jvmStatsMsg      domain.JVMStats
+	tickMsg          time.Time
+	snapshotSavedMsg struct {
+		filename string
+		err      error
+	}
+)
+
+func formatFDStats(openFD, maxFD int64) string {
+	if maxFD <= 0 {
+		if openFD > 0 {
+			return fmt.Sprintf("FDs: %s (No OS limit)", formatWithCommas(openFD))
+		}
+		return "FDs: -"
+	}
+	pct := safePercent(openFD, maxFD)
+	return fmt.Sprintf("FDs: %s / %s (%.1f%%)", formatWithCommas(openFD), formatWithCommas(maxFD), pct)
+}
+
+func formatHeapStats(used, max int64) string {
+	if max <= 0 {
+		if used > 0 {
+			return fmt.Sprintf("Heap: %s", formatBytes(used))
+		}
+		return "Heap: -"
+	}
+	pct := safePercent(used, max)
+	return fmt.Sprintf("Heap: %s / %s (%.1f%%)", formatBytes(used), formatBytes(max), pct)
+}
+
+func formatThreadStats(current, peak int) string {
+	if current <= 0 && peak <= 0 {
+		return "Threads: -"
+	}
+	if peak > 0 {
+		return fmt.Sprintf("Threads: %d / %d (peak)", current, peak)
+	}
+	return fmt.Sprintf("Threads: %d", current)
+}
+
+// FormatJVMStats formats Heap, Threads, and File Descriptors safely for the Classic usage view.
+func FormatJVMStats(stats domain.JVMStats) (heapStr, threadStr, fdStr string) {
+	heapStr = formatHeapStats(stats.HeapMemoryUsed, stats.HeapMemoryMax)
+	threadStr = formatThreadStats(stats.ThreadCount, stats.PeakThreadCount)
+	fdStr = formatFDStats(stats.OpenFileDescriptorCount, stats.MaxFileDescriptorCount)
+	return heapStr, threadStr, fdStr
+}
+
+// renderProgressBar renders an adaptive text progress bar with Lipgloss styling.
+// barW specifies the total visual width including bracket delimiters '[' and ']'.
+func renderProgressBar(pct float64, barW int) string {
+	if barW < 4 {
+		return ""
+	}
+	if math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
 	}
 
-	// Box inner usable width: Width(m.width-6) with Border(2) and Padding(2) gives m.width - 10
-	innerUsableWidth := m.width - 10
-	if innerUsableWidth < 40 {
-		innerUsableWidth = 40
+	innerW := barW - 2 // Space inside '[' and ']'
+	if innerW < 1 {
+		innerW = 1
 	}
 
-	// 1. Queue Table Resizing
-	if m.renderer != nil {
-		m.renderer.SetQueueTableColumns(m, innerUsableWidth)
-	} else if !m.viewStats {
-		// 5 columns: Name + 4 fixed metrics (12 chars each = 48) + 5*2 cell padding (10) = 58 fixed overhead
-		qNameW := innerUsableWidth - 58 - 2
-		if qNameW > 46 {
-			qNameW = 46
-		}
-		if qNameW < 10 {
-			qNameW = 10
-		}
-		m.queueTable.SetColumns([]table.Column{
-			{Title: "Name", Width: qNameW},
-			{Title: fmt.Sprintf("%12s", "Pending"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
-		})
+	filled := int(math.Round((pct / 100.0) * float64(innerW)))
+	if filled > innerW {
+		filled = innerW
+	}
+	if filled < 0 {
+		filled = 0
+	}
+	empty := innerW - filled
+
+	isASCII := lipgloss.ColorProfile() == termenv.Ascii
+	fillChar := "█"
+	emptyChar := "░"
+	if isASCII {
+		fillChar = "#"
+		emptyChar = "-"
+	}
+
+	var fillStyle lipgloss.Style
+	if pct >= 90.0 {
+		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Error)
+	} else if pct >= 75.0 {
+		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Warning)
 	} else {
-		// 7 columns: Name + 4 metrics (48) + Memory (26) + Disk (12) = 86 + 7*2 padding (14) = 100 fixed overhead
-		qNameW := innerUsableWidth - 100 - 2
-		if qNameW > 46 {
-			qNameW = 46
-		}
-		if qNameW < 10 {
-			qNameW = 10
-		}
-		m.queueTable.SetColumns([]table.Column{
-			{Title: "Name", Width: qNameW},
-			{Title: fmt.Sprintf("%12s", "Pending"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
-			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
-			{Title: "Memory", Width: 26},
-			{Title: "Disk", Width: 12},
-		})
+		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Success)
 	}
 
-	// 2. Message Table Resizing (8 columns)
-	// 8*2 padding (16) + SEQ(5) + Persistence(12) + Priority(8) + Redelivered(12) + Timestamp(24) + Action(10) = 87 fixed overhead
-	msgSlack := innerUsableWidth - 87 - 2
-	if msgSlack < 20 {
-		msgSlack = 20
-	}
-	mIdW := int(float64(msgSlack) * 0.55)
-	mCorrW := msgSlack - mIdW
-	if mIdW > 46 {
-		mIdW = 46
-	}
-	if mCorrW > 36 {
-		mCorrW = 36
-	}
-	if mIdW < 10 {
-		mIdW = 10
-	}
-	if mCorrW < 10 {
-		mCorrW = 10
-	}
+	emptyStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	bracketStyle := lipgloss.NewStyle().Foreground(AppTheme.Border)
 
-	m.msgTable.SetColumns([]table.Column{
-		{Title: "SEQ", Width: 5},
-		{Title: "Message ID", Width: mIdW},
-		{Title: "Correlation ID", Width: mCorrW},
-		{Title: "Persistence", Width: 12},
-		{Title: "Priority", Width: 8},
-		{Title: "Redelivered", Width: 12},
-		{Title: "Timestamp", Width: 24},
-		{Title: "Action", Width: 10},
-	})
+	fillStr := fillStyle.Render(strings.Repeat(fillChar, filled))
+	emptyStr := emptyStyle.Render(strings.Repeat(emptyChar, empty))
 
-	// 3. Connections Table Resizing (4 columns)
-	// 4*2 padding (8) + Active(10) + Slow(10) = 28 fixed overhead
-	connSlack := innerUsableWidth - 28 - 2
-	if connSlack < 20 {
-		connSlack = 20
-	}
-	cNameW := int(float64(connSlack) * 0.55)
-	cAddrW := connSlack - cNameW
-	if cNameW > 46 {
-		cNameW = 46
-	}
-	if cAddrW > 32 {
-		cAddrW = 32
-	}
-	if cNameW < 10 {
-		cNameW = 10
-	}
-	if cAddrW < 10 {
-		cAddrW = 10
-	}
-
-	m.connectionsTable.SetColumns([]table.Column{
-		{Title: "Name", Width: cNameW},
-		{Title: "Remote Address", Width: cAddrW},
-		{Title: "Active", Width: 10},
-		{Title: "Slow", Width: 10},
-	})
-
-	// 4. Consumers Table Resizing (5 columns)
-	// 5*2 padding (10) + PID(10) + Remote Address(22) + Dequeues(10) + Uptime(12) = 64 fixed overhead
-	conClientW := innerUsableWidth - 64 - 2
-	if conClientW > 46 {
-		conClientW = 46
-	}
-	if conClientW < 10 {
-		conClientW = 10
-	}
-
-	m.consumersTable.SetColumns([]table.Column{
-		{Title: "PID", Width: 10},
-		{Title: "Remote Address", Width: 22},
-		{Title: "Client ID", Width: conClientW},
-		{Title: "Dequeues", Width: 10},
-		{Title: "Uptime", Width: 12},
-	})
-
-	// 5. Topics Table Resizing (4 columns)
-	// Fixed: 14 + 14 + 14 = 42 + 4*2 cell padding (8) = 50 fixed overhead
-	topNameW := innerUsableWidth - 50 - 2
-	if topNameW > 46 {
-		topNameW = 46
-	}
-	if topNameW < 10 {
-		topNameW = 10
-	}
-	m.topicTable.SetColumns([]table.Column{
-		{Title: "Name", Width: topNameW},
-		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
-		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
-	})
+	return bracketStyle.Render("[") + fillStr + emptyStr + bracketStyle.Render("]")
 }
 
 // wrapText manually wraps long strings by breaking words safely using runes if they exceed the width
@@ -259,21 +221,6 @@ func makeUsageBar(percent float64, bytes int64, isASCII bool) string {
 		return fmt.Sprintf("[%s] %4.2f%% (%s)", bar, percent, sizeStr)
 	}
 	return fmt.Sprintf("[%s] %3.0f%% (%s)", bar, percent, sizeStr)
-}
-
-func drawProgressBar(percent float64, width int) string {
-	if percent < 0 {
-		percent = 0
-	}
-	if percent > 100 {
-		percent = 100
-	}
-
-	filled := int((percent / 100.0) * float64(width))
-	empty := width - filled
-
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", empty)
-	return fmt.Sprintf("[%s]", bar)
 }
 
 func truncateStr(s string, max int) string {

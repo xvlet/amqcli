@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -255,71 +254,6 @@ func TestJMXDiagnosticsAttributes_DefaultFallback(t *testing.T) {
 		if !strings.Contains(rendered, expected) {
 			t.Errorf("Expected default diagnostics to contain %q, but got:\n%s", expected, rendered)
 		}
-	}
-}
-
-// TestLegacyViewArtemis_EliminateHardcodedPlaceholders verifies that renderArtemisJMXAttributes
-// in view_artemis.go has eliminated hardcoded "102" and "0.0.0.0".
-func TestLegacyViewArtemis_EliminateHardcodedPlaceholders(t *testing.T) {
-	renderer := &ArtemisRenderer{}
-	appModel := AppModel{
-		selectedQueue: "LEGACY.QUEUE",
-		queues: []domain.Queue{
-			{Name: "LEGACY.QUEUE", RoutingType: "ANYCAST"},
-		},
-		selectedQueueDetail: &domain.QueueDetail{
-			Name:           "LEGACY.QUEUE",
-			ID:             "dynamic-id-777",
-			MessagesKilled: 15,
-		},
-		brokerStats: domain.BrokerStats{
-			BrokerName: "artemis-cluster-node-1",
-		},
-	}
-
-	rendered := renderer.renderArtemisJMXAttributes(&appModel, 200, lipgloss.NormalBorder())
-
-	// Dynamic values must be present
-	expectedSubstrings := []string{
-		"dynamic-id-777",
-		"15",
-		`broker="artemis-cluster-node-1"`,
-	}
-	for _, expected := range expectedSubstrings {
-		if !strings.Contains(rendered, expected) {
-			t.Errorf("Expected legacy view to contain %q, but got:\n%s", expected, rendered)
-		}
-	}
-
-	// Forbidden dummy values must NOT be present
-	forbiddenSubstrings := []string{
-		"102",
-		"0.0.0.0",
-	}
-	for _, forbidden := range forbiddenSubstrings {
-		if strings.Contains(rendered, forbidden) {
-			t.Errorf("Legacy view contains forbidden placeholder string %q:\n%s", forbidden, rendered)
-		}
-	}
-}
-
-// TestLegacyViewArtemis_BrokerDiagnosticsNoZeroZeroZeroZero verifies that
-// renderJMXAttributes in view_artemis.go does not contain hardcoded "0.0.0.0".
-func TestLegacyViewArtemis_BrokerDiagnosticsNoZeroZeroZeroZero(t *testing.T) {
-	renderer := &ArtemisRenderer{}
-	appModel := AppModel{
-		brokerStats: domain.BrokerStats{
-			BrokerName: "artemis-core",
-		},
-	}
-
-	rendered := renderer.renderJMXAttributes(&appModel, 120, lipgloss.NormalBorder())
-
-	if strings.Contains(rendered, "0.0.0.0") {
-		t.Errorf("Legacy broker diagnostics contains hardcoded '0.0.0.0':\n%s", rendered)
-	}
-	if !strings.Contains(rendered, `broker="artemis-core"`) {
-		t.Errorf("Legacy broker diagnostics should contain dynamic broker name, got:\n%s", rendered)
 	}
 }
 

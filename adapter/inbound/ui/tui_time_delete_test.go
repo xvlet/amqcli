@@ -40,38 +40,38 @@ func TestTimeDeletePopup_ErrorFeedback(t *testing.T) {
 		deleteTimeErr: expectedErr,
 	}
 
-	model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	appModel := m.(*AppModel)
+	appModel := m.(*ClassicAppModel)
 
 	// Enter message list
 	appModel.selectedQueue = "ORDERS.IN"
-	appModel.currentState = stateMessageList
+	appModel.currentState = classicStateMessageList
 	m, _ = appModel.Update(uc.messages)
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 
 	// Trigger time delete popup (p)
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 
-	if appModel.currentState != stateTimeDeletePopup {
-		t.Fatalf("Expected currentState == stateTimeDeletePopup, got %v", appModel.currentState)
+	if appModel.currentState != classicStateTimeDeletePopup {
+		t.Fatalf("Expected currentState == classicStateTimeDeletePopup, got %v", appModel.currentState)
 	}
 
 	// Move focus to OK button (tab from 0 to 1)
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyTab})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 1 {
 		t.Fatalf("Expected timeDeleteFocus == 1 (OK button), got %d", appModel.timeDeleteFocus)
 	}
 
 	// Press Enter to confirm deletion
 	m, cmd := appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 
-	// Verify state returned to stateMessageList
-	if appModel.currentState != stateMessageList {
-		t.Errorf("Expected currentState == stateMessageList, got %v", appModel.currentState)
+	// Verify state returned to classicStateMessageList
+	if appModel.currentState != classicStateMessageList {
+		t.Errorf("Expected currentState == classicStateMessageList, got %v", appModel.currentState)
 	}
 
 	// Verify error was assigned to m.err
@@ -108,25 +108,25 @@ func TestTimeDeletePopup_Success(t *testing.T) {
 		deleteTimeErr: nil,
 	}
 
-	model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	appModel := m.(*AppModel)
+	appModel := m.(*ClassicAppModel)
 
 	// Set prior error to verify it gets cleared
 	appModel.err = errors.New("stale error")
 	appModel.selectedQueue = "ORDERS.IN"
-	appModel.currentState = stateTimeDeletePopup
+	appModel.currentState = classicStateTimeDeletePopup
 	appModel.timeDeleteVal = "7"
 	appModel.timeDeleteUnit = "d"
 	appModel.timeDeleteFocus = 1 // OK button
 
 	// Press Enter to confirm deletion
 	m, cmd := appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 
-	// State must be stateMessageList
-	if appModel.currentState != stateMessageList {
-		t.Errorf("Expected currentState == stateMessageList, got %v", appModel.currentState)
+	// State must be classicStateMessageList
+	if appModel.currentState != classicStateMessageList {
+		t.Errorf("Expected currentState == classicStateMessageList, got %v", appModel.currentState)
 	}
 
 	// Prior error must be cleared
@@ -161,18 +161,18 @@ func TestTimeDeletePopup_CancelAndEsc(t *testing.T) {
 		},
 	}
 
-	model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	appModel := m.(*AppModel)
+	appModel := m.(*ClassicAppModel)
 
 	appModel.selectedQueue = "TEST.Q"
-	appModel.currentState = stateTimeDeletePopup
+	appModel.currentState = classicStateTimeDeletePopup
 
 	// Test Esc key
 	m, cmd := appModel.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	appModel = m.(*AppModel)
-	if appModel.currentState != stateMessageList {
-		t.Errorf("Expected currentState == stateMessageList after Esc, got %v", appModel.currentState)
+	appModel = m.(*ClassicAppModel)
+	if appModel.currentState != classicStateMessageList {
+		t.Errorf("Expected currentState == classicStateMessageList after Esc, got %v", appModel.currentState)
 	}
 	if cmd != nil {
 		t.Errorf("Expected nil cmd on Esc, got %v", cmd)
@@ -182,12 +182,12 @@ func TestTimeDeletePopup_CancelAndEsc(t *testing.T) {
 	}
 
 	// Re-enter popup and test Cancel button (focus 2)
-	appModel.currentState = stateTimeDeletePopup
+	appModel.currentState = classicStateTimeDeletePopup
 	appModel.timeDeleteFocus = 2 // Cancel button
 	m, cmd = appModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	appModel = m.(*AppModel)
-	if appModel.currentState != stateMessageList {
-		t.Errorf("Expected currentState == stateMessageList after Cancel, got %v", appModel.currentState)
+	appModel = m.(*ClassicAppModel)
+	if appModel.currentState != classicStateMessageList {
+		t.Errorf("Expected currentState == classicStateMessageList after Cancel, got %v", appModel.currentState)
 	}
 	if cmd != nil {
 		t.Errorf("Expected nil cmd on Cancel, got %v", cmd)
@@ -207,86 +207,86 @@ func TestTimeDeletePopup_InputEditing(t *testing.T) {
 		},
 	}
 
-	model := NewAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	appModel := m.(*AppModel)
+	appModel := m.(*ClassicAppModel)
 
 	appModel.selectedQueue = "TEST.Q"
-	appModel.currentState = stateTimeDeletePopup
+	appModel.currentState = classicStateTimeDeletePopup
 	appModel.timeDeleteFocus = 0
 	appModel.timeDeleteVal = "1"
 	appModel.timeDeleteUnit = "d"
 
 	// Type digit 5
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("5")})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteVal != "15" {
 		t.Errorf("Expected timeDeleteVal '15', got %q", appModel.timeDeleteVal)
 	}
 
 	// Switch unit to hours (h)
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteUnit != "h" {
 		t.Errorf("Expected timeDeleteUnit 'h', got %q", appModel.timeDeleteUnit)
 	}
 
 	// Switch unit to minutes (m)
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteUnit != "m" {
 		t.Errorf("Expected timeDeleteUnit 'm', got %q", appModel.timeDeleteUnit)
 	}
 
 	// Switch unit back to days (d)
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteUnit != "d" {
 		t.Errorf("Expected timeDeleteUnit 'd', got %q", appModel.timeDeleteUnit)
 	}
 
 	// Backspace
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteVal != "1" {
 		t.Errorf("Expected timeDeleteVal '1' after backspace, got %q", appModel.timeDeleteVal)
 	}
 
 	// Tab cycling: 0 -> 1 -> 2 -> 0
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyTab})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 1 {
 		t.Errorf("Expected focus 1 after tab, got %d", appModel.timeDeleteFocus)
 	}
 
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyTab})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 2 {
 		t.Errorf("Expected focus 2 after tab, got %d", appModel.timeDeleteFocus)
 	}
 
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyTab})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 0 {
 		t.Errorf("Expected focus 0 after tab wrap, got %d", appModel.timeDeleteFocus)
 	}
 
 	// Shift+Tab cycling: 0 -> 2 -> 1 -> 0
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 2 {
 		t.Errorf("Expected focus 2 after shift+tab, got %d", appModel.timeDeleteFocus)
 	}
 
 	// Up/down arrow keys
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyUp})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 0 {
 		t.Errorf("Expected focus 0 after Up key, got %d", appModel.timeDeleteFocus)
 	}
 
 	m, _ = appModel.Update(tea.KeyMsg{Type: tea.KeyDown})
-	appModel = m.(*AppModel)
+	appModel = m.(*ClassicAppModel)
 	if appModel.timeDeleteFocus != 1 {
 		t.Errorf("Expected focus 1 after Down key from 0, got %d", appModel.timeDeleteFocus)
 	}

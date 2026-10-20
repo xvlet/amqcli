@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -225,61 +224,5 @@ func TestStress_ArtemisJMXAttributes_EmptyNameDetailBleed(t *testing.T) {
 	// As a result, UNLINKED-ID-99 is rendered.
 	if !strings.Contains(rendered, "UNLINKED-ID-99") {
 		t.Errorf("Expected UNLINKED-ID-99 to bleed through when qd.Name is empty")
-	}
-}
-
-// TestStress_LegacyView_NilAndSpecialChars tests view_artemis.go functions against edge inputs.
-func TestStress_LegacyView_NilAndSpecialChars(t *testing.T) {
-	renderer := &ArtemisRenderer{}
-
-	tests := []struct {
-		name  string
-		model *AppModel
-	}{
-		{
-			name: "Nil queueDetail, empty brokerStats",
-			model: &AppModel{
-				selectedQueue:       "LEGACY.1",
-				queues:              []domain.Queue{{Name: "LEGACY.1"}},
-				selectedQueueDetail: nil,
-				brokerStats:         domain.BrokerStats{},
-			},
-		},
-		{
-			name: "BrokerName with quotes and special chars",
-			model: &AppModel{
-				selectedQueue:       "LEGACY.2",
-				queues:              []domain.Queue{{Name: "LEGACY.2"}},
-				selectedQueueDetail: &domain.QueueDetail{Name: "LEGACY.2", ID: "id-special-%s-%d", MessagesKilled: 99},
-				brokerStats:         domain.BrokerStats{BrokerName: `artemis-"quoted"-node`},
-			},
-		},
-		{
-			name: "Empty queue with empty broker name",
-			model: &AppModel{
-				selectedQueue:       "",
-				queues:              nil,
-				selectedQueueDetail: nil,
-				brokerStats:         domain.BrokerStats{BrokerName: ""},
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Fatalf("PANIC in legacy view on scenario %s: %v", tc.name, r)
-				}
-			}()
-			out1 := renderer.renderArtemisJMXAttributes(tc.model, 120, lipgloss.NormalBorder())
-			out2 := renderer.renderJMXAttributes(tc.model, 120, lipgloss.NormalBorder())
-			if tc.model.brokerStats.BrokerName == "" {
-				if !strings.Contains(out2, `broker="default"`) {
-					t.Errorf("Expected fallback to 'default' in legacy diagnostics, got:\n%s", out2)
-				}
-			}
-			_ = out1
-		})
 	}
 }

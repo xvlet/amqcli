@@ -18,6 +18,15 @@ import (
 	"github.com/xvlet/amqcli/usecase"
 )
 
+type ArtemisTab int
+
+const (
+	TabArtemis    ArtemisTab = iota // 0: [1] Artemis
+	TabArtemisJMX                   // 1: [2] Artemis JMX
+	TabJMX                          // 2: [3] JMX
+	TabRuntime                      // 3: [4] Runtime
+)
+
 type artemisState int
 
 const (

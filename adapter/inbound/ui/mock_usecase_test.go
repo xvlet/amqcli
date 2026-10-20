@@ -1,0 +1,89 @@
+package ui
+
+import (
+	"time"
+
+	"github.com/xvlet/amqcli/domain"
+)
+
+// mockAdaptiveE2EUseCase is an opaque-box test double implementing usecase.UseCase
+// for end-to-end verification of TUI navigation across Classic and Artemis.
+type mockAdaptiveE2EUseCase struct {
+	brokerType  string
+	brokerInfo  string
+	brokerStats domain.BrokerStats
+	jvmStats    domain.JVMStats
+	queues      []domain.Queue
+	addresses   []domain.Address
+	topics      []domain.Topic
+	connections []domain.Connection
+	consumers   []domain.Consumer
+	queueDetail *domain.QueueDetail
+	messages    []domain.Message
+	err         error
+}
+
+func (m *mockAdaptiveE2EUseCase) BrokerType() string             { return m.brokerType }
+func (m *mockAdaptiveE2EUseCase) GetBrokerInfo() (string, error) { return m.brokerInfo, m.err }
+func (m *mockAdaptiveE2EUseCase) GetBrokerStats() (domain.BrokerStats, error) {
+	return m.brokerStats, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetJVMStats() (domain.JVMStats, error)   { return m.jvmStats, m.err }
+func (m *mockAdaptiveE2EUseCase) GetQueues() ([]domain.Queue, error)      { return m.queues, m.err }
+func (m *mockAdaptiveE2EUseCase) GetAddresses() ([]domain.Address, error) { return m.addresses, m.err }
+func (m *mockAdaptiveE2EUseCase) GetTopics() ([]domain.Topic, error)      { return m.topics, m.err }
+func (m *mockAdaptiveE2EUseCase) GetConnections() ([]domain.Connection, error) {
+	return m.connections, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetAllConsumers() ([]domain.Consumer, error) {
+	return m.consumers, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetAllProducers() ([]domain.Producer, error) {
+	return []domain.Producer{}, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	return &domain.TopicDetail{Name: name}, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetQueueDetail(name string) (*domain.QueueDetail, error) {
+	if m.queueDetail != nil {
+		return m.queueDetail, m.err
+	}
+	return &domain.QueueDetail{Name: name}, m.err
+}
+func (m *mockAdaptiveE2EUseCase) CreateQueue(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) DeleteQueue(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) PurgeQueue(name string) error  { return m.err }
+func (m *mockAdaptiveE2EUseCase) CreateTopic(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) DeleteTopic(name string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) SendToTopic(t string, c string, ttl time.Duration, b string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) SendToQueue(q string, c string, t time.Duration, b string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) BrowseOldMessages(q string, c string) ([]domain.Message, error) {
+	return m.messages, m.err
+}
+func (m *mockAdaptiveE2EUseCase) DeleteOldMessages(q string, c string) error    { return m.err }
+func (m *mockAdaptiveE2EUseCase) DeleteMessagesByTime(q string, o string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) BrowseQueue(name string) ([]domain.Message, error) {
+	return m.messages, m.err
+}
+func (m *mockAdaptiveE2EUseCase) BrowseQueueWithPagination(name string, limit int, selector string) ([]domain.Message, error) {
+	return m.messages, m.err
+}
+func (m *mockAdaptiveE2EUseCase) DeleteMessage(q string, id string) error            { return m.err }
+func (m *mockAdaptiveE2EUseCase) MoveMessage(q string, id string, dest string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) RetryMessage(q string, id string) error             { return m.err }
+func (m *mockAdaptiveE2EUseCase) GetFullMessageBody(q string, id string) (string, error) {
+	return "", m.err
+}
+func (m *mockAdaptiveE2EUseCase) PauseQueue(queueName, routingType string) error  { return m.err }
+func (m *mockAdaptiveE2EUseCase) ResumeQueue(queueName, routingType string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) ResetQueueMessageCounter(queueName, routingType string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) PauseAddress(addressName string) error     { return m.err }
+func (m *mockAdaptiveE2EUseCase) ResumeAddress(addressName string) error    { return m.err }
+func (m *mockAdaptiveE2EUseCase) CloseConnection(connectionID string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) CloseConsumer(consumerID string) error     { return m.err }
