@@ -1409,8 +1409,12 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 				y("Enter"), y("Esc/Tab"), y("C"), y("S"), y("D"), y("A"), y("N"), y("K"), y("R"))
 			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case artemisStateTopicDetail:
-			action := fmt.Sprintf("Topic Details | Action: <%s> Back to Topics | <%s> Switch Sub/Prod | <%s>efresh",
-				y("Esc"), y("Tab"), y("R"))
+			topicName := ""
+			if m.selectedTopicDetail != nil {
+				topicName = m.selectedTopicDetail.Name
+			}
+			action := fmt.Sprintf("Topic Info: %s | Action: <%s> Back | <%s>efresh",
+				topicName, y("Esc"), y("R"))
 			return lipgloss.NewStyle().MarginLeft(2).Render(action)
 		case artemisStateConnections:
 			subTabs := fmt.Sprintf("Sub-tabs: Status | [%s] | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
@@ -2613,49 +2617,51 @@ func (m *ArtemisAppModel) renderQueueInfo(contentW int) string {
 }
 
 func (m *ArtemisAppModel) renderTopicDetail(contentW int) string {
-	if m.selectedTopicDetail == nil {
-		return lipgloss.NewStyle().MarginLeft(2).Render("Loading topic details...")
-	}
 	td := m.selectedTopicDetail
-	var b strings.Builder
-	indent := "  "
+	if td == nil {
+		return "\n  Loading topic details..."
+	}
+	labelStyle := lipgloss.NewStyle().Foreground(AppTheme.Text)
 	lbl := func(s string) string {
-		labelStyle := lipgloss.NewStyle().Background(lipgloss.Color("238")).Foreground(lipgloss.Color("255")).Bold(true)
+		const w = 20
 		padded := s
-		for len(padded) < 18 {
+		for len([]rune(padded)) < w {
 			padded += " "
 		}
 		return labelStyle.Render("[" + padded + "]")
 	}
-	b.WriteString("\n" + indent + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Topic Statistics: "+td.Name+" ] ") + "\n")
-	fmt.Fprintf(&b, "%s  %s %-20d    %s %s\n", indent, lbl(" Consumer Count "), td.ConsumerCount, lbl(" Total Enqueued "), formatWithCommas(td.EnqueueCount))
-	fmt.Fprintf(&b, "%s  %s %-20s    %s %s\n\n", indent, lbl(" Destination "), "topic://"+td.Name, lbl(" Total Dequeued "), formatWithCommas(td.DequeueCount))
+	indent := "   "
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Topic Statistics ] "))
 
-	subCount := len(td.Subscribers)
-	prodCount := len(td.Producers)
-	subTabTitle := fmt.Sprintf("Active Subscribers (%d)", subCount)
-	prodTabTitle := fmt.Sprintf("Active Producers (%d)", prodCount)
-
-	tabBar := RenderHtopTabs([]string{subTabTitle, prodTabTitle}, m.topicDetailTab)
-	b.WriteString(indent + tabBar + "\n\n")
-
-	var tableStr string
-	if m.topicDetailTab == 0 {
-		if subCount == 0 {
-			tableStr = fmt.Sprintf("%s  No active subscribers for this topic.\n", indent)
-		} else {
-			tableStr = m.topicSubscribersTable.View()
-		}
-	} else {
-		if prodCount == 0 {
-			tableStr = fmt.Sprintf("%s  No active producers for this topic.\n", indent)
-		} else {
-			tableStr = m.topicProducersTable.View()
-		}
+	col1W := 28
+	if len([]rune(td.Name)) > col1W {
+		col1W = len([]rune(td.Name))
 	}
 
-	helpBar := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(fmt.Sprintf("%s<Tab/1/2> Switch View | <R>efresh | <Esc> Back to Topics", indent))
-	return lipgloss.JoinVertical(lipgloss.Left, b.String(), tableStr, "\n", helpBar)
+	fmt.Fprintf(&b, "%s  %s %-*s    %s topic://%s\n", indent, lbl(" Name "), col1W, td.Name, lbl(" Destination "), td.Name)
+	fmt.Fprintf(&b, "%s  %s %-*d    %s %s\n", indent, lbl(" Consumer Count "), col1W, td.ConsumerCount, lbl(" Total Enqueued "), formatWithCommas(td.EnqueueCount))
+	fmt.Fprintf(&b, "%s  %s %-*d    %s %s\n\n", indent, lbl(" Producer Count "), col1W, len(td.Producers), lbl(" Total Dequeued "), formatWithCommas(td.DequeueCount))
+
+	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Subscribers ] "))
+	statsStr := b.String()
+
+	var tableStr string
+	if len(td.Subscribers) == 0 {
+		tableStr = fmt.Sprintf("\n%s  No active subscribers.\n", indent)
+	} else {
+		tableStr = m.topicSubscribersTable.View()
+	}
+
+	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	var prodTableStr string
+	if len(td.Producers) == 0 {
+		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
+	} else {
+		prodTableStr = m.topicProducersTable.View()
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
 
 func (m *ArtemisAppModel) buildProducerRows(producers []domain.Producer) []table.Row {

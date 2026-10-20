@@ -463,8 +463,11 @@ func TestClassicModel_TopicDetails_SubscribersAndProducers(t *testing.T) {
 
 	// View rendering check
 	viewStr := app.View()
-	if !strings.Contains(viewStr, "Active Subscribers (1)") || !strings.Contains(viewStr, "Active Producers (1)") {
-		t.Errorf("expected view to contain subscriber and producer sub-tabs, got:\n%s", viewStr)
+	if !strings.Contains(viewStr, "Active Subscribers") || !strings.Contains(viewStr, "Active Producers") {
+		t.Errorf("expected view to contain subscriber and producer sections, got:\n%s", viewStr)
+	}
+	if !strings.Contains(viewStr, "Topic Info: ORDERS.TOPIC") {
+		t.Errorf("expected view to contain 'Topic Info: ORDERS.TOPIC', got:\n%s", viewStr)
 	}
 
 	// 3. Return via Esc
@@ -543,6 +546,15 @@ func TestArtemisModel_TopicDetails_SubscribersAndProducers(t *testing.T) {
 	}
 	if len(app.topicProducersTable.Rows()) != 1 {
 		t.Fatalf("expected 1 producer row, got %d", len(app.topicProducersTable.Rows()))
+	}
+
+	// View rendering check
+	viewStr := app.View()
+	if !strings.Contains(viewStr, "Active Subscribers") || !strings.Contains(viewStr, "Active Producers") {
+		t.Errorf("expected view to contain subscriber and producer sections, got:\n%s", viewStr)
+	}
+	if !strings.Contains(viewStr, "Topic Info: CHAT.TOPIC") {
+		t.Errorf("expected view to contain 'Topic Info: CHAT.TOPIC', got:\n%s", viewStr)
 	}
 
 	// 3. Return via Esc
