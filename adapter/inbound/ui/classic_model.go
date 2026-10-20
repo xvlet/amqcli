@@ -220,8 +220,8 @@ func NewClassicAppModel(uc usecase.UseCase, interval time.Duration, host string,
 		queueProducersTable:   qProdTable,
 		currentState:          classicStateList,
 		defaultTTL:            defaultTTL,
-		selectedMessages: make(map[string]bool),
-		searchForm:       NewSearchFormModel(),
+		selectedMessages:      make(map[string]bool),
+		searchForm:            NewSearchFormModel(),
 	}
 }
 

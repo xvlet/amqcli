@@ -85,14 +85,15 @@ func (m *mockAdaptiveE2EUseCase) RetryMessage(q string, id string) error        
 func (m *mockAdaptiveE2EUseCase) GetFullMessageBody(q string, id string) (string, error) {
 	return "", m.err
 }
-func (m *mockAdaptiveE2EUseCase) PauseQueue(queueName, routingType string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) PauseQueue(queueName, routingType string) error  { return m.err }
 func (m *mockAdaptiveE2EUseCase) ResumeQueue(queueName, routingType string) error { return m.err }
-func (m *mockAdaptiveE2EUseCase) ResetQueueMessageCounter(queueName, routingType string) error { return m.err }
-func (m *mockAdaptiveE2EUseCase) PauseAddress(addressName string) error { return m.err }
-func (m *mockAdaptiveE2EUseCase) ResumeAddress(addressName string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) ResetQueueMessageCounter(queueName, routingType string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) PauseAddress(addressName string) error     { return m.err }
+func (m *mockAdaptiveE2EUseCase) ResumeAddress(addressName string) error    { return m.err }
 func (m *mockAdaptiveE2EUseCase) CloseConnection(connectionID string) error { return m.err }
-func (m *mockAdaptiveE2EUseCase) CloseConsumer(consumerID string) error { return m.err }
-
+func (m *mockAdaptiveE2EUseCase) CloseConsumer(consumerID string) error     { return m.err }
 
 // createTestJVMStats utilizes reflection to safely populate extended fields
 // (OpenFileDescriptorCount, MaxFileDescriptorCount) across both M1 unmerged and merged states.

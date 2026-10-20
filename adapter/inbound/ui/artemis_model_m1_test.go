@@ -500,4 +500,3 @@ func TestJMXDiagnosticsAttributes_ArchitectureAndMetricsNoFabrication(t *testing
 		}
 	}
 }
-

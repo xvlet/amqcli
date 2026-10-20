@@ -35,12 +35,12 @@ type mockAdvQueueRepo struct{}
 func (m *mockAdvQueueRepo) GetBrokerStats() (domain.BrokerStats, error) {
 	return domain.BrokerStats{}, nil
 }
-func (m *mockAdvQueueRepo) GetBrokerInfo() (string, error)          { return "", nil }
-func (m *mockAdvQueueRepo) BrokerType() string                      { return "classic" }
-func (m *mockAdvQueueRepo) GetJVMStats() (domain.JVMStats, error)   { return domain.JVMStats{}, nil }
-func (m *mockAdvQueueRepo) GetQueues() ([]domain.Queue, error)      { return nil, nil }
-func (m *mockAdvQueueRepo) GetAddresses() ([]domain.Address, error) { return nil, nil }
-func (m *mockAdvQueueRepo) GetTopics() ([]domain.Topic, error)      { return nil, nil }
+func (m *mockAdvQueueRepo) GetBrokerInfo() (string, error)                          { return "", nil }
+func (m *mockAdvQueueRepo) BrokerType() string                                      { return "classic" }
+func (m *mockAdvQueueRepo) GetJVMStats() (domain.JVMStats, error)                   { return domain.JVMStats{}, nil }
+func (m *mockAdvQueueRepo) GetQueues() ([]domain.Queue, error)                      { return nil, nil }
+func (m *mockAdvQueueRepo) GetAddresses() ([]domain.Address, error)                 { return nil, nil }
+func (m *mockAdvQueueRepo) GetTopics() ([]domain.Topic, error)                      { return nil, nil }
 func (m *mockAdvQueueRepo) GetTopicDetail(name string) (*domain.TopicDetail, error) { return nil, nil }
 func (m *mockAdvQueueRepo) GetQueueDetail(name string) (*domain.QueueDetail, error) {
 	return nil, nil
@@ -65,14 +65,13 @@ func (m *mockAdvQueueRepo) CopyMessage(queueName string, messageID string, destQ
 func (m *mockAdvQueueRepo) RetryMessage(queueName string, messageID string) error {
 	return nil
 }
-func (m *mockAdvQueueRepo) PauseQueue(queueName, routingType string) error { return nil }
-func (m *mockAdvQueueRepo) ResumeQueue(queueName, routingType string) error { return nil }
+func (m *mockAdvQueueRepo) PauseQueue(queueName, routingType string) error               { return nil }
+func (m *mockAdvQueueRepo) ResumeQueue(queueName, routingType string) error              { return nil }
 func (m *mockAdvQueueRepo) ResetQueueMessageCounter(queueName, routingType string) error { return nil }
-func (m *mockAdvQueueRepo) PauseAddress(addressName string) error { return nil }
-func (m *mockAdvQueueRepo) ResumeAddress(addressName string) error { return nil }
-func (m *mockAdvQueueRepo) CloseConnection(connectionID string) error { return nil }
-func (m *mockAdvQueueRepo) CloseConsumer(consumerID string) error { return nil }
-
+func (m *mockAdvQueueRepo) PauseAddress(addressName string) error                        { return nil }
+func (m *mockAdvQueueRepo) ResumeAddress(addressName string) error                       { return nil }
+func (m *mockAdvQueueRepo) CloseConnection(connectionID string) error                    { return nil }
+func (m *mockAdvQueueRepo) CloseConsumer(consumerID string) error                        { return nil }
 
 type mockAdvMsgRepo struct{}
 

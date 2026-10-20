@@ -134,7 +134,7 @@ func TestArtemisJolokiaClient_M2Operations_ErrorHandling(t *testing.T) {
 				"status": 200,
 				"value": map[string]interface{}{
 					"org.apache.activemq.artemis:broker=\"test-broker\",component=addresses,address=\"FAIL.QUEUE\",queue=\"FAIL.QUEUE\",routing-type=\"anycast\",subcomponent=queues": map[string]interface{}{},
-					"org.apache.activemq.artemis:broker=\"test-broker\",component=addresses,address=\"FAIL.QUEUE\"":                                                                  map[string]interface{}{},
+					"org.apache.activemq.artemis:broker=\"test-broker\",component=addresses,address=\"FAIL.QUEUE\"":                                                                   map[string]interface{}{},
 				},
 			})
 			return

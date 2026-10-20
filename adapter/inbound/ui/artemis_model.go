@@ -1403,14 +1403,14 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 				y("N"), y("K"), y("A"), y("Queues"), y("T"))
 			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Topics | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> Info | <%s>efresh",
 				y("Enter"), y("A"), y("N"), y("K"), y("T"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("I"), y("r"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs+" | "+action)
 		case artemisStateTopics:
 			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
 			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | [%s] | Broker Diagram",
 				y("N"), y("K"), y("A"), y("Esc/Tab"), y("Topics"))
 			action := fmt.Sprintf("Action: <%s> View Sub/Prod | <%s> Back to Queues | <%s> Create | <%s> Send | <%s> Delete | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s>efresh",
 				y("Enter"), y("Esc/Tab"), y("C"), y("S"), y("D"), y("A"), y("N"), y("K"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs+" | "+action)
 		case artemisStateTopicDetail:
 			topicName := ""
 			if m.selectedTopicDetail != nil {

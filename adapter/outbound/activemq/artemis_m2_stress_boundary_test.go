@@ -33,7 +33,7 @@ func TestStressBoundary_M2_ConcurrentOperationalInvocations(t *testing.T) {
 				"status": 200,
 				"value": map[string]interface{}{
 					"org.apache.activemq.artemis:broker=\"stress-broker\",component=addresses,address=\"TEST.Q\",queue=\"TEST.Q\",routing-type=\"anycast\",subcomponent=queues": map[string]interface{}{},
-					"org.apache.activemq.artemis:broker=\"stress-broker\",component=addresses,address=\"TEST.ADDR\"":                                                          map[string]interface{}{},
+					"org.apache.activemq.artemis:broker=\"stress-broker\",component=addresses,address=\"TEST.ADDR\"":                                                            map[string]interface{}{},
 				},
 			})
 			return
@@ -304,4 +304,3 @@ func TestStressBoundary_M2_PlainTextHTTPError_Observation(t *testing.T) {
 		t.Logf("OBSERVATION: PauseQueue returned error: %v", err)
 	}
 }
-

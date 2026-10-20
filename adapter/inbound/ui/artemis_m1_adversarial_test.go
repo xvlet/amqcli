@@ -40,19 +40,19 @@ func TestAdversarial_SelectedQueueDetailNil_Fallback(t *testing.T) {
 
 	// Check fallback bindings
 	expected := map[string]string{
-		"DeliveringCount":             "7",
-		"Filter":                      "priority > 3",
-		"ID":                          "-",
-		"MessagesExpired":             "12",
-		"MessagesKilled":              "0",
-		"Paused":                      "true",
-		"Temporary":                   "false",
-		"User":                        "-",
+		"DeliveringCount":              "7",
+		"Filter":                       "priority > 3",
+		"ID":                           "-",
+		"MessagesExpired":              "12",
+		"MessagesKilled":               "0",
+		"Paused":                       "true",
+		"Temporary":                    "false",
+		"User":                         "-",
 		"AddressMemoryUsagePercentage": "35",
-		"ConsumerCount":               "4",
-		"MessageCount":                "100",
-		"MessagesAcknowledged":        "50",
-		"MessagesAdded":               "150",
+		"ConsumerCount":                "4",
+		"MessageCount":                 "100",
+		"MessagesAcknowledged":         "50",
+		"MessagesAdded":                "150",
 	}
 
 	for attr, val := range expected {

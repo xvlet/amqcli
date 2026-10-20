@@ -45,9 +45,9 @@ type MockAddressState struct {
 
 // MockConnectionState models an active client connection.
 type MockConnectionState struct {
-	ConnectionID string `json:"connectionID"`
+	ConnectionID  string `json:"connectionID"`
 	ClientAddress string `json:"clientAddress"`
-	CreationTime int64  `json:"creationTime"`
+	CreationTime  int64  `json:"creationTime"`
 }
 
 // MockConsumerState models an active queue consumer.
@@ -64,21 +64,21 @@ type MockConsumerState struct {
 
 // MockArtemisBroker represents a full in-process Artemis broker mock over Jolokia JSON HTTP protocol.
 type MockArtemisBroker struct {
-	Server             *httptest.Server
-	URL                string
-	BrokerName         string
-	NodeID             string
-	Version            string
-	Active             bool
-	Queues             map[string]*MockQueueState
-	Addresses          map[string]*MockAddressState
-	Connections        map[string]*MockConnectionState
-	Consumers          map[string]*MockConsumerState
-	ExecutedOps        []string
-	SimulateForbidden  bool
-	SimulateError      bool
-	SimulateStandby    bool
-	mu                 sync.RWMutex
+	Server            *httptest.Server
+	URL               string
+	BrokerName        string
+	NodeID            string
+	Version           string
+	Active            bool
+	Queues            map[string]*MockQueueState
+	Addresses         map[string]*MockAddressState
+	Connections       map[string]*MockConnectionState
+	Consumers         map[string]*MockConsumerState
+	ExecutedOps       []string
+	SimulateForbidden bool
+	SimulateError     bool
+	SimulateStandby   bool
+	mu                sync.RWMutex
 }
 
 // NewMockArtemisBroker constructs a MockArtemisBroker preloaded with default test fixtures.
@@ -314,12 +314,12 @@ func (b *MockArtemisBroker) handleBatch(w http.ResponseWriter, batch []map[strin
 			results = append(results, map[string]interface{}{
 				"request": req,
 				"value": map[string]interface{}{
-					"ProcessCpuLoad":         0.12,
-					"SystemCpuLoad":          0.20,
+					"ProcessCpuLoad":          0.12,
+					"SystemCpuLoad":           0.20,
 					"OpenFileDescriptorCount": 128,
 					"MaxFileDescriptorCount":  65536,
-					"AvailableProcessors":    8,
-					"SystemLoadAverage":      1.5,
+					"AvailableProcessors":     8,
+					"SystemLoadAverage":       1.5,
 				},
 			})
 		case strings.Contains(mbean, "type=ClassLoading"):

@@ -316,4 +316,3 @@ func (u *activeMQInteractor) GetAllProducers() ([]domain.Producer, error) {
 	}
 	return u.queueRepo.GetAllProducers()
 }
-

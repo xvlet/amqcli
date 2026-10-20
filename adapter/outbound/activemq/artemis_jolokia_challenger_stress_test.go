@@ -13,11 +13,11 @@ import (
 // TestStress_ArtemisJolokia_GetBrokerStats_Variations tests parsing of varied data types in GetBrokerStats.
 func TestStress_ArtemisJolokia_GetBrokerStats_Variations(t *testing.T) {
 	tests := []struct {
-		name          string
-		jsonPayload   map[string]interface{}
-		expectNodeID  string
-		expectBroker  string
-		expectActive  bool
+		name         string
+		jsonPayload  map[string]interface{}
+		expectNodeID string
+		expectBroker string
+		expectActive bool
 	}{
 		{
 			name: "Standard String and Bool",
@@ -120,13 +120,13 @@ func TestStress_ArtemisJolokia_GetBrokerStats_Variations(t *testing.T) {
 // TestStress_ArtemisJolokia_GetQueueDetail_Variations tests parsing varied types in GetQueueDetail.
 func TestStress_ArtemisJolokia_GetQueueDetail_Variations(t *testing.T) {
 	tests := []struct {
-		name          string
-		props         map[string]interface{}
-		expectID      string
-		expectPaused  bool
-		expectDeliv   int64
-		expectExp     int64
-		expectKilled  int64
+		name         string
+		props        map[string]interface{}
+		expectID     string
+		expectPaused bool
+		expectDeliv  int64
+		expectExp    int64
+		expectKilled int64
 	}{
 		{
 			name: "Standard values with integer ID in JSON",
@@ -168,8 +168,8 @@ func TestStress_ArtemisJolokia_GetQueueDetail_Variations(t *testing.T) {
 			expectPaused: false,
 		},
 		{
-			name:  "Missing optional fields - zero values",
-			props: map[string]interface{}{},
+			name:         "Missing optional fields - zero values",
+			props:        map[string]interface{}{},
 			expectID:     "",
 			expectPaused: false,
 			expectDeliv:  0,

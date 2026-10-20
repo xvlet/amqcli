@@ -1323,4 +1323,3 @@ func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error)
 
 	return td, nil
 }
-

@@ -235,4 +235,3 @@ func TestActiveMQUseCase_OperationalControls(t *testing.T) {
 		t.Errorf("GetAllProducers failed: %v, %v", prods, err)
 	}
 }
-
