@@ -333,11 +333,19 @@ func (r *ArtemisRenderer) RenderSubMenu(m *AppModel) string {
 	default:
 		switch m.currentState {
 		case stateList:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | <%s>ddresses | [%s] | Broker Diagram",
-				y("A"), y("Queues"))
-			action := fmt.Sprintf("Action: <%s> Browse Messages | <%s> Addresses | <%s>efresh",
-				y("Enter"), y("A"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
+			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | <%s>ddresses | [%s] | <%s>opics | Broker Diagram",
+				y("A"), y("Queues"), y("T"))
+			action := fmt.Sprintf("Action: <%s> Browse Messages | <%s> Addresses | <%s> Topics | <%s>efresh",
+				y("Enter"), y("A"), y("T"), y("R"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+		case stateTopics:
+			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
+			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | <%s>ddresses | <%s>ueues | [%s] | Broker Diagram",
+				y("A"), y("Esc/Tab"), y("Topics"))
+			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Addresses | <%s>efresh",
+				y("Esc/Tab"), y("A"), y("R"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case stateAddresses:
 			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | [%s] | <%s>ueues | Broker Diagram",
 				y("Addresses"), y("Esc"))

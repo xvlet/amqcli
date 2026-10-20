@@ -146,13 +146,17 @@ func (r *ClassicRenderer) RenderSubMenu(m *AppModel) string {
 
 	switch m.currentState {
 	case stateList:
-		return lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(
-			fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
-				y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe,
-				y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe,
-				y("U"), dimPipe, y("o"),
-			),
-		)
+		tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
+		commands := fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
+			y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe,
+			y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe,
+			y("U"), dimPipe, y("o"))
+		return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+	case stateTopics:
+		tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
+		commands := fmt.Sprintf("Command: <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
+			y("Esc/Tab"), y("R"), y("n"), y("o"))
+		return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
 	case stateMessageList:
 		pending := int64(0)
 		for _, q := range m.queues {
@@ -202,6 +206,8 @@ func (r *ClassicRenderer) RenderBody(m *AppModel, contentW int) string {
 	switch m.currentState {
 	case stateList:
 		return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+	case stateTopics:
+		return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.topicTable.View())
 	case stateMessageList:
 		return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.msgTable.View())
 	case stateMessageDetail:

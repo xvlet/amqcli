@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -135,6 +136,22 @@ func (m *AppModel) recalculateTableWidths() {
 		{Title: "Client ID", Width: conClientW},
 		{Title: "Dequeues", Width: 10},
 		{Title: "Uptime", Width: 12},
+	})
+
+	// 5. Topics Table Resizing (4 columns)
+	// Fixed: 14 + 14 + 14 = 42 + 4*2 cell padding (8) = 50 fixed overhead
+	topNameW := innerUsableWidth - 50 - 2
+	if topNameW > 46 {
+		topNameW = 46
+	}
+	if topNameW < 10 {
+		topNameW = 10
+	}
+	m.topicTable.SetColumns([]table.Column{
+		{Title: "Name", Width: topNameW},
+		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
 	})
 }
 
@@ -275,6 +292,32 @@ func stripProtocol(s string) string {
 		return s[6:]
 	}
 	return s
+}
+
+// RenderHtopTabs renders an htop-style tab bar (e.g. "[ Queue ]  [ Topic ]")
+// with the active tab highlighted and inactive tabs in muted text.
+func RenderHtopTabs(tabs []string, activeIndex int) string {
+	var rendered []string
+	for i, t := range tabs {
+		label := fmt.Sprintf(" %s ", t)
+		if i == activeIndex {
+			// Highlighted tab (bold white on dark blue/cyan background or active accent)
+			style := lipgloss.NewStyle().
+				Bold(true).
+				Foreground(AppTheme.Background).
+				Background(AppTheme.Secondary).
+				Padding(0, 1)
+			rendered = append(rendered, style.Render(label))
+		} else {
+			// Inactive tab
+			style := lipgloss.NewStyle().
+				Foreground(AppTheme.MutedText).
+				Background(lipgloss.Color("#24273a")).
+				Padding(0, 1)
+			rendered = append(rendered, style.Render(label))
+		}
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(rendered, "  "))
 }
 
 func safePercent(used, max int64) float64 {

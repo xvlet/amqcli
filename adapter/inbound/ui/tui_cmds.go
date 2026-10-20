@@ -49,6 +49,16 @@ func (m *AppModel) fetchQueues() tea.Cmd {
 	}
 }
 
+func (m *AppModel) fetchTopics() tea.Cmd {
+	return func() tea.Msg {
+		t, err := m.uc.GetTopics()
+		if err != nil {
+			return err
+		}
+		return t
+	}
+}
+
 func (m *AppModel) fetchQueueDetail(name string) tea.Cmd {
 	return func() tea.Msg {
 		qd, err := m.uc.GetQueueDetail(name)

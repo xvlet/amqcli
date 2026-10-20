@@ -39,6 +39,7 @@ const (
 	artemisStateConsumers
 	artemisStateConfirmDisconnect
 	artemisStateConfirmPauseResumeAddress
+	artemisStateTopics
 )
 
 // ArtemisAppModel is the dedicated TUI model and controller for ActiveMQ Artemis.
@@ -57,6 +58,8 @@ type ArtemisAppModel struct {
 
 	queues         []domain.Queue
 	queueTable     table.Model
+	topics         []domain.Topic
+	topicTable     table.Model
 	addresses      []domain.Address
 	addressesTable table.Model
 
@@ -198,6 +201,16 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	allConTable := table.New(table.WithColumns(allConCols), table.WithFocused(true))
 	allConTable.SetStyles(tblStyles)
 
+	// Topics Table (multicast queues/topics)
+	topCols := []table.Column{
+		{Title: "Name", Width: 46},
+		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
+	}
+	topTable := table.New(table.WithColumns(topCols), table.WithFocused(true))
+	topTable.SetStyles(tblStyles)
+
 	now := time.Now()
 	return &ArtemisAppModel{
 		uc:                uc,
@@ -210,6 +223,7 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 		activeTab:         TabArtemis,
 		currentState:      artemisStateList,
 		queueTable:        qTable,
+		topicTable:        topTable,
 		addressesTable:    addrTable,
 		msgTable:          mTable,
 		consumersTable:    conTable,
@@ -227,6 +241,7 @@ func (m *ArtemisAppModel) Init() tea.Cmd {
 	return tea.Batch(
 		m.tickRefresh(),
 		m.fetchQueues(),
+		m.fetchTopics(),
 		m.fetchAddresses(),
 		m.fetchBrokerInfo(),
 		m.fetchBrokerStats(),
@@ -247,6 +262,16 @@ func (m *ArtemisAppModel) fetchQueues() tea.Cmd {
 			return err
 		}
 		return q
+	}
+}
+
+func (m *ArtemisAppModel) fetchTopics() tea.Cmd {
+	return func() tea.Msg {
+		t, err := m.uc.GetTopics()
+		if err != nil {
+			return err
+		}
+		return t
 	}
 }
 
@@ -475,8 +500,10 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case TabJMX:
 				return m, tea.Batch(m.fetchBrokerStats(), nextTickCmd)
 			default:
-				return m, tea.Batch(m.fetchQueues(), nextTickCmd, m.fetchBrokerStats())
+				return m, tea.Batch(m.fetchQueues(), m.fetchTopics(), nextTickCmd, m.fetchBrokerStats())
 			}
+		case artemisStateTopics:
+			return m, tea.Batch(m.fetchTopics(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateAddresses:
 			return m, tea.Batch(m.fetchAddresses(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateConnections:
@@ -514,6 +541,14 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastUpdated = time.Now()
 		m.queues = msg
 		m.queueTable.SetRows(m.buildQueueRows(msg))
+		return m, nil
+
+	case []domain.Topic:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.topics = msg
+		m.topicTable.SetRows(m.buildTopicRows(msg))
 		return m, nil
 
 	case []domain.Address:
@@ -712,7 +747,7 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selectedMessages = make(map[string]bool)
 			return m, m.fetchQueues()
 		}
-		if m.currentState == artemisStateAddresses || m.currentState == artemisStateConnections || m.currentState == artemisStateConsumers {
+		if m.currentState == artemisStateAddresses || m.currentState == artemisStateConnections || m.currentState == artemisStateConsumers || m.currentState == artemisStateTopics {
 			m.currentState = artemisStateList
 			return m, m.fetchQueues()
 		}
@@ -749,7 +784,10 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.currentState == artemisStateConsumers {
 				return m, m.fetchConsumers()
 			}
-			return m, tea.Batch(m.fetchQueues(), m.fetchBrokerStats())
+			if m.currentState == artemisStateTopics {
+				return m, m.fetchTopics()
+			}
+			return m, tea.Batch(m.fetchQueues(), m.fetchTopics(), m.fetchBrokerStats())
 		}
 	case "o", "O":
 		m.err = fmt.Errorf("generating diagnostic snapshot")
@@ -875,9 +913,36 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.allConsumersTable.SetRows([]table.Row{})
 				m.allConsumersTable.SetCursor(0)
 				return m, m.fetchConsumers()
+			case "t", "T", "tab":
+				m.currentState = artemisStateTopics
+				m.topics = nil
+				m.topicTable.SetRows([]table.Row{})
+				m.topicTable.SetCursor(0)
+				return m, m.fetchTopics()
 			}
 			var cmd tea.Cmd
 			m.queueTable, cmd = m.queueTable.Update(msg)
+			return m, cmd
+
+		case artemisStateTopics:
+			switch keyStr {
+			case "esc", "tab":
+				m.currentState = artemisStateList
+				return m, m.fetchQueues()
+			case "r", "R":
+				return m, m.fetchTopics()
+			case "a", "A":
+				m.currentState = artemisStateAddresses
+				return m, m.fetchAddresses()
+			case "n", "N":
+				m.currentState = artemisStateConnections
+				return m, m.fetchConnections()
+			case "k", "K":
+				m.currentState = artemisStateConsumers
+				return m, m.fetchConsumers()
+			}
+			var cmd tea.Cmd
+			m.topicTable, cmd = m.topicTable.Update(msg)
 			return m, cmd
 
 		case artemisStateAddresses:
@@ -1206,11 +1271,19 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 	default:
 		switch m.currentState {
 		case artemisStateList:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | [%s] | Broker Diagram",
-				y("N"), y("K"), y("A"), y("Queues"))
-			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> Info | <%s>efresh",
-				y("Enter"), y("A"), y("N"), y("K"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("I"), y("r"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
+			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | [%s] | <%s>opics | Broker Diagram",
+				y("N"), y("K"), y("A"), y("Queues"), y("T"))
+			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Topics | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> Info | <%s>efresh",
+				y("Enter"), y("A"), y("N"), y("K"), y("T"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("I"), y("r"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+		case artemisStateTopics:
+			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
+			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | [%s] | Broker Diagram",
+				y("N"), y("K"), y("A"), y("Esc/Tab"), y("Topics"))
+			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s>efresh",
+				y("Esc/Tab"), y("A"), y("N"), y("K"), y("R"))
+			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case artemisStateConnections:
 			subTabs := fmt.Sprintf("Sub-tabs: Status | [%s] | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
 				y("Connections"), y("K"), y("A"), y("Esc"))
@@ -1266,6 +1339,8 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 		switch m.currentState {
 		case artemisStateList:
 			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+		case artemisStateTopics:
+			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.topicTable.View())
 		case artemisStateAddresses:
 			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.addressesTable.View())
 		case artemisStateConnections:
@@ -1793,6 +1868,19 @@ func (m *ArtemisAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
 	return rows
 }
 
+func (m *ArtemisAppModel) buildTopicRows(topics []domain.Topic) []table.Row {
+	rows := make([]table.Row, len(topics))
+	for i, t := range topics {
+		rows[i] = table.Row{
+			t.Name,
+			fmt.Sprintf("%14d", t.ConsumerCount),
+			fmt.Sprintf("%14d", t.EnqueueCount),
+			fmt.Sprintf("%14d", t.DequeueCount),
+		}
+	}
+	return rows
+}
+
 func (m *ArtemisAppModel) recalculateTableWidths() {
 	if m.width <= 0 {
 		return
@@ -1866,6 +1954,20 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 		{Title: "Creation Time", Width: 18},
 		{Title: "Filter", Width: 18},
 		{Title: "Remote Address", Width: 22},
+	})
+
+	topNameW := innerUsableWidth - 50 - 2
+	if topNameW > 46 {
+		topNameW = 46
+	}
+	if topNameW < 10 {
+		topNameW = 10
+	}
+	m.topicTable.SetColumns([]table.Column{
+		{Title: "Name", Width: topNameW},
+		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
 	})
 }
 

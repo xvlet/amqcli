@@ -64,6 +64,7 @@ const (
 	stateConfirmPurge
 	stateTimeDeletePopup
 	stateAddresses
+	stateTopics
 )
 
 type AppModel struct {
@@ -74,10 +75,12 @@ type AppModel struct {
 	readOnly        bool
 
 	queues          []domain.Queue
+	topics          []domain.Topic
 	messages        []domain.Message
 	selectedMessage *domain.Message
 
 	queueTable table.Model
+	topicTable table.Model
 	msgTable   table.Model
 
 	width         int
@@ -220,6 +223,15 @@ func NewAppModel(uc usecase.UseCase, interval time.Duration, host string, env st
 	addrTable := table.New(table.WithColumns(addrCols), table.WithFocused(true))
 	addrTable.SetStyles(s)
 
+	topCols := []table.Column{
+		{Title: "Name", Width: 46},
+		{Title: fmt.Sprintf("%14s", "Consumer Count"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Added"), Width: 14},
+		{Title: fmt.Sprintf("%14s", "Messages Acked"), Width: 14},
+	}
+	topTable := table.New(table.WithColumns(topCols), table.WithFocused(true))
+	topTable.SetStyles(s)
+
 	var r ViewRenderer
 	if uc != nil && strings.ToLower(uc.BrokerType()) == "artemis" {
 		r = &ArtemisRenderer{}
@@ -238,6 +250,7 @@ func NewAppModel(uc usecase.UseCase, interval time.Duration, host string, env st
 		startTime:        time.Now(),
 		lastUpdated:      time.Now(),
 		queueTable:       qTable,
+		topicTable:       topTable,
 		msgTable:         mTable,
 		connectionsTable: cTable,
 		consumersTable:   conTable,
@@ -271,7 +284,7 @@ func (m *AppModel) JVMStats() domain.JVMStats {
 
 func (m *AppModel) Init() tea.Cmd {
 	m.isFetching = true
-	initCmds := []tea.Cmd{m.tickRefresh(), m.fetchQueues(), m.fetchBrokerInfo(), m.fetchBrokerStats(), m.fetchJVMStats(), m.fetchConnections()}
+	initCmds := []tea.Cmd{m.tickRefresh(), m.fetchQueues(), m.fetchTopics(), m.fetchBrokerInfo(), m.fetchBrokerStats(), m.fetchJVMStats(), m.fetchConnections()}
 	return tea.Batch(initCmds...)
 }
 

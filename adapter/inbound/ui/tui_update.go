@@ -85,8 +85,10 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeTab == TabJMX {
 				return m, tea.Batch(m.fetchBrokerStats(), nextTickCmd)
 			}
-			cmds := []tea.Cmd{m.fetchQueues(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections()}
+			cmds := []tea.Cmd{m.fetchQueues(), m.fetchTopics(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections()}
 			return m, tea.Batch(cmds...)
+		case stateTopics:
+			return m, tea.Batch(m.fetchTopics(), nextTickCmd, m.fetchBrokerStats(), m.fetchConnections())
 		case stateAddresses:
 			return m, tea.Batch(m.fetchAddresses(), nextTickCmd, m.fetchBrokerStats())
 		case stateMessageList:
@@ -153,6 +155,22 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.queues = msg
 		rows := m.buildQueueRows(msg)
 		m.queueTable.SetRows(rows)
+		return m, nil
+	case []domain.Topic:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.topics = msg
+		rows := make([]table.Row, len(msg))
+		for i, t := range msg {
+			rows[i] = table.Row{
+				t.Name,
+				fmt.Sprintf("%14d", t.ConsumerCount),
+				fmt.Sprintf("%14d", t.EnqueueCount),
+				fmt.Sprintf("%14d", t.DequeueCount),
+			}
+		}
+		m.topicTable.SetRows(rows)
 		return m, nil
 	case *domain.QueueDetail:
 		m.isFetching = false
@@ -314,6 +332,8 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.currentState {
 	case stateList:
 		return m.updateList(msg)
+	case stateTopics:
+		return m.updateTopics(msg)
 	case stateMessageList:
 		return m.updateMessageList(msg)
 	case stateMessageDetail:
@@ -542,11 +562,43 @@ func (m *AppModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.currentState = stateConnections
 			m.connections = nil
 			return m, m.fetchConnections()
+		case "t", "T", "tab":
+			if m.activeTab != TabArtemis {
+				return m, nil
+			}
+			m.currentState = stateTopics
+			m.topics = nil
+			m.topicTable.SetRows([]table.Row{})
+			m.topicTable.SetCursor(0)
+			return m, m.fetchTopics()
 		}
 	}
 
 	var cmd tea.Cmd
 	m.queueTable, cmd = m.queueTable.Update(msg)
+	return m, cmd
+}
+
+func (m *AppModel) updateTopics(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "q":
+			return m, tea.Quit
+		case "esc", "tab":
+			m.currentState = stateList
+			return m, m.fetchQueues()
+		case "r", "R":
+			return m, tea.Batch(m.fetchTopics(), m.fetchBrokerStats())
+		case "n", "N":
+			m.currentState = stateConnections
+			m.connections = nil
+			return m, m.fetchConnections()
+		}
+	}
+
+	var cmd tea.Cmd
+	m.topicTable, cmd = m.topicTable.Update(msg)
 	return m, cmd
 }
 
