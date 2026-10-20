@@ -1135,22 +1135,25 @@ func (m *ClassicAppModel) View() string {
 	cyanStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Info).Render
 
 	// Top usage
-	var topUsageRight string
+	var statsLines []string
 	if m.viewStats {
 		storeStr := fmt.Sprintf("Store %d%%", m.brokerStats.StorePercentUsage)
 		if m.brokerStats.StoreLimit > 0 {
 			storeStr = fmt.Sprintf("Store %d%% (%s)", m.brokerStats.StorePercentUsage, formatBytes(m.brokerStats.StoreLimit))
 		}
-		topUsageRight = fmt.Sprintf("%s%s%s%s%s",
+		sysUsageLine := fmt.Sprintf("%s%s%s%s%s%s%s",
+			cyanStyle(fmt.Sprintf("System Usage: CPU %.1f%%", m.brokerStats.CPUUsage)),
+			dimPipe,
 			cyanStyle(fmt.Sprintf("Memory %d%%", m.brokerStats.MemoryPercentUsage)),
 			dimPipe,
 			cyanStyle(storeStr),
 			dimPipe,
-			cyanStyle(fmt.Sprintf("Temp %d%%", m.brokerStats.TempPercentUsage)))
+			cyanStyle(fmt.Sprintf("Temp %d%%", m.brokerStats.TempPercentUsage)),
+		)
 
 		heapStr, threadStr, fdStr := FormatJVMStats(m.jvmStats)
 		jvmLine := cyanStyle(fmt.Sprintf("JVM Runtime: %s%s%s%s%s", heapStr, dimPipe, threadStr, dimPipe, fdStr))
-		topUsageRight = lipgloss.JoinVertical(lipgloss.Right, topUsageRight, jvmLine)
+		statsLines = append(statsLines, sysUsageLine, jvmLine)
 	}
 
 	envStyle := lipgloss.NewStyle().Bold(true)
@@ -1282,9 +1285,6 @@ func (m *ClassicAppModel) View() string {
 
 	leftBottomBlock := fmt.Sprintf("%s%s", y("q"), g(" : Quit"))
 	var rightParts []string
-	if topUsageRight != "" {
-		rightParts = append(rightParts, topUsageRight)
-	}
 	if connPart != "" {
 		rightParts = append(rightParts, connPart)
 	}
@@ -1296,9 +1296,19 @@ func (m *ClassicAppModel) View() string {
 		spaceW = 0
 	}
 
-	footerOk := lipgloss.NewStyle().MarginLeft(2).Render(
-		lipgloss.JoinHorizontal(lipgloss.Top, leftBottomBlock, strings.Repeat(" ", spaceW), rightBottomBlock),
-	)
+	bottomLine := lipgloss.JoinHorizontal(lipgloss.Top, leftBottomBlock, strings.Repeat(" ", spaceW), rightBottomBlock)
+
+	var footerLines []string
+	for _, sl := range statsLines {
+		pad := contentW - lipgloss.Width(sl)
+		if pad < 0 {
+			pad = 0
+		}
+		footerLines = append(footerLines, strings.Repeat(" ", pad)+sl)
+	}
+	footerLines = append(footerLines, bottomLine)
+
+	footerOk := lipgloss.NewStyle().MarginLeft(2).Render(strings.Join(footerLines, "\n"))
 	if m.err != nil {
 		var notice string
 		if strings.Contains(m.err.Error(), "snapshot") {
