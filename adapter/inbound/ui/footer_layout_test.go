@@ -92,6 +92,42 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 		if !strings.Contains(lastLine, "amqcli") {
 			t.Errorf("expected footer to contain amqcli version, got: %s", lastLine)
 		}
+
+		// 3. Across all tabs and sub-states, connection status must consistently stay in footer and never leak into top header
+		statesToTest := []struct {
+			name  string
+			state artemisState
+			tab   ArtemisTab
+		}{
+			{"Topics Tab", artemisStateTopics, TabArtemis},
+			{"Connections State", artemisStateConnections, TabArtemis},
+			{"Producers State", artemisStateProducers, TabArtemis},
+			{"Sessions State", artemisStateSessions, TabArtemis},
+			{"Artemis JMX Tab", artemisStateList, TabArtemisJMX},
+			{"Broker JMX Tab", artemisStateList, TabJMX},
+			{"Runtime Tab", artemisStateList, TabRuntime},
+		}
+
+		for _, tc := range statesToTest {
+			t.Run(tc.name, func(t *testing.T) {
+				app.currentState = tc.state
+				app.activeTab = tc.tab
+				subView := app.View()
+				subLines := strings.Split(strings.TrimSpace(subView), "\n")
+				if len(subLines) < 4 {
+					t.Fatalf("state %s rendered too few lines: %d", tc.name, len(subLines))
+				}
+				subFirstLine := subLines[0]
+				subLastLine := subLines[len(subLines)-1]
+
+				if strings.Contains(subFirstLine, "Connected") || strings.Contains(subFirstLine, "127.0.0.1") {
+					t.Errorf("state %s: header illegally contains connection info: %s", tc.name, subFirstLine)
+				}
+				if !strings.Contains(subLastLine, "127.0.0.1:61616 Connected [Apache ActiveMQ Artemis 2.39.0]") {
+					t.Errorf("state %s: footer missing connection info: %s", tc.name, subLastLine)
+				}
+			})
+		}
 	})
 
 	t.Run("ClassicAppModel usage stats (key 'u') 3-row footer layout", func(t *testing.T) {

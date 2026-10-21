@@ -52,11 +52,11 @@ func (m *mockAdvQueueRepo) GetSessions() ([]domain.Session, error)       { retur
 func (m *mockAdvQueueRepo) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
 	return nil, nil
 }
-func (m *mockAdvQueueRepo) CreateQueue(name string) error                { return nil }
-func (m *mockAdvQueueRepo) DeleteQueue(name string) error                { return nil }
-func (m *mockAdvQueueRepo) PurgeQueue(name string) error                 { return nil }
-func (m *mockAdvQueueRepo) CreateTopic(name string) error                { return nil }
-func (m *mockAdvQueueRepo) DeleteTopic(name string) error                { return nil }
+func (m *mockAdvQueueRepo) CreateQueue(name string) error { return nil }
+func (m *mockAdvQueueRepo) DeleteQueue(name string) error { return nil }
+func (m *mockAdvQueueRepo) PurgeQueue(name string) error  { return nil }
+func (m *mockAdvQueueRepo) CreateTopic(name string) error { return nil }
+func (m *mockAdvQueueRepo) DeleteTopic(name string) error { return nil }
 func (m *mockAdvQueueRepo) RemoveMessage(queueName string, messageID string) error {
 	return nil
 }
