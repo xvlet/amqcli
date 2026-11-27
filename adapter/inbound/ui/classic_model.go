@@ -104,6 +104,10 @@ type ClassicAppModel struct {
 	timeDeleteUnit   string
 	timeDeleteFocus  int
 	previousState    classicState
+
+	mouseZones   MouseZoneMap
+	lastClick    clickTracker
+	tableRegions []tableRegion
 }
 
 // NewClassicAppModel constructs a fully independent ActiveMQ Classic TUI stack.
@@ -344,30 +348,48 @@ func (m *ClassicAppModel) takeFullSnapshot() tea.Cmd {
 		if err != nil {
 			return snapshotSavedMsg{err: err}
 		}
-		defer func() { _ = f.Close() }()
+		var writeErr error
+		writef := func(format string, args ...interface{}) {
+			if writeErr != nil {
+				return
+			}
+			_, writeErr = fmt.Fprintf(f, format, args...)
+		}
+		writeln := func(s string) {
+			if writeErr != nil {
+				return
+			}
+			_, writeErr = fmt.Fprintln(f, s)
+		}
 
 		doubleLine := strings.Repeat("=", 120)
 		singleLine := strings.Repeat("-", 120)
 
-		_, _ = fmt.Fprintln(f, doubleLine)
-		_, _ = fmt.Fprintf(f, "ActiveMQ Diagnostic Snapshot (Generated: %s)\n", now.Format("2006-01-02 15:04:05"))
-		_, _ = fmt.Fprintf(f, "Broker: %s (%s) | Status: Connected\n", m.host, m.brokerInfo)
-		_, _ = fmt.Fprintf(f, "Memory: %d%% | Store: %d%% | Temp: %d%%\n",
+		writeln(doubleLine)
+		writef("ActiveMQ Diagnostic Snapshot (Generated: %s)\n", now.Format("2006-01-02 15:04:05"))
+		writef("Broker: %s (%s) | Status: Connected\n", m.host, m.brokerInfo)
+		writef("Memory: %d%% | Store: %d%% | Temp: %d%%\n",
 			m.brokerStats.MemoryPercentUsage, m.brokerStats.StorePercentUsage, m.brokerStats.TempPercentUsage)
-		_, _ = fmt.Fprintln(f, doubleLine)
-		_, _ = fmt.Fprintln(f, "")
+		writeln(doubleLine)
+		writeln("")
 
-		_, _ = fmt.Fprintf(f, "[ 1. Queues Summary (%d total) ]\n", len(m.queues))
-		_, _ = fmt.Fprintln(f, doubleLine)
-		_, _ = fmt.Fprintf(f, " %-46s %12s %12s %12s %12s %15s %12s\n",
+		writef("[ 1. Queues Summary (%d total) ]\n", len(m.queues))
+		writeln(doubleLine)
+		writef(" %-46s %12s %12s %12s %12s %15s %12s\n",
 			"Name", "Pending", "Consumers", "Enqueued", "Dequeued", "Memory Usage", "Store Size")
-		_, _ = fmt.Fprintln(f, singleLine)
+		writeln(singleLine)
 		for _, q := range m.queues {
-			_, _ = fmt.Fprintf(f, " %-46s %12d %12d %12d %12d %14d%% %12s\n",
+			writef(" %-46s %12d %12d %12d %12d %14d%% %12s\n",
 				truncateStr(q.Name, 46), q.Pending, q.Consumers, q.Enqueued, q.Dequeued,
 				q.MemoryPercentUsage, formatBytes(q.StoreMessageSize))
 		}
-		_, _ = fmt.Fprintln(f, singleLine)
+		writeln(singleLine)
+		if closeErr := f.Close(); closeErr != nil && writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			return snapshotSavedMsg{err: writeErr}
+		}
 		return snapshotSavedMsg{err: nil, filename: filename}
 	}
 }
@@ -377,16 +399,10 @@ func (m *ClassicAppModel) takeFullSnapshot() tea.Cmd {
 // ----------------------------------------------------------------------------
 
 func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if keyMsg, ok := msg.(tea.KeyMsg); ok {
-		if keyMsg.String() == "ctrl+c" {
-			return m, tea.Quit
-		}
-		if m.err != nil && (strings.Contains(m.err.Error(), "read-only") || strings.Contains(m.err.Error(), "snapshot")) {
-			m.err = nil
-		}
-	}
-
 	switch msg := msg.(type) {
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -539,34 +555,254 @@ func (m *ClassicAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		switch m.currentState {
-		case classicStateList:
-			return m.updateList(msg)
-		case classicStateTopics:
-			return m.updateTopics(msg)
-		case classicStateTopicDetail:
-			return m.updateTopicDetail(msg)
-		case classicStateMessageList:
-			return m.updateMessageList(msg)
-		case classicStateMessageDetail:
-			return m.updateMessageDetail(msg)
-		case classicStateQueueInfo:
-			return m.updateQueueInfo(msg)
-		case classicStateConnections:
-			return m.updateConnections(msg)
-		case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage,
-			classicStateCreateTopic, classicStateSendToTopic, classicStateConfirmDeleteTopic:
-			return m.updatePopup(msg)
-		case classicStateSearch:
-			return m.updateSearch(msg)
-		case classicStateConfirmMultiDelete:
-			return m.updateConfirmMultiDelete(msg)
-		case classicStateTimeDeletePopup:
-			return m.updateTimeDeletePopup(msg)
-		}
+		return m.handleKey(msg)
 	}
 
 	return m, nil
+}
+
+func (m *ClassicAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if m.err != nil && (strings.Contains(m.err.Error(), "read-only") || strings.Contains(m.err.Error(), "snapshot")) {
+		m.err = nil
+	}
+
+	switch m.currentState {
+	case classicStateList:
+		return m.updateList(msg)
+	case classicStateTopics:
+		return m.updateTopics(msg)
+	case classicStateTopicDetail:
+		return m.updateTopicDetail(msg)
+	case classicStateMessageList:
+		return m.updateMessageList(msg)
+	case classicStateMessageDetail:
+		return m.updateMessageDetail(msg)
+	case classicStateQueueInfo:
+		return m.updateQueueInfo(msg)
+	case classicStateConnections:
+		return m.updateConnections(msg)
+	case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage,
+		classicStateCreateTopic, classicStateSendToTopic, classicStateConfirmDeleteTopic:
+		return m.updatePopup(msg)
+	case classicStateSearch:
+		return m.updateSearch(msg)
+	case classicStateConfirmMultiDelete:
+		return m.updateConfirmMultiDelete(msg)
+	case classicStateTimeDeletePopup:
+		return m.updateTimeDeletePopup(msg)
+	}
+	return m, nil
+}
+
+func (m *ClassicAppModel) isModalState() bool {
+	switch m.currentState {
+	case classicStateCreateQueue,
+		classicStateSendTo,
+		classicStateConfirmDelete,
+		classicStateConfirmPurge,
+		classicStateSearch,
+		classicStateConfirmMultiDelete,
+		classicStateTimeDeletePopup,
+		classicStateMoveMessage,
+		classicStateCreateTopic,
+		classicStateSendToTopic,
+		classicStateConfirmDeleteTopic:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *ClassicAppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		if m.isModalState() {
+			return m, nil
+		}
+		const delta = 3
+		up := msg.Button == tea.MouseButtonWheelUp
+		if m.currentState == classicStateMessageDetail {
+			if m.viewportReady {
+				if up {
+					m.viewport.ScrollUp(delta)
+				} else {
+					m.viewport.ScrollDown(delta)
+				}
+			}
+			return m, nil
+		}
+		if tbl := m.resolveWheelTable(msg.X, msg.Y); tbl != nil {
+			if up {
+				tbl.MoveUp(delta)
+			} else {
+				tbl.MoveDown(delta)
+			}
+		}
+		return m, nil
+	}
+
+	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+
+	if m.isModalState() {
+		if id, ok := m.mouseZones.Hit(msg.X, msg.Y); ok {
+			if id == "shortcut:Esc" || id == "shortcut:Esc/Tab" {
+				m.lastClick.Reset()
+				return m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+			}
+		}
+		return m, nil
+	}
+
+	if id, ok := m.mouseZones.Hit(msg.X, msg.Y); ok {
+		switch {
+		case id == "classicTab:0":
+			m.lastClick.Reset()
+			if m.currentState != classicStateList {
+				m.activeSubTab = 0
+				m.currentState = classicStateList
+				return m, m.fetchQueues()
+			}
+			return m, nil
+		case id == "classicTab:1":
+			m.lastClick.Reset()
+			if m.currentState != classicStateTopics {
+				m.activeSubTab = 1
+				m.currentState = classicStateTopics
+				return m, m.fetchTopics()
+			}
+			return m, nil
+		case strings.HasPrefix(id, "shortcut:"):
+			key := strings.TrimPrefix(id, "shortcut:")
+			if keyMsg, ok := shortcutKeyToMsg(key); ok {
+				m.lastClick.Reset()
+				return m.handleKey(keyMsg)
+			}
+			return m, nil
+		}
+	}
+
+	for _, reg := range m.tableRegions {
+		if !reg.Contains(msg.X, msg.Y) {
+			continue
+		}
+		tbl := m.tableForRegionID(reg.ID)
+		if tbl == nil {
+			return m, nil
+		}
+		row, ok := resolveTableClickedRow(*tbl, msg.Y-reg.Y1)
+		if !ok {
+			return m, nil
+		}
+		tbl.SetCursor(row)
+		tbl.UpdateViewport()
+		m.focusTableRegion(reg.ID)
+
+		if m.lastClick.Record(reg.ID, row, time.Now()) {
+			return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		return m, nil
+	}
+
+	return m, nil
+}
+
+func (m *ClassicAppModel) tableForRegionID(id string) *table.Model {
+	switch id {
+	case "queues":
+		return &m.queueTable
+	case "topics":
+		return &m.topicTable
+	case "messages":
+		return &m.msgTable
+	case "connections":
+		return &m.connectionsTable
+	case "consumers":
+		return &m.consumersTable
+	case "producers":
+		return &m.queueProducersTable
+	case "topicSubs":
+		return &m.topicSubscribersTable
+	case "topicProds":
+		return &m.topicProducersTable
+	default:
+		return nil
+	}
+}
+
+func (m *ClassicAppModel) resolveWheelTable(x, y int) *table.Model {
+	for _, reg := range m.tableRegions {
+		if reg.Contains(x, y) {
+			if tbl := m.tableForRegionID(reg.ID); tbl != nil {
+				return tbl
+			}
+		}
+	}
+	switch m.currentState {
+	case classicStateList:
+		return &m.queueTable
+	case classicStateTopics:
+		return &m.topicTable
+	case classicStateMessageList:
+		return &m.msgTable
+	case classicStateConnections:
+		return &m.connectionsTable
+	case classicStateQueueInfo:
+		if m.queueDetailTab == 0 {
+			return &m.consumersTable
+		}
+		return &m.queueProducersTable
+	case classicStateTopicDetail:
+		if m.topicDetailTab == 0 {
+			return &m.topicSubscribersTable
+		}
+		return &m.topicProducersTable
+	default:
+		return nil
+	}
+}
+
+func (m *ClassicAppModel) focusTableRegion(id string) {
+	switch id {
+	case "consumers":
+		m.queueDetailTab = 0
+		m.consumersTable.Focus()
+		m.queueProducersTable.Blur()
+	case "producers":
+		m.queueDetailTab = 1
+		m.queueProducersTable.Focus()
+		m.consumersTable.Blur()
+	case "topicSubs":
+		m.topicDetailTab = 0
+		m.topicSubscribersTable.Focus()
+		m.topicProducersTable.Blur()
+	case "topicProds":
+		m.topicDetailTab = 1
+		m.topicProducersTable.Focus()
+		m.topicSubscribersTable.Blur()
+	}
+}
+
+func (m *ClassicAppModel) recordTableRegion(id, tblView string, baseX, startY, headerOffset, frameW int) {
+	dataLines := countLines(tblView) - 1
+	if dataLines <= 0 {
+		return
+	}
+	w := frameW
+	if tw := lipgloss.Width(tblView); tw > w {
+		w = tw
+	}
+	y1 := startY + headerOffset
+	m.tableRegions = append(m.tableRegions, tableRegion{
+		ID: id,
+		X1: baseX,
+		Y1: y1,
+		X2: baseX + w,
+		Y2: y1 + dataLines,
+	})
 }
 
 func (m *ClassicAppModel) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -638,6 +874,8 @@ func (m *ClassicAppModel) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selectedQueue = row[0]
 			m.currentState = classicStateQueueInfo
 			m.queueDetailTab = 0
+			m.consumersTable.Focus()
+			m.queueProducersTable.Blur()
 			m.selectedQueueDetail = nil
 			m.consumersTable.SetCursor(0)
 			m.queueProducersTable.SetCursor(0)
@@ -683,6 +921,8 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			topicName := m.topics[cursor].Name
 			m.currentState = classicStateTopicDetail
 			m.topicDetailTab = 0
+			m.topicSubscribersTable.Focus()
+			m.topicProducersTable.Blur()
 			m.selectedTopicDetail = nil
 			return m, m.fetchTopicDetail(topicName)
 		}
@@ -695,6 +935,8 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			topicName := m.topics[cursor].Name
 			m.currentState = classicStateTopicDetail
 			m.topicDetailTab = 1
+			m.topicSubscribersTable.Blur()
+			m.topicProducersTable.Focus()
 			m.selectedTopicDetail = nil
 			return m, m.fetchTopicDetail(topicName)
 		}
@@ -764,8 +1006,12 @@ func (m *ClassicAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 	case "tab", "1", "2", "left", "right":
 		if m.topicDetailTab == 0 {
 			m.topicDetailTab = 1
+			m.topicSubscribersTable.Blur()
+			m.topicProducersTable.Focus()
 		} else {
 			m.topicDetailTab = 0
+			m.topicSubscribersTable.Focus()
+			m.topicProducersTable.Blur()
 		}
 		return m, nil
 	case "r", "R":
@@ -911,8 +1157,11 @@ func (m *ClassicAppModel) updateMessageDetail(msg tea.KeyMsg) (tea.Model, tea.Cm
 		return m, nil
 	case "c", "C":
 		if m.selectedMessage != nil {
-			_ = clipboard.WriteAll(m.selectedMessage.Body)
-			m.err = fmt.Errorf("payload copied to clipboard")
+			if err := clipboard.WriteAll(m.selectedMessage.Body); err != nil {
+				m.err = fmt.Errorf("failed to copy to clipboard: %v", err)
+			} else {
+				m.err = fmt.Errorf("payload copied to clipboard")
+			}
 		}
 		return m, nil
 	case "d", "D":
@@ -976,8 +1225,12 @@ func (m *ClassicAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab", "1", "2", "left", "right":
 		if m.queueDetailTab == 0 {
 			m.queueDetailTab = 1
+			m.consumersTable.Blur()
+			m.queueProducersTable.Focus()
 		} else {
 			m.queueDetailTab = 0
+			m.consumersTable.Focus()
+			m.queueProducersTable.Blur()
 		}
 		return m, nil
 	case "r", "R":
@@ -1348,25 +1601,21 @@ func (m *ClassicAppModel) updateMessageTableRows() {
 // ----------------------------------------------------------------------------
 
 func (m *ClassicAppModel) View() string {
-	contentW := m.width - 6
-	if contentW < 20 {
-		contentW = 20
-	}
+	m.mouseZones.Reset()
+	m.tableRegions = m.tableRegions[:0]
 
-	appBorder := lipgloss.NormalBorder()
-	if lipgloss.ColorProfile() == termenv.Ascii {
-		appBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
+	const baseX = 2
+	frameW := m.width - 4
+	if frameW < 40 {
+		frameW = 40
 	}
 
 	dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" | ")
-	y := lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Render
 	g := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render
 	cyanStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Info).Render
+	headerTitleStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
 
-	// Top usage
+	// Usage stats (rendered right-aligned inside bottom band 1 when toggled via 'u')
 	var statsLines []string
 	if m.viewStats {
 		storeStr := fmt.Sprintf("Store %d%%", m.brokerStats.StorePercentUsage)
@@ -1407,33 +1656,18 @@ func (m *ClassicAppModel) View() string {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Success).Render(fmt.Sprintf("%s Connected%s", m.host, brokerInfoStr))
 	}
 
-	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I ")
+	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I")
 
 	var headerLeft string
-	var subHeader string
 	switch m.currentState {
-	case classicStateList:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 0))
-		commands := fmt.Sprintf("Command: [%s]reate%s[%s]end to%s[%s]urge%s[%s]elete%s<%s> Browse%s<%s>nfo%sCo<%s>nections%s<%s>sage%s<%s> Snapshot(Full)",
-			y("C"), dimPipe, y("S"), dimPipe, y("P"), dimPipe, y("D"), dimPipe,
-			y("Enter"), dimPipe, y("I"), dimPipe, y("n"), dimPipe, y("U"), dimPipe, y("o"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
-	case classicStateTopics:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 1))
-		commands := fmt.Sprintf("Command: [%s] View Sub/Prod | [%s]reate | [%s]end to | [%s]elete | <%s> Back to Queues | <%s>efresh | Co<%s>nections | <%s> Snapshot(Full)",
-			y("Enter"), y("C"), y("S"), y("D"), y("Esc/Tab"), y("R"), y("n"), y("o"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+	case classicStateList, classicStateTopics:
+		headerLeft = headerTitleStyle.Render("ActiveMQ Classic")
 	case classicStateTopicDetail:
 		topicName := ""
 		if m.selectedTopicDetail != nil {
 			topicName = m.selectedTopicDetail.Name
 		}
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Topic Info: %s", topicName),
-		)
-		commands := fmt.Sprintf("Command: <%s> Back | <%s>efresh",
-			y("Esc"), y("R"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		headerLeft = headerTitleStyle.Render(fmt.Sprintf("Topic Info: %s", topicName))
 	case classicStateMessageList:
 		pending := int64(0)
 		for _, q := range m.queues {
@@ -1448,53 +1682,38 @@ func (m *ClassicAppModel) View() string {
 				fmt.Sprintf(" [Filter: %s (%s)]", m.filterKeyword, m.filterType),
 			)
 		}
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Browsing: %s (%d/%d)%s", m.selectedQueue, len(m.getFilteredMessages()), pending, filterInfo),
-		)
-		commands := fmt.Sprintf("Command: <%s> Back | <%s> Detail | [%s] Delete | [%s] Purge | [%s]ime Delete | [%s]earch | <%s> Select",
-			y("Esc"), y("Enter"), y("d"), y("D"), y("P"), y("/"), y("Space"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		headerLeft = headerTitleStyle.Render(fmt.Sprintf("Browsing: %s (%d/%d)", m.selectedQueue, len(m.getFilteredMessages()), pending)) + filterInfo
 	case classicStateMessageDetail:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Browsing: %s", m.selectedQueue),
-		)
-		commands := fmt.Sprintf("Command: <%s> Back | [%s]opy | [%s] Delete | [%s] Move | [%s] Retry",
-			y("Esc"), y("C"), y("d"), y("m"), y("r"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		headerLeft = headerTitleStyle.Render(fmt.Sprintf("Browsing: %s", m.selectedQueue))
 	case classicStateQueueInfo:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Queue Info: %s", m.selectedQueue),
-		)
-		commands := fmt.Sprintf("Command: <%s> Back | <%s> Switch Con/Prod | <%s>efresh",
-			y("Esc"), y("Tab"), y("R"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		headerLeft = headerTitleStyle.Render(fmt.Sprintf("Queue Info: %s", m.selectedQueue))
 	case classicStateConnections:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Connections: %d", len(m.connections)),
-		)
-		commands := fmt.Sprintf("Command: <%s> Back | <%s>efresh",
-			y("Esc"), y("R"))
-		subHeader = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.MutedText).Render(commands)
+		headerLeft = headerTitleStyle.Render(fmt.Sprintf("Connections: %d", len(m.connections)))
 	default:
-		headerLeft = lipgloss.NewStyle().MarginLeft(2).Render(RenderHtopTabs([]string{"Queue", "Topic"}, 0))
+		headerLeft = headerTitleStyle.Render("ActiveMQ Classic")
 	}
 
-	headerSpace := m.width - lipgloss.Width(headerLeft) - lipgloss.Width(logoText) - 2
-	if headerSpace < 0 {
-		headerSpace = 0
-	}
-	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, headerLeft, strings.Repeat(" ", headerSpace), logoText)
+	margin := lipgloss.NewStyle().MarginLeft(baseX)
+	topHeader := "\n" + margin.Render(JoinLeftRight(headerLeft, logoText, frameW))
+	topDiv := RenderDivider(frameW, AppTheme.Primary)
+	bodyStartY := countLines(topHeader)
 
 	var body string
 	switch m.currentState {
 	case classicStateList:
-		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+		tblView := RenderStyledTableWithRichCells(m.queueTable, styleClassicQueueCell, renderClassicQueueRichCell)
+		body = margin.Render(RenderTableBand(tblView, frameW))
+		m.recordTableRegion("queues", tblView, baseX, bodyStartY, 3, frameW)
 	case classicStateTopics:
-		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.topicTable.View())
+		tblView := RenderStyledTable(m.topicTable, styleTopicCell)
+		body = margin.Render(RenderTableBand(tblView, frameW))
+		m.recordTableRegion("topics", tblView, baseX, bodyStartY, 3, frameW)
 	case classicStateTopicDetail:
-		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.renderTopicDetail(contentW))
+		body = margin.Render(topDiv + "\n" + m.renderTopicDetail(frameW, baseX, bodyStartY+1))
 	case classicStateMessageList:
-		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.msgTable.View())
+		tblView := RenderStyledTable(m.msgTable, styleMessageCell)
+		body = margin.Render(RenderTableBand(tblView, frameW))
+		m.recordTableRegion("messages", tblView, baseX, bodyStartY, 3, frameW)
 	case classicStateMessageDetail:
 		if m.selectedMessage != nil {
 			var b strings.Builder
@@ -1507,54 +1726,52 @@ func (m *ClassicAppModel) View() string {
 				fmt.Fprintf(&b, "%s: %s\n", k, v)
 			}
 			fmt.Fprintf(&b, "\n--- Payload ---\n%s\n", m.selectedMessage.Body)
-			m.viewport.SetContent(wrapText(b.String(), contentW-4))
-			body = lipgloss.NewStyle().MarginLeft(2).Padding(1, 2).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.viewport.View())
+			m.viewport.SetContent(wrapText(b.String(), frameW-4))
+			body = margin.Render(topDiv + "\n" + lipgloss.NewStyle().Padding(1, 1).Render(m.viewport.View()))
+		} else {
+			body = margin.Render(topDiv)
 		}
 	case classicStateQueueInfo:
-		body = lipgloss.NewStyle().MarginLeft(2).Padding(0, 1).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.renderQueueInfo(contentW))
+		body = margin.Render(topDiv + "\n" + m.renderQueueInfo(frameW, baseX, bodyStartY+1))
 	case classicStateConnections:
-		body = lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.connectionsTable.View())
+		tblView := RenderStyledTable(m.connectionsTable, styleClassicConnectionCell)
+		body = margin.Render(RenderTableBand(tblView, frameW))
+		m.recordTableRegion("connections", tblView, baseX, bodyStartY, 3, frameW)
 	case classicStateCreateQueue, classicStateSendTo, classicStateConfirmPurge, classicStateConfirmDelete, classicStateMoveMessage,
 		classicStateCreateTopic, classicStateSendToTopic, classicStateConfirmDeleteTopic:
-		body = lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
+		body = margin.Render(topDiv + "\n" + m.popupForm.View())
 	case classicStateSearch:
-		body = lipgloss.NewStyle().MarginLeft(2).Render(m.searchForm.View())
+		body = margin.Render(topDiv + "\n" + m.searchForm.View())
 	case classicStateConfirmMultiDelete:
-		body = lipgloss.NewStyle().MarginLeft(2).Render(m.renderConfirmMultiDelete())
+		body = margin.Render(topDiv + "\n" + m.renderConfirmMultiDelete())
 	case classicStateTimeDeletePopup:
-		body = lipgloss.NewStyle().MarginLeft(2).Render(m.viewTimeDeletePopup())
+		body = margin.Render(topDiv + "\n" + m.viewTimeDeletePopup())
 	}
 
 	timeStr := m.lastUpdated.Format("2006-01-02 15:04:05")
 	lastUpdatedText := g(fmt.Sprintf("Last Updated: %s", timeStr))
 	versionStr := lipgloss.NewStyle().Foreground(AppTheme.Border).Render(fmt.Sprintf("amqcli (%s)", config.Version))
 
-	leftBottomBlock := fmt.Sprintf("%s%s", y("q"), g(" : Quit"))
-	var rightParts []string
-	if connPart != "" {
-		rightParts = append(rightParts, connPart)
+	footerStartY := bodyStartY + countLines(body)
+	div := RenderDivider(frameW, AppTheme.Border)
+	tabsStartY := footerStartY + 1
+	bottomTabs := m.renderBottomTabs(frameW, baseX, tabsStartY)
+	footerLines := []string{div, bottomTabs, div}
+	shortcutStartY := tabsStartY + countLines(bottomTabs) + 1
+	if shortcutBar := m.renderShortcuts(frameW, baseX, shortcutStartY); shortcutBar != "" {
+		footerLines = append(footerLines, shortcutBar)
 	}
-	rightParts = append(rightParts, lastUpdatedText, versionStr)
-	rightBottomBlock := strings.Join(rightParts, dimPipe)
-
-	spaceW := contentW - lipgloss.Width(leftBottomBlock) - lipgloss.Width(rightBottomBlock)
-	if spaceW < 0 {
-		spaceW = 0
-	}
-
-	bottomLine := lipgloss.JoinHorizontal(lipgloss.Top, leftBottomBlock, strings.Repeat(" ", spaceW), rightBottomBlock)
-
-	var footerLines []string
+	footerLines = append(footerLines, div)
 	for _, sl := range statsLines {
-		pad := contentW - lipgloss.Width(sl)
+		pad := frameW - lipgloss.Width(sl)
 		if pad < 0 {
 			pad = 0
 		}
 		footerLines = append(footerLines, strings.Repeat(" ", pad)+sl)
 	}
-	footerLines = append(footerLines, bottomLine)
+	footerLines = append(footerLines, FormatRightStatusLines(connPart, lastUpdatedText, versionStr, dimPipe, frameW)...)
 
-	footerOk := lipgloss.NewStyle().MarginLeft(2).Render(strings.Join(footerLines, "\n"))
+	footerOk := margin.Render(strings.Join(footerLines, "\n"))
 	if m.err != nil {
 		var notice string
 		if strings.Contains(m.err.Error(), "snapshot") {
@@ -1565,7 +1782,110 @@ func (m *ClassicAppModel) View() string {
 		footerOk = lipgloss.JoinVertical(lipgloss.Left, footerOk, notice)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, topHeader, subHeader, body, footerOk)
+	return lipgloss.JoinVertical(lipgloss.Left, topHeader, body, footerOk)
+}
+
+func (m *ClassicAppModel) renderBottomTabs(frameW, baseX, baseY int) string {
+	mutedStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	accentStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Info)
+
+	tabs := []ShortcutItem{
+		{Key: "", Label: "Queue"},
+		{Key: "", Label: "Topic"},
+	}
+	switch m.currentState {
+	case classicStateList:
+		return RenderViewTabsWithZones("Tabs [Tab]:", tabs, 0, frameW, baseX, baseY, "classicTab:", &m.mouseZones)
+	case classicStateTopics:
+		return RenderViewTabsWithZones("Tabs [Tab]:", tabs, 1, frameW, baseX, baseY, "classicTab:", &m.mouseZones)
+	case classicStateTopicDetail:
+		topicName := ""
+		if m.selectedTopicDetail != nil {
+			topicName = m.selectedTopicDetail.Name
+		}
+		return mutedStyle.Render("Topic: ") + accentStyle.Render(topicName)
+	case classicStateMessageList, classicStateMessageDetail, classicStateQueueInfo:
+		return mutedStyle.Render("Queue: ") + accentStyle.Render(m.selectedQueue)
+	case classicStateConnections:
+		return mutedStyle.Render("View: ") + accentStyle.Render("Connections")
+	default:
+		return RenderViewTabsWithZones("Tabs [Tab]:", tabs, 0, frameW, baseX, baseY, "classicTab:", nil)
+	}
+}
+
+func (m *ClassicAppModel) renderShortcuts(contentW, baseX, baseY int) string {
+	var items []ShortcutItem
+	switch m.currentState {
+	case classicStateList:
+		items = []ShortcutItem{
+			{Key: "C", Label: "Create"},
+			{Key: "S", Label: "Send"},
+			{Key: "P", Label: "Purge"},
+			{Key: "D", Label: "Delete"},
+			{Key: "Enter", Label: "Browse"},
+			{Key: "I", Label: "Info"},
+			{Key: "n", Label: "Connections"},
+			{Key: "U", Label: "Usage"},
+			{Key: "o", Label: "Snapshot(Full)"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateTopics:
+		items = []ShortcutItem{
+			{Key: "Enter", Label: "View Sub/Prod"},
+			{Key: "C", Label: "Create"},
+			{Key: "S", Label: "Send"},
+			{Key: "D", Label: "Delete"},
+			{Key: "Esc/Tab", Label: "Queues"},
+			{Key: "R", Label: "Refresh"},
+			{Key: "n", Label: "Connections"},
+			{Key: "o", Label: "Snapshot(Full)"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateTopicDetail:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Back"},
+			{Key: "R", Label: "Refresh"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateMessageList:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Back"},
+			{Key: "Enter", Label: "Detail"},
+			{Key: "d", Label: "Delete"},
+			{Key: "D", Label: "Purge"},
+			{Key: "P", Label: "Time Delete"},
+			{Key: "/", Label: "Search"},
+			{Key: "Space", Label: "Select"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateMessageDetail:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Back"},
+			{Key: "C", Label: "Copy"},
+			{Key: "d", Label: "Delete"},
+			{Key: "m", Label: "Move"},
+			{Key: "r", Label: "Retry"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateQueueInfo:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Back"},
+			{Key: "Tab", Label: "Switch Con/Prod"},
+			{Key: "R", Label: "Refresh"},
+			{Key: "q", Label: "Quit"},
+		}
+	case classicStateConnections:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Back"},
+			{Key: "R", Label: "Refresh"},
+			{Key: "q", Label: "Quit"},
+		}
+	default:
+		items = []ShortcutItem{
+			{Key: "Esc", Label: "Cancel"},
+		}
+	}
+	return FormatShortcutBarWithZones(items, contentW, baseX, baseY, &m.mouseZones)
 }
 
 func (m *ClassicAppModel) renderConfirmMultiDelete() string {
@@ -1607,20 +1927,24 @@ func (m *ClassicAppModel) viewTimeDeletePopup() string {
 	title := lipgloss.NewStyle().Foreground(AppTheme.Primary).Bold(true).Render("Delete By Time")
 	desc := lipgloss.NewStyle().Foreground(AppTheme.Text).Render("Delete messages older than:")
 
-	valColor := AppTheme.Background
+	valColor := AppTheme.ActiveItem
 	if m.timeDeleteFocus != 0 {
 		valColor = AppTheme.MutedText
 	}
-	valStr := lipgloss.NewStyle().Foreground(valColor).Render(m.timeDeleteVal)
+	valSt := lipgloss.NewStyle().Foreground(valColor)
+	if m.timeDeleteFocus == 0 {
+		valSt = valSt.Bold(true)
+	}
+	valStr := valSt.Render(m.timeDeleteVal)
 	if m.timeDeleteVal == "" {
-		valStr = "_"
+		valStr = valSt.Render("_")
 	}
 
 	unitStr := "days"
 	mStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
 	hStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
 	dStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
-	activeStyle := lipgloss.NewStyle().Foreground(AppTheme.Background).Bold(true)
+	activeStyle := lipgloss.NewStyle().Foreground(AppTheme.Info).Bold(true)
 
 	switch m.timeDeleteUnit {
 	case "m":
@@ -1642,8 +1966,8 @@ func (m *ClassicAppModel) viewTimeDeletePopup() string {
 	bracketLeft := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("[ ")
 	bracketRight := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" ]")
 	if m.timeDeleteFocus == 0 {
-		bracketLeft = lipgloss.NewStyle().Foreground(AppTheme.Background).Render("[ ")
-		bracketRight = lipgloss.NewStyle().Foreground(AppTheme.Background).Render(" ]")
+		bracketLeft = lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Bold(true).Render("[ ")
+		bracketRight = lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Bold(true).Render(" ]")
 	}
 
 	inputLine := fmt.Sprintf("%s%s%s %s", bracketLeft, valStr, bracketRight, units)
@@ -1681,7 +2005,7 @@ func (m *ClassicAppModel) viewTimeDeletePopup() string {
 	return border.Render(content)
 }
 
-func (m *ClassicAppModel) renderQueueInfo(contentW int) string {
+func (m *ClassicAppModel) renderQueueInfo(contentW, baseX, startY int) string {
 	qd := m.selectedQueueDetail
 	if qd == nil {
 		return "\n  Loading queue details..."
@@ -1708,25 +2032,29 @@ func (m *ClassicAppModel) renderQueueInfo(contentW int) string {
 	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Consumers ] "))
 	statsStr := b.String()
 
+	conTableStartY := startY + countLines(statsStr)
 	var tableStr string
 	if len(qd.Consumers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active consumers.\n", indent)
 	} else {
-		tableStr = m.consumersTable.View()
+		tableStr = RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
+		m.recordTableRegion("consumers", tableStr, baseX, conTableStartY, 1, contentW)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	prodTableStartY := conTableStartY + countLines(tableStr) + countLines(prodHeader)
 	var prodTableStr string
 	if len(qd.Producers) == 0 {
 		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
 	} else {
-		prodTableStr = m.queueProducersTable.View()
+		prodTableStr = RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
+		m.recordTableRegion("producers", prodTableStr, baseX, prodTableStartY, 1, contentW)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
 
-func (m *ClassicAppModel) renderTopicDetail(contentW int) string {
+func (m *ClassicAppModel) renderTopicDetail(contentW, baseX, startY int) string {
 	td := m.selectedTopicDetail
 	if td == nil {
 		return "\n  Loading topic details..."
@@ -1756,19 +2084,23 @@ func (m *ClassicAppModel) renderTopicDetail(contentW int) string {
 	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Subscribers ] "))
 	statsStr := b.String()
 
+	subTableStartY := startY + countLines(statsStr)
 	var tableStr string
 	if len(td.Subscribers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active subscribers.\n", indent)
 	} else {
-		tableStr = m.topicSubscribersTable.View()
+		tableStr = RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
+		m.recordTableRegion("topicSubs", tableStr, baseX, subTableStartY, 1, contentW)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	prodTableStartY := subTableStartY + countLines(tableStr) + countLines(prodHeader)
 	var prodTableStr string
 	if len(td.Producers) == 0 {
 		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
 	} else {
-		prodTableStr = m.topicProducersTable.View()
+		prodTableStr = RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
+		m.recordTableRegion("topicProds", prodTableStr, baseX, prodTableStartY, 1, contentW)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
@@ -1935,6 +2267,9 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 	})
 
 	prodSlack := innerUsableWidth - 70 - 2
+	if prodSlack > 40 {
+		prodSlack = 40
+	}
 	if prodSlack < 16 {
 		prodSlack = 16
 	}
@@ -1949,6 +2284,9 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 	m.queueProducersTable.SetColumns(prodCols)
 
 	subSlack := innerUsableWidth - 80 - 2
+	if subSlack > 40 {
+		subSlack = 40
+	}
 	if subSlack < 16 {
 		subSlack = 16
 	}

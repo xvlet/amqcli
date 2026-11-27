@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,58 @@ const (
 	artemisStateSendToTopic
 	artemisStateConfirmDeleteTopic
 	artemisStateTopicDetail
+	artemisStateJMXOpExec
+	artemisStateStatus
+	artemisStateBrokerDiagram
+)
+
+type jmxSubTab int
+
+const (
+	jmxSubAttributes jmxSubTab = iota
+	jmxSubOperations
+	jmxSubChart
+)
+
+type runtimeSubTab int
+
+const (
+	runtimeSubMetrics runtimeSubTab = iota
+	runtimeSubSysProps
+	runtimeSubThreads
+)
+
+const chartHistoryMax = 60
+
+type queueChartHistory struct {
+	MessageCount         []float64
+	ConsumerCount        []float64
+	MessagesAdded        []float64
+	MessagesAcknowledged []float64
+	DeliveringCount      []float64
+}
+
+type brokerChartHistory struct {
+	TotalMessageCount         []float64
+	TotalMessagesAdded        []float64
+	TotalMessagesAcknowledged []float64
+	TotalConsumerCount        []float64
+	CPUUsage                  []float64
+	MemoryPercentUsage        []float64
+}
+
+type (
+	queueJMXOpsMsg         []domain.JMXOperation
+	brokerJMXOpsMsg        []domain.JMXOperation
+	sysPropsMsg            []domain.SystemProperty
+	threadsMsg             []domain.ThreadInfo
+	artemisBrokerStatusMsg domain.BrokerStatus
+	artemisAcceptorsMsg    []domain.Acceptor
+	jmxOpResultMsg         struct {
+		title  string
+		result string
+		err    error
+	}
 )
 
 // ArtemisAppModel is the dedicated TUI model and controller for ActiveMQ Artemis.
@@ -138,6 +191,61 @@ type ArtemisAppModel struct {
 	selectedMessages map[string]bool
 	confirmFocus     int
 	consumersTable   table.Model
+
+	// Sub-tab state across [2] Artemis JMX, [3] JMX, [4] Runtime
+	artemisJMXSubTab jmxSubTab
+	brokerJMXSubTab  jmxSubTab
+	runtimeSubTab    runtimeSubTab
+
+	// Sub-tab tables and cached data
+	queueOpsTable  table.Model
+	brokerOpsTable table.Model
+	sysPropsTable  table.Model
+	threadsTable   table.Model
+	queueOps       []domain.JMXOperation
+	brokerOps      []domain.JMXOperation
+	sysProps       []domain.SystemProperty
+	threads        []domain.ThreadInfo
+
+	// JMX operation execution state
+	jmxOpTargetType     string
+	jmxOpSelected       *domain.JMXOperation
+	jmxOpResultOpen     bool
+	jmxOpResultTitle    string
+	jmxOpResult         string
+	jmxOpResultViewport viewport.Model
+
+	// Thread stack trace detail viewport
+	threadDetailOpen     bool
+	threadDetailTitle    string
+	threadDetailViewport viewport.Model
+
+	// System Properties live filter
+	sysPropsFilter    string
+	sysPropsFiltering bool
+
+	// Rolling 60-sample chart history ring buffers
+	queueChartTarget   string
+	queueChartHistory  queueChartHistory
+	brokerChartHistory brokerChartHistory
+
+	// Status dashboard & Broker Diagram state
+	brokerStatus          domain.BrokerStatus
+	acceptors             []domain.Acceptor
+	statusViewport        viewport.Model
+	statusNetworkExpanded bool
+
+	diagramViewport     viewport.Model
+	diagramShowInternal bool
+	diagramShowQueues   bool
+	diagramFilter       string
+	diagramFilterActive bool
+	asciiMode           bool
+
+	// Mouse hitbox tracking (populated during View(), consumed in handleMouse())
+	mouseZones   MouseZoneMap
+	lastClick    clickTracker
+	tableRegions []tableRegion
 }
 
 // NewArtemisAppModel constructs a fully independent Artemis TUI stack.
@@ -288,6 +396,35 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	sessTable := table.New(table.WithColumns(sessCols), table.WithFocused(true))
 	sessTable.SetStyles(tblStyles)
 
+	opsCols := []table.Column{
+		{Title: "Operation", Width: 28},
+		{Title: "Parameters", Width: 28},
+		{Title: "Return Type", Width: 18},
+		{Title: "Description", Width: 40},
+	}
+	qOpsTable := table.New(table.WithColumns(opsCols), table.WithFocused(true))
+	qOpsTable.SetStyles(tblStyles)
+	bOpsTable := table.New(table.WithColumns(opsCols), table.WithFocused(true))
+	bOpsTable.SetStyles(tblStyles)
+
+	sysPropsCols := []table.Column{
+		{Title: "Key", Width: 36},
+		{Title: "Value", Width: 56},
+	}
+	spTable := table.New(table.WithColumns(sysPropsCols), table.WithFocused(true))
+	spTable.SetStyles(tblStyles)
+
+	threadCols := []table.Column{
+		{Title: fmt.Sprintf("%8s", "ID"), Width: 8},
+		{Title: "Name", Width: 36},
+		{Title: "State", Width: 15},
+		{Title: fmt.Sprintf("%9s", "Blocked"), Width: 9},
+		{Title: fmt.Sprintf("%9s", "Waited"), Width: 9},
+		{Title: "Lock", Width: 32},
+	}
+	thTable := table.New(table.WithColumns(threadCols), table.WithFocused(true))
+	thTable.SetStyles(tblStyles)
+
 	now := time.Now()
 	return &ArtemisAppModel{
 		uc:                    uc,
@@ -311,16 +448,32 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 		topicSubscribersTable: tSubTable,
 		topicProducersTable:   tProdTable,
 		queueProducersTable:   qProdTable,
+		queueOpsTable:         qOpsTable,
+		brokerOpsTable:        bOpsTable,
+		sysPropsTable:         spTable,
+		threadsTable:          thTable,
+		jmxOpResultViewport:   viewport.New(80, 18),
+		threadDetailViewport:  viewport.New(80, 18),
+		statusViewport:        viewport.New(80, 24),
+		diagramViewport:       viewport.New(80, 22),
+		diagramShowQueues:     true,
+		asciiMode:             lipgloss.ColorProfile() == termenv.Ascii,
 		selectedMessages:      make(map[string]bool),
 		searchForm:            NewSearchFormModel(),
 		defaultTTL:            defaultTTL,
 	}
 }
 
+// SetStartOnStatus configures the Artemis TUI to open on the Status dashboard
+// (matching the Artemis web console landing view).
+func (m *ArtemisAppModel) SetStartOnStatus() {
+	m.currentState = artemisStateStatus
+}
+
 // Init starts Artemis polling routines.
 func (m *ArtemisAppModel) Init() tea.Cmd {
 	m.isFetching = true
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		m.tickRefresh(),
 		m.fetchQueues(),
 		m.fetchTopics(),
@@ -328,7 +481,11 @@ func (m *ArtemisAppModel) Init() tea.Cmd {
 		m.fetchBrokerInfo(),
 		m.fetchBrokerStats(),
 		m.fetchJVMStats(),
-	)
+	}
+	if m.currentState == artemisStateStatus {
+		cmds = append(cmds, m.fetchBrokerStatus(), m.fetchAcceptors())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *ArtemisAppModel) tickRefresh() tea.Cmd {
@@ -394,6 +551,32 @@ func (m *ArtemisAppModel) fetchBrokerInfo() tea.Cmd {
 			return brokerInfoMsg("")
 		}
 		return brokerInfoMsg(info)
+	}
+}
+
+func (m *ArtemisAppModel) fetchBrokerStatus() tea.Cmd {
+	return func() tea.Msg {
+		if m.uc == nil {
+			return artemisBrokerStatusMsg(domain.BrokerStatus{})
+		}
+		st, err := m.uc.GetBrokerStatus()
+		if err != nil {
+			return artemisBrokerStatusMsg(domain.BrokerStatus{})
+		}
+		return artemisBrokerStatusMsg(st)
+	}
+}
+
+func (m *ArtemisAppModel) fetchAcceptors() tea.Cmd {
+	return func() tea.Msg {
+		if m.uc == nil {
+			return artemisAcceptorsMsg(nil)
+		}
+		accs, err := m.uc.GetAcceptors()
+		if err != nil {
+			return artemisAcceptorsMsg(nil)
+		}
+		return artemisAcceptorsMsg(accs)
 	}
 }
 
@@ -472,6 +655,72 @@ func (m *ArtemisAppModel) fetchSessions() tea.Cmd {
 	}
 }
 
+func (m *ArtemisAppModel) fetchQueueJMXOps(queueName, routingType string) tea.Cmd {
+	if queueName == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		ops, err := m.uc.ListJMXOperations("queue", queueName, routingType)
+		if err != nil {
+			return err
+		}
+		return queueJMXOpsMsg(ops)
+	}
+}
+
+func (m *ArtemisAppModel) fetchBrokerJMXOps() tea.Cmd {
+	return func() tea.Msg {
+		ops, err := m.uc.ListJMXOperations("broker", "", "")
+		if err != nil {
+			return err
+		}
+		return brokerJMXOpsMsg(ops)
+	}
+}
+
+func (m *ArtemisAppModel) fetchSystemProperties() tea.Cmd {
+	return func() tea.Msg {
+		props, err := m.uc.GetSystemProperties()
+		if err != nil {
+			return err
+		}
+		return sysPropsMsg(props)
+	}
+}
+
+func (m *ArtemisAppModel) fetchThreads() tea.Cmd {
+	return func() tea.Msg {
+		threads, err := m.uc.GetThreads()
+		if err != nil {
+			return err
+		}
+		return threadsMsg(threads)
+	}
+}
+
+func (m *ArtemisAppModel) executeJMXOperationCmd(targetType, queueName, routingType, opSignature string, args []interface{}) tea.Cmd {
+	return func() tea.Msg {
+		res, err := m.uc.ExecuteJMXOperation(targetType, queueName, routingType, opSignature, args)
+		displayName := opSignature
+		if idx := strings.Index(displayName, "("); idx >= 0 {
+			displayName = displayName[:idx]
+		}
+		title := displayName + "()"
+		if len(args) > 0 {
+			argStrs := make([]string, len(args))
+			for i, a := range args {
+				argStrs[i] = fmt.Sprintf("%v", a)
+			}
+			title = fmt.Sprintf("%s(%s)", displayName, strings.Join(argStrs, ", "))
+		}
+		return jmxOpResultMsg{
+			title:  title,
+			result: res,
+			err:    err,
+		}
+	}
+}
+
 func (m *ArtemisAppModel) buildConnectionRows(connections []domain.Connection) []table.Row {
 	rows := make([]table.Row, len(connections))
 	for i, c := range connections {
@@ -536,22 +785,34 @@ func (m *ArtemisAppModel) takeSnapshot() tea.Cmd {
 		if err != nil {
 			return snapshotSavedMsg{err: err}
 		}
-		defer func() { _ = f.Close() }()
+		var writeErr error
+		writef := func(format string, args ...interface{}) {
+			if writeErr != nil {
+				return
+			}
+			_, writeErr = fmt.Fprintf(f, format, args...)
+		}
 
 		sep := strings.Repeat("=", 80)
-		_, _ = fmt.Fprintf(f, "%s\nActiveMQ Artemis Diagnostic Snapshot\nTime: %s\nHost: %s\n%s\n\n",
+		writef("%s\nActiveMQ Artemis Diagnostic Snapshot\nTime: %s\nHost: %s\n%s\n\n",
 			sep, now.Format(time.RFC3339), m.host, sep)
 
-		_, _ = fmt.Fprintf(f, "[ Broker Info ]\n%s\n\n", m.brokerInfo)
-		_, _ = fmt.Fprintf(f, "[ Queues: %d ]\n", len(m.queues))
+		writef("[ Broker Info ]\n%s\n\n", m.brokerInfo)
+		writef("[ Queues: %d ]\n", len(m.queues))
 		for _, q := range m.queues {
-			_, _ = fmt.Fprintf(f, " - %s (Address: %s, Messages: %d, Consumers: %d)\n",
+			writef(" - %s (Address: %s, Messages: %d, Consumers: %d)\n",
 				q.Name, q.Address, q.Pending, q.Consumers)
 		}
-		_, _ = fmt.Fprintf(f, "\n[ Addresses: %d ]\n", len(m.addresses))
+		writef("\n[ Addresses: %d ]\n", len(m.addresses))
 		for _, a := range m.addresses {
-			_, _ = fmt.Fprintf(f, " - %s (Queues: %d, Messages: %d)\n",
+			writef(" - %s (Queues: %d, Messages: %d)\n",
 				a.Name, a.BoundQueues, a.Messages)
+		}
+		if closeErr := f.Close(); closeErr != nil && writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			return snapshotSavedMsg{err: writeErr}
 		}
 		return snapshotSavedMsg{err: nil, filename: filename}
 	}
@@ -569,6 +830,14 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.recalculateTableWidths()
+		vpW := msg.Width - 8
+		if vpW < 30 {
+			vpW = 30
+		}
+		vpH := msg.Height - 14
+		if vpH < 8 {
+			vpH = 8
+		}
 		if !m.viewportReady {
 			m.viewport = viewport.New(m.width-4, m.height-14)
 			m.viewportReady = true
@@ -576,6 +845,28 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.Width = msg.Width - 4
 			m.viewport.Height = msg.Height - 14
 		}
+		m.jmxOpResultViewport.Width = vpW
+		m.jmxOpResultViewport.Height = vpH
+		m.threadDetailViewport.Width = vpW
+		m.threadDetailViewport.Height = vpH
+
+		frameW := msg.Width - 4
+		if frameW < 40 {
+			frameW = 40
+		}
+		statusH := msg.Height - 11
+		if statusH < 10 {
+			statusH = 10
+		}
+		m.statusViewport.Width = frameW
+		m.statusViewport.Height = statusH
+
+		diagramH := msg.Height - 14
+		if diagramH < 10 {
+			diagramH = 10
+		}
+		m.diagramViewport.Width = frameW
+		m.diagramViewport.Height = diagramH
 		return m, nil
 
 	case error:
@@ -586,7 +877,7 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		nextTickCmd := m.tickRefresh()
 
-		if m.err != nil && (strings.Contains(m.err.Error(), "read-only") || strings.Contains(m.err.Error(), "snapshot")) {
+		if isTransientUIError(m.err) {
 			m.err = nil
 		}
 
@@ -599,14 +890,30 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case artemisStateList:
 			switch m.activeTab {
 			case TabRuntime:
-				return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats(), nextTickCmd)
-			case TabArtemisJMX:
-				if m.selectedQueue != "" {
-					return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.fetchBrokerStats(), nextTickCmd)
+				switch m.runtimeSubTab {
+				case runtimeSubSysProps:
+					return m, tea.Batch(m.fetchSystemProperties(), m.fetchJVMStats(), m.fetchBrokerStats(), nextTickCmd)
+				case runtimeSubThreads:
+					return m, tea.Batch(m.fetchThreads(), m.fetchJVMStats(), m.fetchBrokerStats(), nextTickCmd)
+				default:
+					return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats(), nextTickCmd)
 				}
-				return m, tea.Batch(m.fetchBrokerStats(), nextTickCmd)
+			case TabArtemisJMX:
+				qName := m.inspectedQueueName()
+				cmds := []tea.Cmd{m.fetchBrokerStats(), nextTickCmd}
+				if qName != "" {
+					cmds = append(cmds, m.fetchQueueDetail(qName))
+					if m.artemisJMXSubTab == jmxSubOperations && len(m.queueOps) == 0 {
+						cmds = append(cmds, m.fetchQueueJMXOps(qName, m.inspectedQueueRoutingType(qName)))
+					}
+				}
+				return m, tea.Batch(cmds...)
 			case TabJMX:
-				return m, tea.Batch(m.fetchBrokerStats(), nextTickCmd)
+				cmds := []tea.Cmd{m.fetchBrokerStats(), nextTickCmd}
+				if m.brokerJMXSubTab == jmxSubOperations && len(m.brokerOps) == 0 {
+					cmds = append(cmds, m.fetchBrokerJMXOps())
+				}
+				return m, tea.Batch(cmds...)
 			default:
 				return m, tea.Batch(m.fetchQueues(), m.fetchTopics(), nextTickCmd, m.fetchBrokerStats())
 			}
@@ -627,6 +934,10 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.fetchGlobalProducers(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateSessions:
 			return m, tea.Batch(m.fetchSessions(), nextTickCmd, m.fetchBrokerStats())
+		case artemisStateStatus:
+			return m, tea.Batch(m.fetchBrokerStatus(), m.fetchAcceptors(), m.fetchBrokerStats(), nextTickCmd)
+		case artemisStateBrokerDiagram:
+			return m, tea.Batch(m.fetchAddresses(), m.fetchQueues(), m.fetchBrokerStatus(), m.fetchBrokerStats(), nextTickCmd)
 		case artemisStateMessageList:
 			return m, tea.Batch(m.fetchMessages(), nextTickCmd, m.fetchBrokerStats())
 		case artemisStateQueueInfo:
@@ -643,13 +954,29 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case brokerStatsMsg:
+		m.isFetching = false
 		m.lastUpdated = time.Now()
-		m.brokerStats = domain.BrokerStats(msg)
+		stats := domain.BrokerStats(msg)
+		m.brokerStats = stats
+		m.recordBrokerChartSample(stats)
 		return m, nil
 
 	case jvmStatsMsg:
+		m.isFetching = false
 		m.lastUpdated = time.Now()
 		m.jvmStats = domain.JVMStats(msg)
+		return m, nil
+
+	case artemisBrokerStatusMsg:
+		m.isFetching = false
+		m.lastUpdated = time.Now()
+		m.brokerStatus = domain.BrokerStatus(msg)
+		return m, nil
+
+	case artemisAcceptorsMsg:
+		m.isFetching = false
+		m.lastUpdated = time.Now()
+		m.acceptors = []domain.Acceptor(msg)
 		return m, nil
 
 	case []domain.Queue:
@@ -768,6 +1095,7 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastUpdated = time.Now()
 		m.selectedQueueDetail = msg
 		if msg != nil {
+			m.recordQueueChartSample(msg)
 			rows := make([]table.Row, len(msg.Consumers))
 			for i, c := range msg.Consumers {
 				rows[i] = table.Row{
@@ -781,6 +1109,68 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.consumersTable.SetRows(rows)
 			m.queueProducersTable.SetRows(m.buildProducerRows(msg.Producers))
 		}
+		return m, nil
+
+	case queueJMXOpsMsg:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.queueOps = msg
+		m.queueOpsTable.SetRows(m.buildJMXOpsRows(msg))
+		if len(msg) > 0 && m.queueOpsTable.Cursor() < 0 {
+			m.queueOpsTable.SetCursor(0)
+		}
+		return m, nil
+
+	case brokerJMXOpsMsg:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.brokerOps = msg
+		m.brokerOpsTable.SetRows(m.buildJMXOpsRows(msg))
+		if len(msg) > 0 && m.brokerOpsTable.Cursor() < 0 {
+			m.brokerOpsTable.SetCursor(0)
+		}
+		return m, nil
+
+	case sysPropsMsg:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		sorted := make([]domain.SystemProperty, len(msg))
+		copy(sorted, msg)
+		sort.Slice(sorted, func(i, j int) bool {
+			return strings.ToLower(sorted[i].Key) < strings.ToLower(sorted[j].Key)
+		})
+		m.sysProps = sorted
+		m.updateSysPropsTableRows()
+		if len(sorted) > 0 && m.sysPropsTable.Cursor() < 0 {
+			m.sysPropsTable.SetCursor(0)
+		}
+		return m, nil
+
+	case threadsMsg:
+		m.isFetching = false
+		m.err = nil
+		m.lastUpdated = time.Now()
+		m.threads = msg
+		m.threadsTable.SetRows(m.buildThreadRows(msg))
+		if len(msg) > 0 && m.threadsTable.Cursor() < 0 {
+			m.threadsTable.SetCursor(0)
+		}
+		return m, nil
+
+	case jmxOpResultMsg:
+		m.isFetching = false
+		if msg.err != nil {
+			m.err = msg.err
+			return m, nil
+		}
+		m.err = nil
+		m.jmxOpResultOpen = true
+		m.jmxOpResultTitle = msg.title
+		m.jmxOpResult = msg.result
+		m.syncJMXOpResultViewport()
 		return m, nil
 
 	case *domain.TopicDetail:
@@ -814,6 +1204,9 @@ func (m *ArtemisAppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -842,7 +1235,8 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		artemisStateConfirmPauseResumeAddress,
 		artemisStateCreateTopic,
 		artemisStateSendToTopic,
-		artemisStateConfirmDeleteTopic:
+		artemisStateConfirmDeleteTopic,
+		artemisStateJMXOpExec:
 		if keyStr == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -869,15 +1263,123 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateTopicDetail(msg)
 	}
 
+	// 1b. Sub-tab Overlay Key Guarding (result viewports and inline filter input)
+	if m.jmxOpResultOpen && (m.activeTab == TabArtemisJMX || m.activeTab == TabJMX) {
+		switch keyStr {
+		case "ctrl+c", "q":
+			return m, tea.Quit
+		case "esc":
+			m.jmxOpResultOpen = false
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.jmxOpResultViewport, cmd = m.jmxOpResultViewport.Update(msg)
+		return m, cmd
+	}
+
+	if m.threadDetailOpen && m.activeTab == TabRuntime {
+		switch keyStr {
+		case "ctrl+c", "q":
+			return m, tea.Quit
+		case "esc":
+			m.threadDetailOpen = false
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.threadDetailViewport, cmd = m.threadDetailViewport.Update(msg)
+		return m, cmd
+	}
+
+	if m.activeTab == TabArtemis && m.currentState == artemisStateBrokerDiagram && m.diagramFilterActive {
+		switch msg.Type {
+		case tea.KeyCtrlC:
+			return m, tea.Quit
+		case tea.KeyEsc:
+			m.diagramFilterActive = false
+			m.diagramFilter = ""
+			m.diagramViewport.GotoTop()
+			return m, nil
+		case tea.KeyEnter:
+			m.diagramFilterActive = false
+			return m, nil
+		case tea.KeyBackspace:
+			runes := []rune(m.diagramFilter)
+			if len(runes) > 0 {
+				m.diagramFilter = string(runes[:len(runes)-1])
+				m.diagramViewport.GotoTop()
+			}
+			return m, nil
+		case tea.KeySpace:
+			m.diagramFilter += " "
+			m.diagramViewport.GotoTop()
+			return m, nil
+		case tea.KeyRunes:
+			m.diagramFilter += string(msg.Runes)
+			m.diagramViewport.GotoTop()
+			return m, nil
+		default:
+			return m, nil
+		}
+	}
+
+	if m.activeTab == TabRuntime && m.runtimeSubTab == runtimeSubSysProps && m.sysPropsFiltering {
+		switch msg.Type {
+		case tea.KeyCtrlC:
+			return m, tea.Quit
+		case tea.KeyEsc:
+			m.sysPropsFiltering = false
+			m.sysPropsFilter = ""
+			m.updateSysPropsTableRows()
+			m.sysPropsTable.GotoTop()
+			return m, nil
+		case tea.KeyEnter:
+			m.sysPropsFiltering = false
+			return m, nil
+		case tea.KeyBackspace:
+			runes := []rune(m.sysPropsFilter)
+			if len(runes) > 0 {
+				m.sysPropsFilter = string(runes[:len(runes)-1])
+				m.updateSysPropsTableRows()
+				m.sysPropsTable.GotoTop()
+			}
+			return m, nil
+		case tea.KeySpace:
+			m.sysPropsFilter += " "
+			m.updateSysPropsTableRows()
+			m.sysPropsTable.GotoTop()
+			return m, nil
+		case tea.KeyRunes:
+			m.sysPropsFilter += string(msg.Runes)
+			m.updateSysPropsTableRows()
+			m.sysPropsTable.GotoTop()
+			return m, nil
+		default:
+			return m, nil
+		}
+	}
+
 	switch keyStr {
 	case "1":
 		m.activeTab = TabArtemis
 		m.currentState = artemisStateList
 		return m, m.fetchQueues()
 	case "2":
+		prevQueue := m.selectedQueue
+		comingFromQueueList := m.activeTab == TabArtemis && m.currentState == artemisStateList
 		m.activeTab = TabArtemisJMX
 		m.currentState = artemisStateList
-		if m.selectedQueue == "" && len(m.queues) > 0 {
+		if comingFromQueueList && len(m.queues) > 0 {
+			if row := m.queueTable.SelectedRow(); len(row) > 0 {
+				m.selectedQueue = cleanQueueDisplayName(row[0])
+			} else {
+				cursor := m.queueTable.Cursor()
+				if cursor >= 0 && cursor < len(m.queues) {
+					m.selectedQueue = m.queues[cursor].Name
+				} else {
+					m.selectedQueue = m.queues[0].Name
+				}
+			}
+		} else if m.selectedQueue == "" && len(m.queues) > 0 {
 			cursor := m.queueTable.Cursor()
 			if cursor >= 0 && cursor < len(m.queues) {
 				m.selectedQueue = m.queues[cursor].Name
@@ -885,21 +1387,52 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.selectedQueue = m.queues[0].Name
 			}
 		}
-		if m.selectedQueue != "" {
-			return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.fetchBrokerStats())
+		if m.selectedQueue != prevQueue {
+			m.queueOps = nil
+			m.queueOpsTable.SetRows(nil)
+			m.selectedQueueDetail = nil
 		}
-		return m, m.fetchBrokerStats()
+		cmds := []tea.Cmd{m.fetchBrokerStats()}
+		if qName := m.inspectedQueueName(); qName != "" {
+			cmds = append(cmds, m.fetchQueueDetail(qName))
+			if m.artemisJMXSubTab == jmxSubOperations {
+				cmds = append(cmds, m.fetchQueueJMXOps(qName, m.inspectedQueueRoutingType(qName)))
+			}
+		}
+		return m, tea.Batch(cmds...)
 	case "3":
 		m.activeTab = TabJMX
 		m.currentState = artemisStateList
-		return m, m.fetchBrokerStats()
+		cmds := []tea.Cmd{m.fetchBrokerStats()}
+		if m.brokerJMXSubTab == jmxSubOperations {
+			cmds = append(cmds, m.fetchBrokerJMXOps())
+		}
+		return m, tea.Batch(cmds...)
 	case "4":
 		m.activeTab = TabRuntime
 		m.currentState = artemisStateList
-		return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats())
+		cmds := []tea.Cmd{m.fetchJVMStats(), m.fetchBrokerStats()}
+		switch m.runtimeSubTab {
+		case runtimeSubSysProps:
+			cmds = append(cmds, m.fetchSystemProperties())
+		case runtimeSubThreads:
+			cmds = append(cmds, m.fetchThreads())
+		}
+		return m, tea.Batch(cmds...)
 	case "ctrl+c", "q":
 		return m, tea.Quit
 	case "esc":
+		if m.activeTab == TabRuntime && m.runtimeSubTab == runtimeSubSysProps && m.sysPropsFilter != "" {
+			m.sysPropsFilter = ""
+			m.updateSysPropsTableRows()
+			m.sysPropsTable.GotoTop()
+			return m, nil
+		}
+		if m.activeTab == TabArtemis && m.currentState == artemisStateBrokerDiagram && m.diagramFilter != "" {
+			m.diagramFilter = ""
+			m.diagramViewport.GotoTop()
+			return m, nil
+		}
 		if m.currentState == artemisStateMessageDetail {
 			m.currentState = artemisStateMessageList
 			return m, nil
@@ -920,7 +1453,14 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.currentState = artemisStateConnections
 			return m, m.fetchConnections()
 		}
-		if m.currentState == artemisStateAddresses || m.currentState == artemisStateConnections || m.currentState == artemisStateConsumers || m.currentState == artemisStateTopics || m.currentState == artemisStateProducers || m.currentState == artemisStateSessions {
+		if m.currentState == artemisStateAddresses ||
+			m.currentState == artemisStateConnections ||
+			m.currentState == artemisStateConsumers ||
+			m.currentState == artemisStateTopics ||
+			m.currentState == artemisStateProducers ||
+			m.currentState == artemisStateSessions ||
+			m.currentState == artemisStateStatus ||
+			m.currentState == artemisStateBrokerDiagram {
 			m.currentState = artemisStateList
 			return m, m.fetchQueues()
 		}
@@ -939,14 +1479,29 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.activeTab {
 		case TabRuntime:
-			return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats())
-		case TabArtemisJMX:
-			if m.selectedQueue != "" {
-				return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.fetchBrokerStats())
+			switch m.runtimeSubTab {
+			case runtimeSubSysProps:
+				return m, tea.Batch(m.fetchSystemProperties(), m.fetchJVMStats(), m.fetchBrokerStats())
+			case runtimeSubThreads:
+				return m, tea.Batch(m.fetchThreads(), m.fetchJVMStats(), m.fetchBrokerStats())
+			default:
+				return m, tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats())
 			}
-			return m, m.fetchBrokerStats()
+		case TabArtemisJMX:
+			cmds := []tea.Cmd{m.fetchBrokerStats()}
+			if qName := m.inspectedQueueName(); qName != "" {
+				cmds = append(cmds, m.fetchQueueDetail(qName))
+				if m.artemisJMXSubTab == jmxSubOperations {
+					cmds = append(cmds, m.fetchQueueJMXOps(qName, m.inspectedQueueRoutingType(qName)))
+				}
+			}
+			return m, tea.Batch(cmds...)
 		case TabJMX:
-			return m, m.fetchBrokerStats()
+			cmds := []tea.Cmd{m.fetchBrokerStats()}
+			if m.brokerJMXSubTab == jmxSubOperations {
+				cmds = append(cmds, m.fetchBrokerJMXOps())
+			}
+			return m, tea.Batch(cmds...)
 		default:
 			if m.currentState == artemisStateAddresses {
 				return m, m.fetchAddresses()
@@ -957,18 +1512,26 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.currentState == artemisStateConsumers {
 				return m, m.fetchConsumers()
 			}
+			if m.currentState == artemisStateProducers {
+				return m, m.fetchGlobalProducers()
+			}
+			if m.currentState == artemisStateSessions {
+				return m, m.fetchSessions()
+			}
 			if m.currentState == artemisStateTopics {
 				return m, m.fetchTopics()
+			}
+			if m.currentState == artemisStateStatus {
+				return m, tea.Batch(m.fetchBrokerStatus(), m.fetchAcceptors(), m.fetchBrokerStats())
+			}
+			if m.currentState == artemisStateBrokerDiagram {
+				return m, tea.Batch(m.fetchAddresses(), m.fetchQueues(), m.fetchBrokerStatus(), m.fetchBrokerStats())
 			}
 			return m, tea.Batch(m.fetchQueues(), m.fetchTopics(), m.fetchBrokerStats())
 		}
 	case "o", "O":
-		if m.activeTab == TabArtemis && (m.currentState == artemisStateList || m.currentState == artemisStateConnections || m.currentState == artemisStateConsumers || m.currentState == artemisStateAddresses || m.currentState == artemisStateTopics) {
-			m.currentState = artemisStateProducers
-			m.globalProducers = nil
-			m.allProducersTable.SetRows([]table.Row{})
-			m.allProducersTable.SetCursor(0)
-			return m, m.fetchGlobalProducers()
+		if m.activeTab == TabArtemis && artemisMainViewIndex(m.currentState) >= 0 {
+			return m, m.switchArtemisView(artemisStateProducers)
 		}
 		m.err = fmt.Errorf("generating diagnostic snapshot")
 		return m, m.takeSnapshot()
@@ -976,12 +1539,68 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch m.activeTab {
 	case TabArtemis:
+		if idx := artemisMainViewIndex(m.currentState); idx >= 0 {
+			switch keyStr {
+			case "tab":
+				next := artemisMainViews[(idx+1)%len(artemisMainViews)]
+				return m, m.switchArtemisView(next)
+			case "shift+tab":
+				prev := artemisMainViews[(idx-1+len(artemisMainViews))%len(artemisMainViews)]
+				return m, m.switchArtemisView(prev)
+			case "h", "H":
+				return m, m.switchArtemisView(artemisStateStatus)
+			case "b", "B":
+				return m, m.switchArtemisView(artemisStateBrokerDiagram)
+			case "t", "T":
+				return m, m.switchArtemisView(artemisStateTopics)
+			case "a", "A":
+				return m, m.switchArtemisView(artemisStateAddresses)
+			case "n", "N":
+				return m, m.switchArtemisView(artemisStateConnections)
+			case "e", "E":
+				return m, m.switchArtemisView(artemisStateSessions)
+			case "o", "O":
+				return m, m.switchArtemisView(artemisStateProducers)
+			case "K":
+				return m, m.switchArtemisView(artemisStateConsumers)
+			case "k":
+				if m.currentState != artemisStateTopics && m.currentState != artemisStateStatus && m.currentState != artemisStateBrokerDiagram {
+					return m, m.switchArtemisView(artemisStateConsumers)
+				}
+			}
+		}
+
 		switch m.currentState {
+		case artemisStateStatus:
+			switch keyStr {
+			case "v", "V":
+				m.statusNetworkExpanded = !m.statusNetworkExpanded
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.statusViewport, cmd = m.statusViewport.Update(msg)
+			return m, cmd
+
+		case artemisStateBrokerDiagram:
+			switch keyStr {
+			case "x", "X":
+				m.diagramShowInternal = !m.diagramShowInternal
+				m.diagramViewport.GotoTop()
+				return m, nil
+			case "d", "D":
+				m.diagramShowQueues = !m.diagramShowQueues
+				m.diagramViewport.GotoTop()
+				return m, nil
+			case "/":
+				m.diagramFilterActive = true
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.diagramViewport, cmd = m.diagramViewport.Update(msg)
+			return m, cmd
+
 		case artemisStateList:
 			switch keyStr {
-			case "a", "A":
-				m.currentState = artemisStateAddresses
-				return m, m.fetchAddresses()
 			case "c", "C":
 				if m.readOnly {
 					m.err = fmt.Errorf("read-only mode is active")
@@ -1105,37 +1724,6 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.filterKeyword = ""
 					return m, m.fetchMessages()
 				}
-			case "n", "N":
-				m.currentState = artemisStateConnections
-				m.connections = nil
-				m.connectionsTable.SetRows([]table.Row{})
-				m.connectionsTable.SetCursor(0)
-				return m, m.fetchConnections()
-			case "k", "K":
-				m.currentState = artemisStateConsumers
-				m.globalConsumers = nil
-				m.allConsumersTable.SetRows([]table.Row{})
-				m.allConsumersTable.SetCursor(0)
-				return m, m.fetchConsumers()
-			case "o", "O":
-				m.currentState = artemisStateProducers
-				m.globalProducers = nil
-				m.allProducersTable.SetRows([]table.Row{})
-				m.allProducersTable.SetCursor(0)
-				return m, m.fetchGlobalProducers()
-			case "e", "E":
-				m.currentState = artemisStateSessions
-				m.selectedConnectionID = ""
-				m.sessions = nil
-				m.sessionsTable.SetRows([]table.Row{})
-				m.sessionsTable.SetCursor(0)
-				return m, m.fetchSessions()
-			case "t", "T", "tab":
-				m.currentState = artemisStateTopics
-				m.topics = nil
-				m.topicTable.SetRows([]table.Row{})
-				m.topicTable.SetCursor(0)
-				return m, m.fetchTopics()
 			}
 			var cmd tea.Cmd
 			m.queueTable, cmd = m.queueTable.Update(msg)
@@ -1143,9 +1731,6 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		case artemisStateTopics:
 			switch keyStr {
-			case "esc", "tab":
-				m.currentState = artemisStateList
-				return m, m.fetchQueues()
 			case "enter":
 				cursor := m.topicTable.Cursor()
 				if cursor < 0 && len(m.topics) > 0 {
@@ -1212,12 +1797,6 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.popupForm.Init()
 			case "r", "R":
 				return m, m.fetchTopics()
-			case "a", "A":
-				m.currentState = artemisStateAddresses
-				return m, m.fetchAddresses()
-			case "n", "N":
-				m.currentState = artemisStateConnections
-				return m, m.fetchConnections()
 			}
 			var cmd tea.Cmd
 			m.topicTable, cmd = m.topicTable.Update(msg)
@@ -1476,8 +2055,11 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch keyStr {
 			case "c":
 				if m.selectedMessage != nil {
-					_ = clipboard.WriteAll(m.selectedMessage.Body)
-					m.err = fmt.Errorf("payload copied to clipboard")
+					if err := clipboard.WriteAll(m.selectedMessage.Body); err != nil {
+						m.err = fmt.Errorf("failed to copy to clipboard: %v", err)
+					} else {
+						m.err = fmt.Errorf("payload copied to clipboard")
+					}
 				}
 				return m, nil
 			case "C":
@@ -1539,15 +2121,96 @@ func (m *ArtemisAppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.viewport, cmd = m.viewport.Update(msg)
 			return m, cmd
 		}
+
+	case TabArtemisJMX:
+		switch keyStr {
+		case "tab", "right":
+			m.artemisJMXSubTab = (m.artemisJMXSubTab + 1) % 3
+			return m, m.lazyLoadArtemisJMXSubTab()
+		case "shift+tab", "left":
+			m.artemisJMXSubTab = (m.artemisJMXSubTab + 2) % 3
+			return m, m.lazyLoadArtemisJMXSubTab()
+		}
+		switch m.artemisJMXSubTab {
+		case jmxSubOperations:
+			if keyStr == "enter" {
+				return m.triggerJMXOperation("queue")
+			}
+			var cmd tea.Cmd
+			m.queueOpsTable, cmd = m.queueOpsTable.Update(msg)
+			return m, cmd
+		case jmxSubChart:
+			if keyStr == "c" || keyStr == "C" {
+				m.queueChartHistory = queueChartHistory{}
+				m.err = fmt.Errorf("queue chart history cleared")
+				return m, nil
+			}
+		}
+
+	case TabJMX:
+		switch keyStr {
+		case "tab", "right":
+			m.brokerJMXSubTab = (m.brokerJMXSubTab + 1) % 3
+			return m, m.lazyLoadBrokerJMXSubTab()
+		case "shift+tab", "left":
+			m.brokerJMXSubTab = (m.brokerJMXSubTab + 2) % 3
+			return m, m.lazyLoadBrokerJMXSubTab()
+		}
+		switch m.brokerJMXSubTab {
+		case jmxSubOperations:
+			if keyStr == "enter" {
+				return m.triggerJMXOperation("broker")
+			}
+			var cmd tea.Cmd
+			m.brokerOpsTable, cmd = m.brokerOpsTable.Update(msg)
+			return m, cmd
+		case jmxSubChart:
+			if keyStr == "c" || keyStr == "C" {
+				m.brokerChartHistory = brokerChartHistory{}
+				m.err = fmt.Errorf("broker chart history cleared")
+				return m, nil
+			}
+		}
+
+	case TabRuntime:
+		switch keyStr {
+		case "tab", "right":
+			m.runtimeSubTab = (m.runtimeSubTab + 1) % 3
+			return m, m.lazyLoadRuntimeSubTab()
+		case "shift+tab", "left":
+			m.runtimeSubTab = (m.runtimeSubTab + 2) % 3
+			return m, m.lazyLoadRuntimeSubTab()
+		}
+		switch m.runtimeSubTab {
+		case runtimeSubSysProps:
+			if keyStr == "/" {
+				m.sysPropsFiltering = true
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.sysPropsTable, cmd = m.sysPropsTable.Update(msg)
+			return m, cmd
+		case runtimeSubThreads:
+			if keyStr == "enter" {
+				m.openSelectedThreadDetail()
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.threadsTable, cmd = m.threadsTable.Update(msg)
+			return m, cmd
+		}
 	}
 
 	return m, nil
 }
 
 func (m *ArtemisAppModel) View() string {
-	contentW := m.width - 6
-	if contentW < 20 {
-		contentW = 20
+	m.mouseZones.Reset()
+	m.tableRegions = m.tableRegions[:0]
+
+	frameW := m.width - 4
+	if frameW < 40 {
+		frameW = 40
 	}
 
 	envStyle := lipgloss.NewStyle().Bold(true)
@@ -1563,29 +2226,36 @@ func (m *ArtemisAppModel) View() string {
 	if m.brokerInfo != "" {
 		brokerInfoStr = fmt.Sprintf(" [%s]", m.brokerInfo)
 	}
-	if m.err != nil && !strings.Contains(m.err.Error(), "read-only") && !strings.Contains(m.err.Error(), "snapshot") {
+	if m.err != nil && !isTransientUIError(m.err) {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Error).Render(fmt.Sprintf("%s Disconnected", m.host))
 	} else {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Success).Render(fmt.Sprintf("%s Connected%s", m.host, brokerInfoStr))
 	}
 
-	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I ")
+	logoText := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8bd5ca")).Render("A M Q C L I")
 
-	topNav := m.renderTopNav()
-	headerSpace := m.width - lipgloss.Width(topNav) - lipgloss.Width(logoText) - 2
-	if headerSpace < 0 {
-		headerSpace = 0
+	const baseX = 2
+	topLeft := m.renderTopNav(baseX, 1)
+	if ctx := m.renderHeaderContext(); ctx != "" {
+		dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("  |  ")
+		topLeft += dimPipe + ctx
 	}
-	topHeader := "\n" + lipgloss.JoinHorizontal(lipgloss.Top, topNav, strings.Repeat(" ", headerSpace), logoText)
+	topHeader := "\n" + lipgloss.NewStyle().MarginLeft(2).Render(JoinLeftRight(topLeft, logoText, frameW))
 
-	subHeader := m.renderSubMenu()
-	body := m.renderBody(contentW)
-	footer := m.renderFooter(contentW, connPart)
+	bodyStartY := countLines(topHeader)
+	body := m.renderBody(frameW, baseX, bodyStartY)
 
-	return lipgloss.JoinVertical(lipgloss.Left, topHeader, subHeader, body, footer)
+	bodyLines := countLines(body)
+	if bodyLines == 0 {
+		bodyLines = 1
+	}
+	footerStartY := bodyStartY + bodyLines
+	footer := m.renderFooter(frameW, connPart, baseX, footerStartY)
+
+	return lipgloss.JoinVertical(lipgloss.Left, topHeader, body, footer)
 }
 
-func (m *ArtemisAppModel) renderTopNav() string {
+func (m *ArtemisAppModel) renderTopNav(baseX, baseY int) string {
 	tabs := []string{
 		"[1] Artemis",
 		"[2] Artemis JMX",
@@ -1593,7 +2263,9 @@ func (m *ArtemisAppModel) renderTopNav() string {
 		"[4] Runtime",
 	}
 
-	dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" | ")
+	const sep = "  "
+	const sepW = 2
+	curX := baseX
 	renderedTabs := make([]string, len(tabs))
 	for i, t := range tabs {
 		if ArtemisTab(i) == m.activeTab {
@@ -1606,95 +2278,45 @@ func (m *ArtemisAppModel) renderTopNav() string {
 				Foreground(AppTheme.MutedText).
 				Render(t)
 		}
+		w := lipgloss.Width(renderedTabs[i])
+		m.mouseZones.Add(fmt.Sprintf("topTab:%d", i), curX, baseY, w, 1)
+		curX += w + sepW
 	}
 
-	return lipgloss.NewStyle().MarginLeft(2).Render(strings.Join(renderedTabs, dimPipe))
+	return strings.Join(renderedTabs, sep)
 }
 
-func (m *ArtemisAppModel) renderSubMenu() string {
-	y := lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Render
+func (m *ArtemisAppModel) renderHeaderContext() string {
+	titleStyleLocal := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
 
 	switch m.activeTab {
 	case TabRuntime:
-		return lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Runtime: JVM & System Metrics | Sub-tabs: System properties | [%s] | Threads | Action: <%s>efresh | <%s> Back",
-				y("Metrics"), y("R"), y("Esc")),
-		)
+		return titleStyleLocal.Render("Runtime: JVM & System Metrics")
 	case TabArtemisJMX:
 		qName := m.selectedQueue
 		if qName == "" && len(m.queues) > 0 {
 			qName = m.queues[0].Name
 		}
 		if qName != "" {
-			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Queue Inspection: %s | Sub-tabs: [%s] | Operations | Chart | Browse Messages | Action: <%s> Back | <%s>efresh | <%s> Snapshot(Queue)",
-					qName, y("Attributes"), y("Esc"), y("R"), y("o")),
-			)
+			return titleStyleLocal.Render(fmt.Sprintf("Queue Inspection: %s", qName))
 		}
-		return lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Queue Inspection | Sub-tabs: [%s] | Operations | Chart | Action: <%s> Back | <%s>efresh",
-				y("Attributes"), y("Esc"), y("R")),
-		)
+		return titleStyleLocal.Render("Queue Inspection")
 	case TabJMX:
-		return lipgloss.NewStyle().MarginLeft(2).Render(
-			fmt.Sprintf("Broker Diagnostics | Sub-tabs: [%s] | Operations | Chart | Action: <%s> Back | <%s> Snapshot(Full) | <%s>efresh",
-				y("Attributes"), y("Esc"), y("o"), y("R")),
-		)
+		return titleStyleLocal.Render("Broker Diagnostics")
 	case TabArtemis:
 		fallthrough
 	default:
 		switch m.currentState {
-		case artemisStateList:
-			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 0)
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | <%s>essions | <%s>roducers | <%s>onsumers | <%s>ddresses | [%s] | <%s>opics | Broker Diagram",
-				y("N"), y("E"), y("O"), y("K"), y("A"), y("Queues"), y("T"))
-			action := fmt.Sprintf("Action: <%s> Browse | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s> Topics | <%s> Create | <%s> Delete | <%s> Purge | <%s> Pause | <%s> Reset | <%s> Send | <%s> MoveAll | <%s> RetryAll | <%s> Info | <%s>efresh",
-				y("Enter"), y("A"), y("N"), y("K"), y("T"), y("C"), y("D"), y("p"), y("P"), y("R"), y("S"), y("M"), y("Y"), y("I"), y("r"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs+" | "+action)
-		case artemisStateTopics:
-			tabBar := RenderHtopTabs([]string{"Queue", "Topic"}, 1)
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | <%s>onsumers | <%s>ddresses | <%s>ueues | [%s] | Broker Diagram",
-				y("N"), y("K"), y("A"), y("Esc/Tab"), y("Topics"))
-			action := fmt.Sprintf("Action: <%s> View Sub/Prod | <%s> Back to Queues | <%s> Create | <%s> Send | <%s> Delete | <%s> Addrs | <%s> Conns | <%s> Consumers | <%s>efresh",
-				y("Enter"), y("Esc/Tab"), y("C"), y("S"), y("D"), y("A"), y("N"), y("K"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(tabBar) + "\n" + lipgloss.NewStyle().MarginLeft(2).Render(subTabs+" | "+action)
 		case artemisStateTopicDetail:
 			topicName := ""
 			if m.selectedTopicDetail != nil {
 				topicName = m.selectedTopicDetail.Name
 			}
-			action := fmt.Sprintf("Topic Info: %s | Action: <%s> Back | <%s>efresh",
-				topicName, y("Esc"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(action)
-		case artemisStateConnections:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | [%s] | <%s>essions | <%s>roducers | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
-				y("Connections"), y("E"), y("O"), y("K"), y("A"), y("Esc"))
-			action := fmt.Sprintf("Action: <%s> View Sessions (Drilldown) | <%s> Back to Queues | <%s> Disconnect | <%s>efresh", y("Enter"), y("Esc"), y("d/x"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
-		case artemisStateProducers:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | <%s>essions | [%s] | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
-				y("N"), y("E"), y("Producers"), y("K"), y("A"), y("Esc"))
-			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s>efresh", y("Esc"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
+			return titleStyleLocal.Render(fmt.Sprintf("Topic Info: %s", topicName))
 		case artemisStateSessions:
-			title := "All Sessions"
 			if m.selectedConnectionID != "" {
-				title = fmt.Sprintf("Sessions (Connection: %s)", m.selectedConnectionID)
+				return titleStyleLocal.Render(fmt.Sprintf("Sessions (Connection: %s)", m.selectedConnectionID))
 			}
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | [%s] | <%s>roducers | <%s>onsumers | <%s>ddresses | <%s>ueues | Broker Diagram",
-				y("N"), y("Sessions"), y("O"), y("K"), y("A"), y("Esc"))
-			action := fmt.Sprintf("Action: %s | <%s> Back | <%s>efresh", title, y("Esc"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
-		case artemisStateConsumers:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | <%s>onnections | Sessions | Producers | [%s] | <%s>ddresses | <%s>ueues | Broker Diagram",
-				y("N"), y("Consumers"), y("A"), y("Esc"))
-			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Close Consumer | <%s>efresh", y("Esc"), y("d/x"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
-		case artemisStateAddresses:
-			subTabs := fmt.Sprintf("Sub-tabs: Status | Connections | Sessions | Producers | Consumers | [%s] | <%s>ueues | Broker Diagram",
-				y("Addresses"), y("Esc"))
-			action := fmt.Sprintf("Action: <%s> Back to Queues | <%s> Pause/Resume | <%s>efresh", y("Esc"), y("P"), y("R"))
-			return lipgloss.NewStyle().MarginLeft(2).Render(subTabs + " | " + action)
 		case artemisStateMessageList:
 			filterInfo := ""
 			if m.isFiltered && m.filterKeyword != "" {
@@ -1702,55 +2324,194 @@ func (m *ArtemisAppModel) renderSubMenu() string {
 					fmt.Sprintf(" [Filter: %s (%s)]", m.filterKeyword, m.filterType),
 				)
 			}
-			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Browsing Messages: %s (%d messages)%s | Action: <%s> Back | <%s> Detail | <%s>opy | <%s> Move | <%s> MoveAll | <%s> RetryAll | [%s]elete | [%s]earch | <%s> Select | <%s>efresh",
-					m.selectedQueue, len(m.getFilteredMessages()), filterInfo, y("Esc"), y("Enter"), y("C"), y("m"), y("M"), y("Y"), y("D"), y("/"), y("Space"), y("R")),
-			)
+			return titleStyleLocal.Render(fmt.Sprintf("Browsing Messages: %s (%d messages)", m.selectedQueue, len(m.getFilteredMessages()))) + filterInfo
 		case artemisStateMessageDetail:
-			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Message Detail: %s | Action: <%s> Back | <%s> Clip | <%s>opy Queue | [%s]elete | [%s] Move | [%s] Retry",
-					m.selectedQueue, y("Esc"), y("c"), y("C"), y("D"), y("M"), y("R")),
-			)
+			return titleStyleLocal.Render(fmt.Sprintf("Message Detail: %s", m.selectedQueue))
 		case artemisStateQueueInfo:
-			return lipgloss.NewStyle().MarginLeft(2).Render(
-				fmt.Sprintf("Queue Info: %s | Action: <%s> Back | <%s> Switch Con/Prod | <%s>efresh",
-					m.selectedQueue, y("Esc"), y("Tab"), y("R")),
-			)
+			return titleStyleLocal.Render(fmt.Sprintf("Queue Info: %s", m.selectedQueue))
 		}
 	}
 	return ""
 }
 
-func (m *ArtemisAppModel) renderBody(contentW int) string {
-	appBorder := lipgloss.NormalBorder()
-	if lipgloss.ColorProfile() == termenv.Ascii {
-		appBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
+var artemisMainViews = []artemisState{
+	artemisStateStatus,
+	artemisStateConnections,
+	artemisStateSessions,
+	artemisStateProducers,
+	artemisStateConsumers,
+	artemisStateAddresses,
+	artemisStateList,
+	artemisStateTopics,
+	artemisStateBrokerDiagram,
+}
+
+func artemisMainViewIndex(s artemisState) int {
+	for i, v := range artemisMainViews {
+		if v == s {
+			return i
 		}
 	}
+	return -1
+}
+
+func (m *ArtemisAppModel) switchArtemisView(target artemisState) tea.Cmd {
+	switch target {
+	case artemisStateStatus:
+		m.currentState = artemisStateStatus
+		m.statusViewport.GotoTop()
+		return tea.Batch(m.fetchBrokerStatus(), m.fetchAcceptors(), m.fetchBrokerStats())
+	case artemisStateBrokerDiagram:
+		m.currentState = artemisStateBrokerDiagram
+		m.diagramFilterActive = false
+		m.diagramViewport.GotoTop()
+		return tea.Batch(m.fetchAddresses(), m.fetchQueues(), m.fetchBrokerStatus(), m.fetchBrokerStats())
+	case artemisStateList:
+		m.currentState = artemisStateList
+		return m.fetchQueues()
+	case artemisStateTopics:
+		m.currentState = artemisStateTopics
+		m.topics = nil
+		m.topicTable.SetRows([]table.Row{})
+		m.topicTable.SetCursor(0)
+		return m.fetchTopics()
+	case artemisStateAddresses:
+		m.currentState = artemisStateAddresses
+		return m.fetchAddresses()
+	case artemisStateConnections:
+		m.currentState = artemisStateConnections
+		m.connections = nil
+		m.connectionsTable.SetRows([]table.Row{})
+		m.connectionsTable.SetCursor(0)
+		return m.fetchConnections()
+	case artemisStateSessions:
+		m.currentState = artemisStateSessions
+		m.selectedConnectionID = ""
+		m.sessions = nil
+		m.sessionsTable.SetRows([]table.Row{})
+		m.sessionsTable.SetCursor(0)
+		return m.fetchSessions()
+	case artemisStateProducers:
+		m.currentState = artemisStateProducers
+		m.globalProducers = nil
+		m.allProducersTable.SetRows([]table.Row{})
+		m.allProducersTable.SetCursor(0)
+		return m.fetchGlobalProducers()
+	case artemisStateConsumers:
+		m.currentState = artemisStateConsumers
+		m.globalConsumers = nil
+		m.allConsumersTable.SetRows([]table.Row{})
+		m.allConsumersTable.SetCursor(0)
+		return m.fetchConsumers()
+	}
+	return nil
+}
+
+func (m *ArtemisAppModel) renderBottomTabs(frameW, baseX, baseY int) string {
+	mutedStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	accentStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Info)
+
+	switch m.activeTab {
+	case TabRuntime:
+		sections := []ShortcutItem{
+			{Label: "Metrics"},
+			{Label: "System Properties"},
+			{Label: "Threads"},
+		}
+		return RenderViewTabsWithZones("Section [Tab]:", sections, int(m.runtimeSubTab), frameW, baseX, baseY, "subTab:", &m.mouseZones)
+	case TabArtemisJMX:
+		sections := []ShortcutItem{
+			{Label: "Attributes"},
+			{Label: "Operations"},
+			{Label: "Chart"},
+		}
+		return RenderViewTabsWithZones("Section [Tab]:", sections, int(m.artemisJMXSubTab), frameW, baseX, baseY, "subTab:", &m.mouseZones)
+	case TabJMX:
+		sections := []ShortcutItem{
+			{Label: "Attributes"},
+			{Label: "Operations"},
+			{Label: "Chart"},
+		}
+		return RenderViewTabsWithZones("Section [Tab]:", sections, int(m.brokerJMXSubTab), frameW, baseX, baseY, "subTab:", &m.mouseZones)
+	case TabArtemis:
+		fallthrough
+	default:
+		views := []ShortcutItem{
+			{Key: "H", Label: "Status"},
+			{Key: "N", Label: "Connections"},
+			{Key: "E", Label: "Sessions"},
+			{Key: "O", Label: "Producers"},
+			{Key: "K", Label: "Consumers"},
+			{Key: "A", Label: "Addresses"},
+			{Key: "Esc", Label: "Queues"},
+			{Key: "T", Label: "Topics"},
+			{Key: "B", Label: "Broker Diagram"},
+		}
+		var activeIdx int
+		switch m.currentState {
+		case artemisStateTopicDetail:
+			topicName := ""
+			if m.selectedTopicDetail != nil {
+				topicName = m.selectedTopicDetail.Name
+			}
+			return mutedStyle.Render("Topic: ") + accentStyle.Render(topicName)
+		case artemisStateMessageList, artemisStateMessageDetail, artemisStateQueueInfo:
+			return mutedStyle.Render("Queue: ") + accentStyle.Render(m.selectedQueue)
+		default:
+			activeIdx = artemisMainViewIndex(m.currentState)
+			if activeIdx < 0 {
+				activeIdx = artemisMainViewIndex(artemisStateList)
+			}
+		}
+		return RenderViewTabsWithZones("Views [Tab]:", views, activeIdx, frameW, baseX, baseY, "view:", &m.mouseZones)
+	}
+}
+
+func (m *ArtemisAppModel) renderBody(frameW, baseX, bodyStartY int) string {
+	margin := lipgloss.NewStyle().MarginLeft(2)
+	topDiv := RenderDivider(frameW, AppTheme.Primary)
 
 	switch m.activeTab {
 	case TabArtemis:
 		switch m.currentState {
+		case artemisStateStatus:
+			return margin.Render(topDiv + "\n" + m.renderStatusView(frameW, baseX, bodyStartY+1))
+		case artemisStateBrokerDiagram:
+			return margin.Render(topDiv + "\n" + m.renderBrokerDiagramView(frameW, baseX, bodyStartY+1))
 		case artemisStateList:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.queueTable.View())
+			tblView := RenderStyledTable(m.queueTable, styleArtemisQueueCell)
+			m.recordTableRegion("queues", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateTopics:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.topicTable.View())
+			tblView := RenderStyledTable(m.topicTable, styleTopicCell)
+			m.recordTableRegion("topics", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateTopicDetail:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.renderTopicDetail(contentW))
+			return margin.Render(topDiv + "\n" + m.renderTopicDetail(frameW, baseX, bodyStartY+1))
 		case artemisStateAddresses:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.addressesTable.View())
+			tblView := RenderStyledTable(m.addressesTable, styleArtemisAddressCell)
+			m.recordTableRegion("addresses", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateConnections:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.connectionsTable.View())
+			tblView := RenderStyledTable(m.connectionsTable, styleArtemisConnectionCell)
+			m.recordTableRegion("connections", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateConsumers:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.allConsumersTable.View())
+			tblView := RenderStyledTable(m.allConsumersTable, styleConsumerCell)
+			m.recordTableRegion("allConsumers", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateProducers:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.allProducersTable.View())
+			tblView := RenderStyledTable(m.allProducersTable, styleProducerCell)
+			m.recordTableRegion("allProducers", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateSessions:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.sessionsTable.View())
+			tblView := RenderStyledTable(m.sessionsTable, styleSessionCell)
+			m.recordTableRegion("sessions", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateMessageList:
-			return lipgloss.NewStyle().MarginLeft(2).Border(appBorder).BorderForeground(AppTheme.Border).Padding(0, 1).Width(contentW).Render(m.msgTable.View())
+			tblView := RenderStyledTable(m.msgTable, styleMessageCell)
+			m.recordTableRegion("messages", tblView, baseX, bodyStartY, frameW, true)
+			return margin.Render(RenderTableBand(tblView, frameW))
 		case artemisStateMessageDetail:
 			if m.selectedMessage != nil {
 				var b strings.Builder
@@ -1763,29 +2524,65 @@ func (m *ArtemisAppModel) renderBody(contentW int) string {
 					fmt.Fprintf(&b, "%s: %s\n", k, v)
 				}
 				fmt.Fprintf(&b, "\n--- Payload ---\n%s\n", m.selectedMessage.Body)
-				m.viewport.SetContent(wrapText(b.String(), contentW-4))
-				return lipgloss.NewStyle().MarginLeft(2).Padding(1, 2).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.viewport.View())
+				m.viewport.SetContent(wrapText(b.String(), frameW-4))
+				return margin.Render(topDiv + "\n" + lipgloss.NewStyle().Padding(1, 1).Render(m.viewport.View()))
 			}
-			return ""
+			return margin.Render(topDiv)
 		case artemisStateCreateQueue, artemisStateSendTo, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateMoveMessage, artemisStateCopyMessage, artemisStateConfirmRetryAll, artemisStateConfirmMoveAll, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter, artemisStateConfirmDisconnect, artemisStateConfirmPauseResumeAddress,
 			artemisStateCreateTopic, artemisStateSendToTopic, artemisStateConfirmDeleteTopic:
-			return lipgloss.NewStyle().MarginLeft(2).Render(m.popupForm.View())
+			return margin.Render(topDiv + "\n" + m.popupForm.View())
 		case artemisStateSearch:
-			return lipgloss.NewStyle().MarginLeft(2).Render(m.searchForm.View())
+			return margin.Render(topDiv + "\n" + m.searchForm.View())
 		case artemisStateConfirmMultiDelete:
-			return lipgloss.NewStyle().MarginLeft(2).Render(m.renderConfirmMultiDelete())
+			return margin.Render(topDiv + "\n" + m.renderConfirmMultiDelete())
 		case artemisStateQueueInfo:
-			return lipgloss.NewStyle().MarginLeft(2).Padding(0, 1).Border(appBorder).BorderForeground(AppTheme.Border).Width(contentW).Render(m.renderQueueInfo(contentW))
+			return margin.Render(topDiv + "\n" + m.renderQueueInfoAt(frameW, baseX, bodyStartY+1))
 		}
 
 	case TabArtemisJMX:
-		return m.renderArtemisJMXAttributes(contentW)
+		if m.currentState == artemisStateJMXOpExec {
+			return margin.Render(topDiv + "\n" + m.popupForm.View())
+		}
+		if m.jmxOpResultOpen {
+			return margin.Render(topDiv + "\n" + m.renderJMXOpResult(frameW))
+		}
+		switch m.artemisJMXSubTab {
+		case jmxSubOperations:
+			return margin.Render(m.renderJMXOperationsView("queue", frameW, baseX, bodyStartY))
+		case jmxSubChart:
+			return margin.Render(topDiv + "\n" + m.renderQueueChartView(frameW))
+		default:
+			return margin.Render(topDiv) + "\n" + m.renderArtemisJMXAttributes(frameW)
+		}
 
 	case TabJMX:
-		return m.renderJMXDiagnosticsAttributes(contentW)
+		if m.currentState == artemisStateJMXOpExec {
+			return margin.Render(topDiv + "\n" + m.popupForm.View())
+		}
+		if m.jmxOpResultOpen {
+			return margin.Render(topDiv + "\n" + m.renderJMXOpResult(frameW))
+		}
+		switch m.brokerJMXSubTab {
+		case jmxSubOperations:
+			return margin.Render(m.renderJMXOperationsView("broker", frameW, baseX, bodyStartY))
+		case jmxSubChart:
+			return margin.Render(topDiv + "\n" + m.renderBrokerChartView(frameW))
+		default:
+			return margin.Render(topDiv) + "\n" + m.renderJMXDiagnosticsAttributes(frameW)
+		}
 
 	case TabRuntime:
-		return m.renderRuntimeDashboard(contentW)
+		if m.threadDetailOpen {
+			return margin.Render(topDiv + "\n" + m.renderThreadDetailView(frameW))
+		}
+		switch m.runtimeSubTab {
+		case runtimeSubSysProps:
+			return margin.Render(m.renderSysPropsView(frameW, baseX, bodyStartY))
+		case runtimeSubThreads:
+			return margin.Render(m.renderThreadsView(frameW, baseX, bodyStartY))
+		default:
+			return margin.Render(topDiv) + "\n" + m.renderRuntimeDashboard(frameW)
+		}
 	}
 
 	return ""
@@ -2007,49 +2804,40 @@ func (m *ArtemisAppModel) renderJMXDiagnosticsAttributes(contentW int) string {
 }
 
 func (m *ArtemisAppModel) renderAttributeTable(title, subTitle string, rows [][]string, contentW int) string {
-	appBorder := lipgloss.NormalBorder()
-	if lipgloss.ColorProfile() == termenv.Ascii {
-		appBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
-	}
-
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
 	subStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	colHdrStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
 
-	hdr := titleStyle.Render(title) + "\n" + subStyle.Render(subTitle) + "\n\n"
+	hdr := JoinLeftRight(titleStyle.Render(title), subStyle.Render(subTitle), contentW)
 
 	attrW := 32
-	valW := contentW - attrW - 6
+	valW := contentW - attrW - 4
 	if valW < 24 {
 		valW = 24
 	}
 
-	colHdr := lipgloss.NewStyle().Bold(true).Render(
-		fmt.Sprintf("  %-*s  %-*s", attrW, "Attribute", valW, "Value"),
-	)
-	div := lipgloss.NewStyle().Foreground(AppTheme.Border).Render(strings.Repeat("-", contentW-4))
+	div := RenderDivider(contentW, AppTheme.Primary)
+	colHdr := colHdrStyle.Render(fmt.Sprintf(" %-*s  %-*s", attrW, "Attribute", valW, "Value"))
 
 	var b strings.Builder
-	b.WriteString(colHdr + "\n" + div + "\n")
+	b.WriteString(hdr + "\n")
+	b.WriteString(div + "\n")
+	b.WriteString(colHdr + "\n")
+	b.WriteString(div + "\n")
 
-	for _, r := range rows {
+	for i, r := range rows {
 		val := r[1]
-		if len(val) > valW {
-			val = val[:valW-3] + "..."
+		if runes := []rune(val); len(runes) > valW {
+			val = string(runes[:valW-3]) + "..."
 		}
-		b.WriteString(fmt.Sprintf("  %-*s  %-*s\n", attrW, r[0], valW, val))
+		line := fmt.Sprintf(" %-*s  %-*s", attrW, r[0], valW, val)
+		if i < len(rows)-1 {
+			line += "\n"
+		}
+		b.WriteString(line)
 	}
 
-	box := lipgloss.NewStyle().
-		Border(appBorder).
-		BorderForeground(AppTheme.Border).
-		Padding(0, 1).
-		Width(contentW).
-		Render(b.String())
-
-	return lipgloss.NewStyle().MarginLeft(2).Render(hdr + box)
+	return lipgloss.NewStyle().MarginLeft(2).Render(b.String())
 }
 
 func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
@@ -2105,9 +2893,7 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	}
 	innerW := cardW - 4
 
-	subTabActive := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem).Render("[Metrics]")
-	subTabs := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("System properties | ") + subTabActive + lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" | Threads")
-	runtimeHdr := titleStyle.Render("Runtime") + "\n" + subTabs + "\n\n"
+	runtimeHdr := titleStyle.Render("Runtime Metrics") + "\n\n"
 
 	// Card 1: System & Broker
 	var bSys strings.Builder
@@ -2206,36 +2992,278 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	return lipgloss.NewStyle().MarginLeft(2).Render(runtimeHdr + cards)
 }
 
-func (m *ArtemisAppModel) renderFooter(contentW int, connPart string) string {
-	y := lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Render
+func (m *ArtemisAppModel) renderShortcuts(contentW, baseX, baseY int) string {
+	var items []ShortcutItem
+
+	switch m.activeTab {
+	case TabRuntime:
+		if m.threadDetailOpen {
+			items = []ShortcutItem{
+				{Key: "↑/↓", Label: "Scroll"},
+				{Key: "Esc", Label: "Close"},
+				{Key: "q", Label: "Quit"},
+			}
+		} else {
+			switch m.runtimeSubTab {
+			case runtimeSubSysProps:
+				items = []ShortcutItem{
+					{Key: "/", Label: "Filter"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			case runtimeSubThreads:
+				items = []ShortcutItem{
+					{Key: "Enter", Label: "Stack Trace"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			default:
+				items = []ShortcutItem{
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			}
+		}
+	case TabArtemisJMX:
+		if m.currentState == artemisStateJMXOpExec {
+			items = []ShortcutItem{
+				{Key: "Enter", Label: "Execute"},
+				{Key: "Tab", Label: "Next Field"},
+				{Key: "Esc", Label: "Cancel"},
+			}
+		} else if m.jmxOpResultOpen {
+			items = []ShortcutItem{
+				{Key: "↑/↓", Label: "Scroll"},
+				{Key: "Esc", Label: "Close"},
+				{Key: "q", Label: "Quit"},
+			}
+		} else {
+			switch m.artemisJMXSubTab {
+			case jmxSubOperations:
+				items = []ShortcutItem{
+					{Key: "Enter", Label: "Execute"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			case jmxSubChart:
+				items = []ShortcutItem{
+					{Key: "c", Label: "Clear"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			default:
+				qName := m.inspectedQueueName()
+				items = []ShortcutItem{
+					{Key: "Esc", Label: "Back"},
+					{Key: "R", Label: "Refresh"},
+				}
+				if qName != "" {
+					items = append(items, ShortcutItem{Key: "o", Label: "Snapshot(Queue)"})
+				}
+				items = append(items, ShortcutItem{Key: "q", Label: "Quit"})
+			}
+		}
+	case TabJMX:
+		if m.currentState == artemisStateJMXOpExec {
+			items = []ShortcutItem{
+				{Key: "Enter", Label: "Execute"},
+				{Key: "Tab", Label: "Next Field"},
+				{Key: "Esc", Label: "Cancel"},
+			}
+		} else if m.jmxOpResultOpen {
+			items = []ShortcutItem{
+				{Key: "↑/↓", Label: "Scroll"},
+				{Key: "Esc", Label: "Close"},
+				{Key: "q", Label: "Quit"},
+			}
+		} else {
+			switch m.brokerJMXSubTab {
+			case jmxSubOperations:
+				items = []ShortcutItem{
+					{Key: "Enter", Label: "Execute"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			case jmxSubChart:
+				items = []ShortcutItem{
+					{Key: "c", Label: "Clear"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "Esc", Label: "Back"},
+					{Key: "q", Label: "Quit"},
+				}
+			default:
+				items = []ShortcutItem{
+					{Key: "Esc", Label: "Back"},
+					{Key: "o", Label: "Snapshot(Full)"},
+					{Key: "R", Label: "Refresh"},
+					{Key: "q", Label: "Quit"},
+				}
+			}
+		}
+	case TabArtemis:
+		fallthrough
+	default:
+		switch m.currentState {
+		case artemisStateStatus:
+			items = []ShortcutItem{
+				{Key: "↑/↓", Label: "Scroll"},
+				{Key: "v", Label: "Toggle Network"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "Esc", Label: "Queues"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateBrokerDiagram:
+			items = []ShortcutItem{
+				{Key: "x", Label: "Internal"},
+				{Key: "d", Label: "Queues"},
+				{Key: "/", Label: "Filter"},
+				{Key: "↑/↓", Label: "Scroll"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "Esc", Label: "Queues"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateList:
+			items = []ShortcutItem{
+				{Key: "Enter", Label: "Browse"},
+				{Key: "I", Label: "Info"},
+				{Key: "C", Label: "Create"},
+				{Key: "S", Label: "Send"},
+				{Key: "D", Label: "Delete"},
+				{Key: "p", Label: "Purge"},
+				{Key: "P", Label: "Pause"},
+				{Key: "R", Label: "Reset"},
+				{Key: "M", Label: "MoveAll"},
+				{Key: "Y", Label: "RetryAll"},
+				{Key: "r", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateTopics:
+			items = []ShortcutItem{
+				{Key: "Enter", Label: "View Sub/Prod"},
+				{Key: "C", Label: "Create"},
+				{Key: "S", Label: "Send"},
+				{Key: "D", Label: "Delete"},
+				{Key: "Esc", Label: "Queues"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateTopicDetail:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateConnections:
+			items = []ShortcutItem{
+				{Key: "Enter", Label: "Sessions"},
+				{Key: "Esc", Label: "Back"},
+				{Key: "d/x", Label: "Disconnect"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateProducers:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateSessions:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateConsumers:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "d/x", Label: "Close Consumer"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateAddresses:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "P", Label: "Pause/Resume"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateMessageList:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "Enter", Label: "Detail"},
+				{Key: "C", Label: "Copy"},
+				{Key: "m", Label: "Move"},
+				{Key: "M", Label: "MoveAll"},
+				{Key: "Y", Label: "RetryAll"},
+				{Key: "D", Label: "Delete"},
+				{Key: "/", Label: "Search"},
+				{Key: "Space", Label: "Select"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateMessageDetail:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "c", Label: "Clip"},
+				{Key: "C", Label: "Copy Queue"},
+				{Key: "D", Label: "Delete"},
+				{Key: "M", Label: "Move"},
+				{Key: "R", Label: "Retry"},
+				{Key: "q", Label: "Quit"},
+			}
+		case artemisStateQueueInfo:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Back"},
+				{Key: "Tab", Label: "Switch Con/Prod"},
+				{Key: "R", Label: "Refresh"},
+				{Key: "q", Label: "Quit"},
+			}
+		default:
+			items = []ShortcutItem{
+				{Key: "Esc", Label: "Cancel"},
+			}
+		}
+	}
+
+	return FormatShortcutBarWithZones(items, contentW, baseX, baseY, &m.mouseZones)
+}
+
+func (m *ArtemisAppModel) renderFooter(frameW int, connPart string, baseX, startY int) string {
 	g := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render
 	dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(" | ")
-
-	leftBlock := fmt.Sprintf("%s%s", y("q"), g(" : Quit"))
 
 	timeStr := m.lastUpdated.Format("2006-01-02 15:04:05")
 	lastUpdatedText := g(fmt.Sprintf("Last Updated: %s", timeStr))
 	versionStr := lipgloss.NewStyle().Foreground(AppTheme.Border).Render(fmt.Sprintf("amqcli (%s)", config.Version))
 
-	var rightParts []string
-	if connPart != "" {
-		rightParts = append(rightParts, connPart)
-	}
-	rightParts = append(rightParts, lastUpdatedText, versionStr)
-	rightBlock := strings.Join(rightParts, dimPipe)
+	div := RenderDivider(frameW, AppTheme.Border)
+	curY := startY + 1 // Line 0 is top divider
+	bottomTabs := m.renderBottomTabs(frameW, baseX, curY)
+	curY += countLines(bottomTabs)
+	curY++ // Middle divider
+	shortcutBar := m.renderShortcuts(frameW, baseX, curY)
 
-	spaceW := contentW - lipgloss.Width(leftBlock) - lipgloss.Width(rightBlock)
-	if spaceW < 0 {
-		spaceW = 0
+	footerLines := []string{div, bottomTabs, div}
+	if shortcutBar != "" {
+		footerLines = append(footerLines, shortcutBar)
 	}
+	footerLines = append(footerLines, div)
+	footerLines = append(footerLines, FormatRightStatusLines(connPart, lastUpdatedText, versionStr, dimPipe, frameW)...)
 
-	footerOk := lipgloss.NewStyle().MarginLeft(2).Render(
-		lipgloss.JoinHorizontal(lipgloss.Top, leftBlock, strings.Repeat(" ", spaceW), rightBlock),
-	)
+	footerOk := lipgloss.NewStyle().MarginLeft(2).Render(strings.Join(footerLines, "\n"))
 
 	if m.err != nil {
 		var notice string
-		if strings.Contains(m.err.Error(), "snapshot") {
+		errLower := strings.ToLower(m.err.Error())
+		if (strings.Contains(errLower, "snapshot") && !strings.Contains(errLower, "failed")) ||
+			strings.Contains(errLower, "chart history") ||
+			strings.Contains(errLower, "copied") {
 			notice = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.Success).Render(fmt.Sprintf("✔ %v", m.err))
 		} else {
 			notice = lipgloss.NewStyle().MarginLeft(2).Foreground(AppTheme.Error).Render(fmt.Sprintf("⚠ %v", m.err))
@@ -2378,6 +3406,12 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	}
 	qNameW := int(float64(slack) * 0.45)
 	addrW := slack - qNameW
+	if qNameW > 32 {
+		qNameW = 32
+	}
+	if addrW > 32 {
+		addrW = 32
+	}
 	if qNameW < 12 {
 		qNameW = 12
 	}
@@ -2398,6 +3432,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	addrSlack := innerUsableWidth - (18 + 11 + 13 + 21 + 7 + 12) - 16
+	if addrSlack > 46 {
+		addrSlack = 46
+	}
 	if addrSlack < 16 {
 		addrSlack = 16
 	}
@@ -2412,6 +3449,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	connSlack := innerUsableWidth - (24 + 20 + 10 + 24 + 13) - 16
+	if connSlack > 36 {
+		connSlack = 36
+	}
 	if connSlack < 20 {
 		connSlack = 20
 	}
@@ -2425,6 +3465,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	allConSlack := innerUsableWidth - (24 + 32 + 18 + 18 + 22) - 16
+	if allConSlack > 36 {
+		allConSlack = 36
+	}
 	if allConSlack < 20 {
 		allConSlack = 20
 	}
@@ -2452,6 +3495,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	prodSlack := innerUsableWidth - 70 - 2
+	if prodSlack > 40 {
+		prodSlack = 40
+	}
 	if prodSlack < 16 {
 		prodSlack = 16
 	}
@@ -2466,6 +3512,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	m.queueProducersTable.SetColumns(prodCols)
 
 	allProdSlack := innerUsableWidth - (26 + 22 + 12 + 12 + 28) - 16
+	if allProdSlack > 36 {
+		allProdSlack = 36
+	}
 	if allProdSlack < 20 {
 		allProdSlack = 20
 	}
@@ -2479,6 +3528,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	sessSlack := innerUsableWidth - (28 + 14 + 10 + 10 + 20) - 16
+	if sessSlack > 36 {
+		sessSlack = 36
+	}
 	if sessSlack < 20 {
 		sessSlack = 20
 	}
@@ -2492,6 +3544,9 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 	})
 
 	subSlack := innerUsableWidth - 80 - 2
+	if subSlack > 40 {
+		subSlack = 40
+	}
 	if subSlack < 16 {
 		subSlack = 16
 	}
@@ -2504,6 +3559,91 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 		{Title: "Filter", Width: 14},
 	}
 	m.topicSubscribersTable.SetColumns(subCols)
+
+	// Sub-tab tables: JMX Operations, System Properties, Threads (left-aligned caps)
+	opsSlack := innerUsableWidth - 18 - 10
+	if opsSlack < 48 {
+		opsSlack = 48
+	}
+	opNameW := int(float64(opsSlack) * 0.28)
+	opParamW := int(float64(opsSlack) * 0.30)
+	opDescW := opsSlack - opNameW - opParamW
+	if opNameW > 36 {
+		opNameW = 36
+	}
+	if opNameW < 18 {
+		opNameW = 18
+	}
+	if opParamW > 36 {
+		opParamW = 36
+	}
+	if opParamW < 16 {
+		opParamW = 16
+	}
+	if opDescW > 48 {
+		opDescW = 48
+	}
+	if opDescW < 18 {
+		opDescW = 18
+	}
+	opsCols := []table.Column{
+		{Title: "Operation", Width: opNameW},
+		{Title: "Parameters", Width: opParamW},
+		{Title: "Return Type", Width: 18},
+		{Title: "Description", Width: opDescW},
+	}
+	m.queueOpsTable.SetColumns(opsCols)
+	m.brokerOpsTable.SetColumns(opsCols)
+
+	spSlack := innerUsableWidth - 6
+	if spSlack < 40 {
+		spSlack = 40
+	}
+	spKeyW := int(float64(spSlack) * 0.38)
+	spValW := spSlack - spKeyW
+	if spKeyW > 42 {
+		spKeyW = 42
+	}
+	if spKeyW < 18 {
+		spKeyW = 18
+	}
+	if spValW > 64 {
+		spValW = 64
+	}
+	if spValW < 20 {
+		spValW = 20
+	}
+	m.sysPropsTable.SetColumns([]table.Column{
+		{Title: "Key", Width: spKeyW},
+		{Title: "Value", Width: spValW},
+	})
+
+	thSlack := innerUsableWidth - (8 + 15 + 9 + 9) - 14
+	if thSlack < 32 {
+		thSlack = 32
+	}
+	thNameW := int(float64(thSlack) * 0.55)
+	thLockW := thSlack - thNameW
+	if thNameW > 40 {
+		thNameW = 40
+	}
+	if thNameW < 16 {
+		thNameW = 16
+	}
+	if thLockW > 36 {
+		thLockW = 36
+	}
+	if thLockW < 14 {
+		thLockW = 14
+	}
+	m.threadsTable.SetColumns([]table.Column{
+		{Title: fmt.Sprintf("%8s", "ID"), Width: 8},
+		{Title: "Name", Width: thNameW},
+		{Title: "State", Width: 15},
+		{Title: fmt.Sprintf("%9s", "Blocked"), Width: 9},
+		{Title: fmt.Sprintf("%9s", "Waited"), Width: 9},
+		{Title: "Lock", Width: thLockW},
+	})
 }
 
 func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -2546,6 +3686,11 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.currentState == artemisStateCreateTopic || m.currentState == artemisStateSendToTopic || m.currentState == artemisStateConfirmDeleteTopic {
 			m.currentState = artemisStateTopics
+			return m, nil
+		}
+		if m.currentState == artemisStateJMXOpExec {
+			m.currentState = artemisStateList
+			m.jmxOpSelected = nil
 			return m, nil
 		}
 		m.currentState = artemisStateList
@@ -2821,6 +3966,37 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.currentState = artemisStateConnections
 				return m, m.fetchConnections()
 			}
+		case artemisStateJMXOpExec:
+			m.currentState = artemisStateList
+			if m.jmxOpSelected == nil {
+				return m, nil
+			}
+			op := *m.jmxOpSelected
+			m.jmxOpSelected = nil
+			if m.readOnly && !isReadOnlyJMXOperation(op.Name) {
+				m.err = fmt.Errorf("read-only mode: operation '%s' is not allowed", op.Name)
+				return m, nil
+			}
+			converted := make([]interface{}, len(op.Args))
+			for i, arg := range op.Args {
+				raw := ""
+				if i < len(vals) {
+					raw = vals[i]
+				}
+				v, convErr := convertJMXArg(raw, arg.Type)
+				if convErr != nil {
+					m.err = fmt.Errorf("invalid argument %s: %v", arg.Name, convErr)
+					return m, nil
+				}
+				converted[i] = v
+			}
+			qName := ""
+			routingType := ""
+			if m.jmxOpTargetType == "queue" {
+				qName = m.inspectedQueueName()
+				routingType = m.inspectedQueueRoutingType(qName)
+			}
+			return m, m.executeJMXOperationCmd(m.jmxOpTargetType, qName, routingType, formatJMXOperationSignature(op), converted)
 		}
 		m.currentState = artemisStateList
 		return m, m.fetchQueues()
@@ -3002,6 +4178,10 @@ func (m *ArtemisAppModel) renderConfirmMultiDelete() string {
 }
 
 func (m *ArtemisAppModel) renderQueueInfo(contentW int) string {
+	return m.renderQueueInfoAt(contentW, 0, 0)
+}
+
+func (m *ArtemisAppModel) renderQueueInfoAt(contentW, baseX, startY int) string {
 	qd := m.selectedQueueDetail
 	if qd == nil {
 		return "\n  Loading queue details..."
@@ -3038,24 +4218,28 @@ func (m *ArtemisAppModel) renderQueueInfo(contentW int) string {
 	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Consumers ] "))
 	statsStr := b.String()
 
+	consY := startY + countLines(statsStr)
 	var tableStr string
 	if len(qd.Consumers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active consumers.\n", indent)
 	} else {
-		tableStr = m.consumersTable.View()
+		tableStr = RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
+		m.recordTableRegion("consumers", tableStr, baseX, consY, contentW, false)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	prodY := consY + countLines(tableStr) + countLines(prodHeader)
 	var prodTableStr string
 	if len(qd.Producers) == 0 {
 		prodTableStr = fmt.Sprintf("%s  No active producers.\n", indent)
 	} else {
-		prodTableStr = m.queueProducersTable.View()
+		prodTableStr = RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
+		m.recordTableRegion("producers", prodTableStr, baseX, prodY, contentW, false)
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
 
-func (m *ArtemisAppModel) renderTopicDetail(contentW int) string {
+func (m *ArtemisAppModel) renderTopicDetail(contentW, baseX, startY int) string {
 	td := m.selectedTopicDetail
 	if td == nil {
 		return "\n  Loading topic details..."
@@ -3085,19 +4269,23 @@ func (m *ArtemisAppModel) renderTopicDetail(contentW int) string {
 	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Subscribers ] "))
 	statsStr := b.String()
 
+	subsY := startY + countLines(statsStr)
 	var tableStr string
 	if len(td.Subscribers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active subscribers.\n", indent)
 	} else {
-		tableStr = m.topicSubscribersTable.View()
+		tableStr = RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
+		m.recordTableRegion("topicSubs", tableStr, baseX, subsY, contentW, false)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
+	prodsY := subsY + countLines(tableStr) + countLines(prodHeader)
 	var prodTableStr string
 	if len(td.Producers) == 0 {
 		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
 	} else {
-		prodTableStr = m.topicProducersTable.View()
+		prodTableStr = RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
+		m.recordTableRegion("topicProds", prodTableStr, baseX, prodsY, contentW, false)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
@@ -3170,4 +4358,1503 @@ func (m *ArtemisAppModel) fetchTopicDetail(name string) tea.Cmd {
 		}
 		return td
 	}
+}
+
+func (m *ArtemisAppModel) inspectedQueueName() string {
+	if m.selectedQueue != "" {
+		return m.selectedQueue
+	}
+	if len(m.queues) > 0 {
+		return m.queues[0].Name
+	}
+	return ""
+}
+
+func (m *ArtemisAppModel) inspectedQueueRoutingType(qName string) string {
+	if m.selectedQueueDetail != nil && m.selectedQueueDetail.Name == qName && m.selectedQueueDetail.RoutingType != "" {
+		return m.selectedQueueDetail.RoutingType
+	}
+	for _, q := range m.queues {
+		if q.Name == qName && q.RoutingType != "" {
+			return q.RoutingType
+		}
+	}
+	return "ANYCAST"
+}
+
+func (m *ArtemisAppModel) lazyLoadArtemisJMXSubTab() tea.Cmd {
+	qName := m.inspectedQueueName()
+	switch m.artemisJMXSubTab {
+	case jmxSubOperations:
+		if qName != "" {
+			return m.fetchQueueJMXOps(qName, m.inspectedQueueRoutingType(qName))
+		}
+	case jmxSubChart:
+		if qName != "" {
+			return m.fetchQueueDetail(qName)
+		}
+	default:
+		if qName != "" {
+			return m.fetchQueueDetail(qName)
+		}
+	}
+	return nil
+}
+
+func (m *ArtemisAppModel) lazyLoadBrokerJMXSubTab() tea.Cmd {
+	switch m.brokerJMXSubTab {
+	case jmxSubOperations:
+		return m.fetchBrokerJMXOps()
+	case jmxSubChart:
+		return m.fetchBrokerStats()
+	default:
+		return m.fetchBrokerStats()
+	}
+}
+
+func (m *ArtemisAppModel) lazyLoadRuntimeSubTab() tea.Cmd {
+	switch m.runtimeSubTab {
+	case runtimeSubSysProps:
+		return m.fetchSystemProperties()
+	case runtimeSubThreads:
+		return m.fetchThreads()
+	default:
+		return tea.Batch(m.fetchJVMStats(), m.fetchBrokerStats())
+	}
+}
+
+func appendChartSample(series []float64, v float64) []float64 {
+	if len(series) >= chartHistoryMax {
+		copy(series, series[len(series)-chartHistoryMax+1:])
+		series = series[:chartHistoryMax-1]
+	}
+	return append(series, v)
+}
+
+func (m *ArtemisAppModel) recordQueueChartSample(qd *domain.QueueDetail) {
+	if qd == nil {
+		return
+	}
+	target := qd.Name
+	if target == "" {
+		target = m.selectedQueue
+	}
+	if target == "" {
+		return
+	}
+	if m.queueChartTarget != target {
+		m.queueChartHistory = queueChartHistory{}
+		m.queueChartTarget = target
+	}
+	m.queueChartHistory.MessageCount = appendChartSample(m.queueChartHistory.MessageCount, float64(qd.QueueSize))
+	m.queueChartHistory.ConsumerCount = appendChartSample(m.queueChartHistory.ConsumerCount, float64(qd.ConsumerCount))
+	m.queueChartHistory.MessagesAdded = appendChartSample(m.queueChartHistory.MessagesAdded, float64(qd.EnqueueCount))
+	m.queueChartHistory.MessagesAcknowledged = appendChartSample(m.queueChartHistory.MessagesAcknowledged, float64(qd.DequeueCount))
+	m.queueChartHistory.DeliveringCount = appendChartSample(m.queueChartHistory.DeliveringCount, float64(qd.DeliveringCount))
+}
+
+func (m *ArtemisAppModel) recordBrokerChartSample(stats domain.BrokerStats) {
+	totalMsgCount := stats.TotalEnqueueCount - stats.TotalDequeueCount
+	m.brokerChartHistory.TotalMessageCount = appendChartSample(m.brokerChartHistory.TotalMessageCount, float64(totalMsgCount))
+	m.brokerChartHistory.TotalMessagesAdded = appendChartSample(m.brokerChartHistory.TotalMessagesAdded, float64(stats.TotalEnqueueCount))
+	m.brokerChartHistory.TotalMessagesAcknowledged = appendChartSample(m.brokerChartHistory.TotalMessagesAcknowledged, float64(stats.TotalDequeueCount))
+	m.brokerChartHistory.TotalConsumerCount = appendChartSample(m.brokerChartHistory.TotalConsumerCount, float64(stats.TotalConsumerCount))
+	m.brokerChartHistory.CPUUsage = appendChartSample(m.brokerChartHistory.CPUUsage, stats.CPUUsage)
+	m.brokerChartHistory.MemoryPercentUsage = appendChartSample(m.brokerChartHistory.MemoryPercentUsage, float64(stats.MemoryPercentUsage))
+}
+
+func isTransientUIError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"read-only",
+		"snapshot",
+		"chart history",
+		"invalid argument",
+		"operation",
+		"copied",
+		"clipboard",
+		"queue mbean not found",
+		"instancenotfoundexception",
+		"not authorized",
+		"status 403",
+		"status 404",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatJMXOperationSignature(op domain.JMXOperation) string {
+	if len(op.Args) == 0 {
+		return op.Name + "()"
+	}
+	argTypes := make([]string, len(op.Args))
+	for i, arg := range op.Args {
+		argTypes[i] = strings.TrimSpace(arg.Type)
+	}
+	return op.Name + "(" + strings.Join(argTypes, ",") + ")"
+}
+
+func isReadOnlyJMXOperation(opName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(opName))
+	return strings.HasPrefix(lower, "get") ||
+		strings.HasPrefix(lower, "list") ||
+		strings.HasPrefix(lower, "is") ||
+		strings.HasPrefix(lower, "count")
+}
+
+func convertJMXArg(raw, javaType string) (interface{}, error) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.TrimSpace(javaType) {
+	case "int", "java.lang.Integer":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("expected int, got %q", raw)
+		}
+		return v, nil
+	case "long", "java.lang.Long":
+		v, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected long, got %q", raw)
+		}
+		return v, nil
+	case "short", "java.lang.Short":
+		v, err := strconv.ParseInt(trimmed, 10, 16)
+		if err != nil {
+			return nil, fmt.Errorf("expected short, got %q", raw)
+		}
+		return int16(v), nil
+	case "byte", "java.lang.Byte":
+		v, err := strconv.ParseInt(trimmed, 10, 8)
+		if err != nil {
+			return nil, fmt.Errorf("expected byte, got %q", raw)
+		}
+		return int8(v), nil
+	case "boolean", "java.lang.Boolean":
+		v, err := strconv.ParseBool(strings.ToLower(trimmed))
+		if err != nil {
+			return nil, fmt.Errorf("expected boolean (true/false), got %q", raw)
+		}
+		return v, nil
+	case "double", "float", "java.lang.Double", "java.lang.Float":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected number, got %q", raw)
+		}
+		return v, nil
+	default:
+		return raw, nil
+	}
+}
+
+func shortJavaType(t string) string {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return "void"
+	}
+	if strings.HasPrefix(t, "[L") && strings.HasSuffix(t, ";") {
+		inner := t[2 : len(t)-1]
+		return shortJavaType(inner) + "[]"
+	}
+	if idx := strings.LastIndex(t, "."); idx >= 0 && idx < len(t)-1 {
+		return t[idx+1:]
+	}
+	return t
+}
+
+func (m *ArtemisAppModel) buildJMXOpsRows(ops []domain.JMXOperation) []table.Row {
+	rows := make([]table.Row, len(ops))
+	for i, op := range ops {
+		params := "()"
+		if len(op.Args) > 0 {
+			parts := make([]string, len(op.Args))
+			for j, a := range op.Args {
+				st := shortJavaType(a.Type)
+				if a.Name != "" {
+					parts[j] = st + " " + a.Name
+				} else {
+					parts[j] = st
+				}
+			}
+			params = "(" + strings.Join(parts, ", ") + ")"
+		}
+		desc := strings.TrimSpace(op.Desc)
+		if desc == "" {
+			desc = "-"
+		}
+		rows[i] = table.Row{
+			op.Name,
+			params,
+			shortJavaType(op.ReturnType),
+			desc,
+		}
+	}
+	return rows
+}
+
+func (m *ArtemisAppModel) triggerJMXOperation(targetType string) (tea.Model, tea.Cmd) {
+	var ops []domain.JMXOperation
+	var cursor int
+	if targetType == "queue" {
+		ops = m.queueOps
+		cursor = m.queueOpsTable.Cursor()
+	} else {
+		ops = m.brokerOps
+		cursor = m.brokerOpsTable.Cursor()
+	}
+	if len(ops) == 0 {
+		return m, nil
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(ops) {
+		return m, nil
+	}
+	op := ops[cursor]
+	if m.readOnly && !isReadOnlyJMXOperation(op.Name) {
+		m.err = fmt.Errorf("read-only mode: operation '%s' is not allowed", op.Name)
+		return m, nil
+	}
+
+	opCopy := op
+	m.jmxOpSelected = &opCopy
+	m.jmxOpTargetType = targetType
+
+	if len(op.Args) == 0 {
+		qName := ""
+		routingType := ""
+		if targetType == "queue" {
+			qName = m.inspectedQueueName()
+			routingType = m.inspectedQueueRoutingType(qName)
+		}
+		return m, m.executeJMXOperationCmd(targetType, qName, routingType, formatJMXOperationSignature(op), nil)
+	}
+
+	labels := make([]string, len(op.Args))
+	for i, arg := range op.Args {
+		name := arg.Name
+		if name == "" {
+			name = fmt.Sprintf("arg%d", i)
+		}
+		labels[i] = fmt.Sprintf("%s (%s)", name, shortJavaType(arg.Type))
+	}
+	form := NewFormModel(fmt.Sprintf("Execute JMX Operation: %s", op.Name), labels)
+	for i, arg := range op.Args {
+		if i < len(form.inputs) {
+			if strings.TrimSpace(arg.Desc) != "" {
+				form.inputs[i].Placeholder = arg.Desc
+			} else {
+				form.inputs[i].Placeholder = shortJavaType(arg.Type)
+			}
+		}
+	}
+	m.popupForm = form
+	m.currentState = artemisStateJMXOpExec
+	return m, m.popupForm.Init()
+}
+
+func (m *ArtemisAppModel) syncJMXOpResultViewport() {
+	vpW := m.jmxOpResultViewport.Width
+	if vpW < 24 {
+		vpW = 72
+	}
+	content := m.jmxOpResult
+	if strings.TrimSpace(content) == "" {
+		content = "(void / empty result)"
+	}
+	m.jmxOpResultViewport.SetContent(wrapText(content, vpW-2))
+	m.jmxOpResultViewport.GotoTop()
+}
+
+func (m *ArtemisAppModel) getFilteredSysProps() []domain.SystemProperty {
+	q := strings.ToLower(strings.TrimSpace(m.sysPropsFilter))
+	if q == "" {
+		return m.sysProps
+	}
+	filtered := make([]domain.SystemProperty, 0, len(m.sysProps))
+	for _, sp := range m.sysProps {
+		if strings.Contains(strings.ToLower(sp.Key), q) || strings.Contains(strings.ToLower(sp.Value), q) {
+			filtered = append(filtered, sp)
+		}
+	}
+	return filtered
+}
+
+func (m *ArtemisAppModel) updateSysPropsTableRows() {
+	props := m.getFilteredSysProps()
+	rows := make([]table.Row, len(props))
+	for i, sp := range props {
+		rows[i] = table.Row{sp.Key, sp.Value}
+	}
+	m.sysPropsTable.SetRows(rows)
+}
+
+func (m *ArtemisAppModel) buildThreadRows(threads []domain.ThreadInfo) []table.Row {
+	rows := make([]table.Row, len(threads))
+	for i, th := range threads {
+		lockName := th.LockName
+		if lockName == "" {
+			lockName = "-"
+		}
+		rows[i] = table.Row{
+			fmt.Sprintf("%8d", th.ID),
+			th.Name,
+			th.State,
+			fmt.Sprintf("%9d", th.BlockedCount),
+			fmt.Sprintf("%9d", th.WaitedCount),
+			lockName,
+		}
+	}
+	return rows
+}
+
+func (m *ArtemisAppModel) openSelectedThreadDetail() {
+	if len(m.threads) == 0 {
+		return
+	}
+	cursor := m.threadsTable.Cursor()
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(m.threads) {
+		return
+	}
+	th := m.threads[cursor]
+	m.threadDetailOpen = true
+	m.threadDetailTitle = fmt.Sprintf("Thread #%d: %s", th.ID, th.Name)
+
+	lockName := th.LockName
+	if lockName == "" {
+		lockName = "-"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "ID:            %d\n", th.ID)
+	fmt.Fprintf(&b, "Name:          %s\n", th.Name)
+	fmt.Fprintf(&b, "State:         %s\n", th.State)
+	fmt.Fprintf(&b, "Blocked Count: %d\n", th.BlockedCount)
+	fmt.Fprintf(&b, "Waited Count:  %d\n", th.WaitedCount)
+	fmt.Fprintf(&b, "Lock Name:     %s\n", lockName)
+	fmt.Fprintf(&b, "In Native:     %t\n", th.InNative)
+	fmt.Fprintf(&b, "Suspended:     %t\n\n", th.Suspended)
+	fmt.Fprintf(&b, "--- Stack Trace ---\n")
+	if len(th.StackTrace) == 0 {
+		fmt.Fprintf(&b, "(no stack trace frames)\n")
+	} else {
+		for _, frame := range th.StackTrace {
+			fmt.Fprintf(&b, "  at %s\n", frame)
+		}
+	}
+
+	vpW := m.threadDetailViewport.Width
+	if vpW < 24 {
+		vpW = 72
+	}
+	m.threadDetailViewport.SetContent(wrapText(b.String(), vpW-2))
+	m.threadDetailViewport.GotoTop()
+}
+
+func (m *ArtemisAppModel) renderJMXOperationsView(targetType string, frameW, baseX, startY int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	warnSt := lipgloss.NewStyle().Foreground(AppTheme.Warning)
+
+	var headerLeft string
+	var tblView string
+	var opCount int
+	var regionID string
+
+	if targetType == "queue" {
+		qName := m.inspectedQueueName()
+		if qName == "" {
+			return RenderDivider(frameW, AppTheme.Primary) + "\n\n  No queue selected for inspection."
+		}
+		opCount = len(m.queueOps)
+		headerLeft = titleSt.Render(fmt.Sprintf("Queue Operations: %s", qName)) + mutedSt.Render(fmt.Sprintf(" (%d)", opCount))
+		tblView = RenderStyledTable(m.queueOpsTable, styleJMXOpCell)
+		regionID = "queueOps"
+	} else {
+		opCount = len(m.brokerOps)
+		headerLeft = titleSt.Render("Broker Operations") + mutedSt.Render(fmt.Sprintf(" (%d)", opCount))
+		tblView = RenderStyledTable(m.brokerOpsTable, styleJMXOpCell)
+		regionID = "brokerOps"
+	}
+
+	headerRight := mutedSt.Render("[Enter] Execute")
+	if m.readOnly {
+		headerRight = warnSt.Render("READ-ONLY (get/list/is/count only)")
+	}
+	banner := JoinLeftRight(headerLeft, headerRight, frameW)
+	bandY := startY + 1 + countLines(banner)
+	m.recordTableRegion(regionID, tblView, baseX, bandY, frameW, true)
+	return RenderDivider(frameW, AppTheme.Primary) + "\n" + banner + "\n" + RenderTableBand(tblView, frameW)
+}
+
+func (m *ArtemisAppModel) renderJMXOpResult(frameW int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+
+	hdr := JoinLeftRight(
+		titleSt.Render("Operation Result: "+m.jmxOpResultTitle),
+		mutedSt.Render("[↑/↓] Scroll  [Esc] Close"),
+		frameW,
+	)
+	return hdr + "\n\n" + lipgloss.NewStyle().Padding(0, 1).Render(m.jmxOpResultViewport.View())
+}
+
+func (m *ArtemisAppModel) renderCardGrid(cards []string, frameW int) string {
+	if len(cards) == 0 {
+		return ""
+	}
+	if frameW < 64 {
+		return lipgloss.JoinVertical(lipgloss.Left, cards...)
+	}
+	var rows []string
+	for i := 0; i < len(cards); i += 2 {
+		if i+1 < len(cards) {
+			rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, cards[i], "  ", cards[i+1]))
+		} else {
+			rows = append(rows, cards[i])
+		}
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+}
+
+func (m *ArtemisAppModel) renderQueueChartView(frameW int) string {
+	qName := m.inspectedQueueName()
+	if qName == "" {
+		return "\n  No queue selected for inspection."
+	}
+
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+
+	hist := m.queueChartHistory
+	if m.queueChartTarget != "" && m.queueChartTarget != qName {
+		hist = queueChartHistory{}
+	}
+
+	sampleCount := len(hist.MessageCount)
+	hdr := JoinLeftRight(
+		titleSt.Render(fmt.Sprintf("Queue Metrics Chart: %s", qName)),
+		mutedSt.Render(fmt.Sprintf("Samples: %d/%d  [c] Clear history  [R] Refresh", sampleCount, chartHistoryMax)),
+		frameW,
+	)
+
+	cardW := frameW
+	if frameW >= 64 {
+		cardW = (frameW - 2) / 2
+	}
+	cards := []string{
+		RenderMetricSeriesCard("MessageCount", "", hist.MessageCount, cardW),
+		RenderMetricSeriesCard("ConsumerCount", "", hist.ConsumerCount, cardW),
+		RenderMetricSeriesCard("MessagesAdded", "", hist.MessagesAdded, cardW),
+		RenderMetricSeriesCard("MessagesAcknowledged", "", hist.MessagesAcknowledged, cardW),
+		RenderMetricSeriesCard("DeliveringCount", "", hist.DeliveringCount, cardW),
+	}
+
+	return hdr + "\n" + m.renderCardGrid(cards, frameW)
+}
+
+func (m *ArtemisAppModel) renderBrokerChartView(frameW int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+
+	sampleCount := len(m.brokerChartHistory.TotalMessageCount)
+	hdr := JoinLeftRight(
+		titleSt.Render("Broker Metrics Chart"),
+		mutedSt.Render(fmt.Sprintf("Samples: %d/%d  [c] Clear history  [R] Refresh", sampleCount, chartHistoryMax)),
+		frameW,
+	)
+
+	cardW := frameW
+	if frameW >= 64 {
+		cardW = (frameW - 2) / 2
+	}
+	cards := []string{
+		RenderMetricSeriesCard("TotalMessageCount", "", m.brokerChartHistory.TotalMessageCount, cardW),
+		RenderMetricSeriesCard("TotalMessagesAdded", "", m.brokerChartHistory.TotalMessagesAdded, cardW),
+		RenderMetricSeriesCard("TotalMessagesAcknowledged", "", m.brokerChartHistory.TotalMessagesAcknowledged, cardW),
+		RenderMetricSeriesCard("TotalConsumerCount", "", m.brokerChartHistory.TotalConsumerCount, cardW),
+		RenderMetricSeriesCard("CPUUsage", "%", m.brokerChartHistory.CPUUsage, cardW),
+		RenderMetricSeriesCard("MemoryPercentUsage", "%", m.brokerChartHistory.MemoryPercentUsage, cardW),
+	}
+
+	return hdr + "\n" + m.renderCardGrid(cards, frameW)
+}
+
+func (m *ArtemisAppModel) renderSysPropsView(frameW, baseX, startY int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	activeSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
+
+	filtered := m.getFilteredSysProps()
+	var left string
+	if strings.TrimSpace(m.sysPropsFilter) != "" {
+		left = titleSt.Render("System Properties") + mutedSt.Render(fmt.Sprintf(" (%d / %d)", len(filtered), len(m.sysProps)))
+	} else {
+		left = titleSt.Render("System Properties") + mutedSt.Render(fmt.Sprintf(" (%d)", len(m.sysProps)))
+	}
+
+	var right string
+	if m.sysPropsFiltering {
+		right = activeSt.Render(fmt.Sprintf("Filter: %s_", m.sysPropsFilter)) + mutedSt.Render("  [Enter] Lock  [Esc] Clear")
+	} else if m.sysPropsFilter != "" {
+		right = activeSt.Render(fmt.Sprintf("Filter: %s", m.sysPropsFilter)) + mutedSt.Render("  [/] Edit  [Esc] Clear")
+	} else {
+		right = mutedSt.Render("Press [/] to filter")
+	}
+
+	banner := JoinLeftRight(left, right, frameW)
+	tblView := RenderStyledTable(m.sysPropsTable, styleSysPropCell)
+	bandY := startY + 1 + countLines(banner)
+	m.recordTableRegion("sysProps", tblView, baseX, bandY, frameW, true)
+	return RenderDivider(frameW, AppTheme.Primary) + "\n" + banner + "\n" + RenderTableBand(tblView, frameW)
+}
+
+func (m *ArtemisAppModel) renderThreadsView(frameW, baseX, startY int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	runSt := lipgloss.NewStyle().Foreground(AppTheme.Success)
+	waitSt := lipgloss.NewStyle().Foreground(AppTheme.Info)
+	timedSt := lipgloss.NewStyle().Foreground(AppTheme.ActiveItem)
+	blockedSt := lipgloss.NewStyle().Foreground(AppTheme.Error)
+
+	var runnable, waiting, timedWaiting, blocked int
+	for _, th := range m.threads {
+		switch strings.ToUpper(strings.TrimSpace(th.State)) {
+		case "RUNNABLE":
+			runnable++
+		case "WAITING":
+			waiting++
+		case "TIMED_WAITING":
+			timedWaiting++
+		case "BLOCKED":
+			blocked++
+		}
+	}
+
+	left := titleSt.Render(fmt.Sprintf("JVM Threads (%d)", len(m.threads)))
+	summary := strings.Join([]string{
+		runSt.Render(fmt.Sprintf("RUNNABLE: %d", runnable)),
+		waitSt.Render(fmt.Sprintf("WAITING: %d", waiting)),
+		timedSt.Render(fmt.Sprintf("TIMED_WAITING: %d", timedWaiting)),
+		blockedSt.Render(fmt.Sprintf("BLOCKED: %d", blocked)),
+	}, mutedSt.Render("  |  "))
+
+	banner := JoinLeftRight(left, summary, frameW)
+	tblView := RenderStyledTable(m.threadsTable, styleThreadCell)
+	bandY := startY + 1 + countLines(banner)
+	m.recordTableRegion("threads", tblView, baseX, bandY, frameW, true)
+	return RenderDivider(frameW, AppTheme.Primary) + "\n" + banner + "\n" + RenderTableBand(tblView, frameW)
+}
+
+func (m *ArtemisAppModel) renderThreadDetailView(frameW int) string {
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+
+	hdr := JoinLeftRight(
+		titleSt.Render(m.threadDetailTitle),
+		mutedSt.Render("[↑/↓] Scroll  [Esc] Close"),
+		frameW,
+	)
+	return hdr + "\n\n" + lipgloss.NewStyle().Padding(0, 1).Render(m.threadDetailViewport.View())
+}
+
+func isInternalArtemisName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(lower, "$sys.") || strings.HasPrefix(lower, "activemq.")
+}
+
+func distributeColumnWidths(frameW, cols, gap int) []int {
+	if cols <= 1 {
+		w := frameW
+		if w < 20 {
+			w = 20
+		}
+		return []int{w}
+	}
+	usable := frameW - gap*(cols-1)
+	if usable < cols*20 {
+		usable = cols * 20
+	}
+	base := usable / cols
+	rem := usable % cols
+	widths := make([]int, cols)
+	for i := 0; i < cols; i++ {
+		widths[i] = base
+		if i < rem {
+			widths[i]++
+		}
+	}
+	return widths
+}
+
+func renderEqualizedCardGrid(contents []string, cols, frameW, gap int, border lipgloss.Border) string {
+	if len(contents) == 0 {
+		return ""
+	}
+	colWidths := distributeColumnWidths(frameW, cols, gap)
+	baseBox := lipgloss.NewStyle().
+		Border(border).
+		BorderForeground(AppTheme.Border).
+		Padding(0, 1)
+
+	if cols <= 1 {
+		w := colWidths[0] - 2
+		if w < 1 {
+			w = 1
+		}
+		box := baseBox.Width(w)
+		rendered := make([]string, len(contents))
+		for i, c := range contents {
+			rendered[i] = box.Render(c)
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, rendered...)
+	}
+
+	spacer := strings.Repeat(" ", gap)
+	var rows []string
+	for i := 0; i < len(contents); i += cols {
+		end := i + cols
+		if end > len(contents) {
+			end = len(contents)
+		}
+		// Measure each card in this row after width wrapping to find uniform row height.
+		maxInnerH := 1
+		for offset := 0; offset < end-i; offset++ {
+			w := colWidths[offset] - 2
+			if w < 1 {
+				w = 1
+			}
+			measured := baseBox.Width(w).Render(contents[i+offset])
+			if innerH := lipgloss.Height(measured) - 2; innerH > maxInnerH {
+				maxInnerH = innerH
+			}
+		}
+
+		rowParts := make([]string, 0, (end-i)*2-1)
+		for offset := 0; offset < end-i; offset++ {
+			if offset > 0 {
+				rowParts = append(rowParts, spacer)
+			}
+			w := colWidths[offset] - 2
+			if w < 1 {
+				w = 1
+			}
+			rowParts = append(rowParts, baseBox.Width(w).Height(maxInnerH).Render(contents[i+offset]))
+		}
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, rowParts...))
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+}
+
+func (m *ArtemisAppModel) renderStatusView(frameW, baseX, startY int) string {
+	isASCII := m.asciiMode || lipgloss.ColorProfile() == termenv.Ascii
+	cardBorder := lipgloss.NormalBorder()
+	if isASCII {
+		cardBorder = lipgloss.Border{
+			Top: "-", Bottom: "-", Left: "|", Right: "|",
+			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
+		}
+	}
+
+	cols := 1
+	if frameW >= 108 {
+		cols = 3
+	} else if frameW >= 72 {
+		cols = 2
+	}
+	const gap = 2
+	colWidths := distributeColumnWidths(frameW, cols, gap)
+	// Use the narrowest column width for inner content sizing so every column fits without wrapping drift.
+	minColW := colWidths[len(colWidths)-1]
+	innerW := minColW - 4
+	if innerW < 14 {
+		innerW = 14
+	}
+
+	st := m.brokerStatus
+	version := strings.TrimSpace(st.Version)
+	if version == "" {
+		version = strings.TrimSpace(m.brokerInfo)
+	}
+	if version == "" {
+		version = "-"
+	}
+	uptime := strings.TrimSpace(st.Uptime)
+	if uptime == "" {
+		uptime = strings.TrimSpace(m.brokerStats.Uptime)
+	}
+	if uptime == "" {
+		uptime = "-"
+	}
+	haPolicy := strings.TrimSpace(st.HAPolicy)
+	if haPolicy == "" {
+		haPolicy = "-"
+	}
+
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
+	sectionSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
+	lblSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	valSt := lipgloss.NewStyle().Foreground(AppTheme.Text)
+	infoSt := lipgloss.NewStyle().Foreground(AppTheme.Info)
+	warnSt := lipgloss.NewStyle().Foreground(AppTheme.Warning)
+	succSt := lipgloss.NewStyle().Foreground(AppTheme.Success)
+	okSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Success)
+	errSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Error)
+
+	// 1. Top 3 cards: Broker Info, Address Memory Used, Disk Used
+	lblW := 16
+	if innerW < 28 {
+		lblW = 12
+	}
+	valW := innerW - lblW - 2
+	if valW < 6 {
+		valW = 6
+	}
+	kvLineStyled := func(k, v string, st lipgloss.Style) string {
+		padded := k
+		for len([]rune(padded)) < lblW {
+			padded += " "
+		}
+		return lblSt.Render(safeTruncateRunes(padded, lblW)) + "  " + st.Render(safeTruncateRunes(v, valW))
+	}
+	kvLine := func(k, v string) string {
+		return kvLineStyled(k, v, valSt)
+	}
+
+	versionSt := infoSt
+	if version == "-" {
+		versionSt = lblSt
+	}
+	startedSt := errSt
+	if st.Started {
+		startedSt = okSt
+	}
+	backupSt := lblSt
+	if st.Backup {
+		backupSt = warnSt
+	}
+	clusteredSt := lblSt
+	if st.Clustered {
+		clusteredSt = succSt
+	}
+	replicaSyncSt := lblSt
+	if st.ReplicaSync {
+		replicaSyncSt = succSt
+	}
+	connCountSt := lblSt
+	if st.ConnectionCount > 0 {
+		connCountSt = succSt
+	}
+
+	brokerInfoLines := []string{
+		titleSt.Render("Broker Info"),
+		"",
+		kvLineStyled("Version", version, versionSt),
+		kvLine("Uptime", uptime),
+		kvLineStyled("Started", strconv.FormatBool(st.Started), startedSt),
+		kvLine("HA Policy", haPolicy),
+		kvLineStyled("Is backup", strconv.FormatBool(st.Backup), backupSt),
+		kvLineStyled("Clustered", strconv.FormatBool(st.Clustered), clusteredSt),
+		kvLineStyled("Replica synced", strconv.FormatBool(st.ReplicaSync), replicaSyncSt),
+		kvLineStyled("Connection count", formatWithCommas(st.ConnectionCount), connCountSt),
+	}
+
+	memMiB := float64(st.AddressMemoryUsageBytes) / (1024.0 * 1024.0)
+	addrMemDonut := RenderDonutChart(
+		"Address Memory Used",
+		float64(st.AddressMemoryUsagePercent),
+		fmt.Sprintf("%.2f MiB", memMiB),
+		"Used",
+		innerW,
+		isASCII,
+	)
+	diskDonut := RenderDonutChart(
+		"Disk Used",
+		st.DiskStoreUsagePercent,
+		fmt.Sprintf("%.2f%%", st.DiskStoreUsagePercent),
+		"Disk Used",
+		innerW,
+		isASCII,
+	)
+
+	topContents := []string{
+		strings.Join(brokerInfoLines, "\n"),
+		addrMemDonut,
+		diskDonut,
+	}
+	topGrid := renderEqualizedCardGrid(topContents, cols, frameW, gap, cardBorder)
+
+	// 2. Middle Acceptors section
+	var accSection strings.Builder
+	accSection.WriteString(sectionSt.Render(fmt.Sprintf("Acceptors (%d)", len(m.acceptors))) + "\n")
+	if len(m.acceptors) == 0 {
+		accSection.WriteString(lblSt.Render("  No acceptors reported."))
+	} else {
+		accContents := make([]string, 0, len(m.acceptors))
+		for _, acc := range m.acceptors {
+			scheme := strings.ToUpper(strings.TrimSpace(acc.Scheme))
+			if scheme == "" {
+				scheme = "TCP"
+			}
+			statusMark := okSt.Render("✔")
+			if isASCII {
+				statusMark = okSt.Render("OK")
+			}
+			if !acc.Started {
+				statusMark = errSt.Render("✖")
+				if isASCII {
+					statusMark = errSt.Render("X")
+				}
+			}
+			hdr := titleSt.Render(fmt.Sprintf("%s (%s):", acc.Name, scheme)) + " " + statusMark
+
+			var cardLines []string
+			cardLines = append(cardLines, hdr)
+
+			if strings.TrimSpace(acc.Protocols) != "" {
+				rawProtos := strings.Split(acc.Protocols, ",")
+				badges := make([]string, 0, len(rawProtos))
+				for _, p := range rawProtos {
+					if b := FormatProtocolBadge(p); b != "" {
+						badges = append(badges, b)
+					}
+				}
+				if len(badges) > 0 {
+					cardLines = append(cardLines, strings.Join(badges, " "))
+				}
+			}
+
+			if len(acc.Parameters) > 0 {
+				keys := make([]string, 0, len(acc.Parameters))
+				for k := range acc.Parameters {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				kColW := innerW / 2
+				if kColW < 10 {
+					kColW = 10
+				}
+				vColW := innerW - kColW - 3
+				if vColW < 6 {
+					vColW = 6
+				}
+				for _, k := range keys {
+					kStr := safeTruncateRunes(k, kColW)
+					for len([]rune(kStr)) < kColW {
+						kStr += " "
+					}
+					vStr := safeTruncateRunes(acc.Parameters[k], vColW)
+					cardLines = append(cardLines, lblSt.Render(kStr)+" | "+valSt.Render(vStr))
+				}
+			}
+			accContents = append(accContents, strings.Join(cardLines, "\n"))
+		}
+		accSection.WriteString(renderEqualizedCardGrid(accContents, cols, frameW, gap, cardBorder))
+	}
+
+	// 3. Bottom collapsible Broker Network section
+	arrow := "›"
+	if m.statusNetworkExpanded {
+		arrow = "⌄"
+	}
+	if isASCII {
+		if m.statusNetworkExpanded {
+			arrow = "v"
+		} else {
+			arrow = ">"
+		}
+	}
+	var netSection strings.Builder
+	netSection.WriteString(sectionSt.Render(fmt.Sprintf("%s Broker Network", arrow)) + "  " + lblSt.Render("[v] Toggle"))
+	if m.statusNetworkExpanded {
+		brokerName := strings.TrimSpace(m.brokerStats.BrokerName)
+		if brokerName == "" {
+			brokerName = strings.TrimSpace(m.host)
+		}
+		if brokerName == "" {
+			brokerName = "default"
+		}
+		netLines := []string{
+			kvLineStyled("Broker Name", brokerName, infoSt),
+			kvLineStyled("Clustered", strconv.FormatBool(st.Clustered), clusteredSt),
+			kvLine("HA Policy", haPolicy),
+			kvLineStyled("Backup", strconv.FormatBool(st.Backup), backupSt),
+			kvLineStyled("Replica synced", strconv.FormatBool(st.ReplicaSync), replicaSyncSt),
+		}
+		if !st.Clustered {
+			netLines = append(netLines, "", lblSt.Render("Standalone broker (clustering is disabled)."))
+		}
+		netBox := lipgloss.NewStyle().
+			Border(cardBorder).
+			BorderForeground(AppTheme.Border).
+			Padding(0, 1).
+			Width(frameW - 2)
+		netSection.WriteString("\n" + netBox.Render(strings.Join(netLines, "\n")))
+	}
+
+	fullContent := strings.Join([]string{topGrid, "", accSection.String(), "", netSection.String()}, "\n")
+
+	vpH := m.height - 11
+	if m.height <= 0 {
+		vpH = 24
+	} else if vpH < 10 {
+		vpH = 10
+	}
+	m.statusViewport.Width = frameW
+	m.statusViewport.Height = vpH
+	m.statusViewport.SetContent(fullContent)
+
+	netHeaderLine := countLines(topGrid) + 1 + countLines(accSection.String()) + 1
+	relY := netHeaderLine - m.statusViewport.YOffset
+	if relY >= 0 && relY < m.statusViewport.Height {
+		m.mouseZones.Add("status:networkToggle", baseX, startY+relY, frameW, 1)
+	}
+
+	return m.statusViewport.View()
+}
+
+func (m *ArtemisAppModel) renderBrokerDiagramView(frameW, baseX, startY int) string {
+	isASCII := m.asciiMode || lipgloss.ColorProfile() == termenv.Ascii
+	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	activeSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
+	onSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Success)
+	offSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+
+	internalState := offSt.Render("OFF")
+	if m.diagramShowInternal {
+		internalState = onSt.Render("ON")
+	}
+	queuesState := offSt.Render("OFF")
+	if m.diagramShowQueues {
+		queuesState = onSt.Render("ON")
+	}
+
+	toolInternal := activeSt.Render("[x]") + " " + mutedSt.Render("Internal:") + " " + internalState
+	toolQueues := activeSt.Render("[d]") + " " + mutedSt.Render("Queues:") + " " + queuesState
+	toolRefresh := activeSt.Render("[R]") + " " + mutedSt.Render("Refresh")
+	const toolSep = "   "
+	const toolSepW = 3
+	leftTools := toolInternal + toolSep + toolQueues + toolSep + toolRefresh
+
+	wInternal := lipgloss.Width(toolInternal)
+	wQueues := lipgloss.Width(toolQueues)
+	wRefresh := lipgloss.Width(toolRefresh)
+	m.mouseZones.Add("diagram:internal", baseX, startY, wInternal, 1)
+	m.mouseZones.Add("diagram:queues", baseX+wInternal+toolSepW, startY, wQueues, 1)
+	m.mouseZones.Add("diagram:refresh", baseX+wInternal+toolSepW+wQueues+toolSepW, startY, wRefresh, 1)
+
+	var rightFilter string
+	if m.diagramFilterActive {
+		rightFilter = activeSt.Render(fmt.Sprintf("[/] Address Filter: %s_", m.diagramFilter)) + mutedSt.Render("  [Enter] Lock  [Esc] Clear")
+	} else if m.diagramFilter != "" {
+		rightFilter = activeSt.Render(fmt.Sprintf("[/] Address Filter: %s", m.diagramFilter)) + mutedSt.Render("  [Esc] Clear")
+	} else {
+		rightFilter = mutedSt.Render("[/] Address Filter")
+	}
+	leftW := lipgloss.Width(leftTools)
+	rightW := lipgloss.Width(rightFilter)
+	if leftW+2+rightW <= frameW {
+		m.mouseZones.Add("diagram:filter", baseX+frameW-rightW, startY, rightW, 1)
+	} else {
+		pad := frameW - rightW
+		if pad < 0 {
+			pad = 0
+		}
+		m.mouseZones.Add("diagram:filter", baseX+pad, startY+1, rightW, 1)
+	}
+	toolbar := JoinLeftRight(leftTools, rightFilter, frameW)
+
+	// Web-console topology color palette:
+	// Broker: Purple (#9333EA), Address: Blue (#3B82F6), Queue: Olive/Green (#84CC16)
+	brokerBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#9333EA")).Padding(0, 1).Render("Broker")
+	addrBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#3B82F6")).Padding(0, 1).Render("Address")
+	queueBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#0F172A")).Background(lipgloss.Color("#84CC16")).Padding(0, 1).Render("Queue")
+	nameSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
+	edgeSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	pausedSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Warning)
+
+	brokerName := strings.TrimSpace(m.brokerStats.BrokerName)
+	if brokerName == "" {
+		brokerName = strings.TrimSpace(m.host)
+	}
+	if brokerName == "" {
+		brokerName = "0.0.0.0"
+	}
+	ver := strings.TrimSpace(m.brokerStatus.Version)
+	if ver == "" {
+		ver = strings.TrimSpace(m.brokerInfo)
+	}
+	var rootMeta []string
+	if ver != "" {
+		rootMeta = append(rootMeta, ver)
+	}
+	rootMeta = append(rootMeta, fmt.Sprintf("connections: %d", m.brokerStatus.ConnectionCount))
+	rootMeta = append(rootMeta, fmt.Sprintf("addresses: %d", len(m.addresses)))
+	rootMeta = append(rootMeta, fmt.Sprintf("queues: %d", len(m.queues)))
+
+	var lines []string
+	lines = append(lines, brokerBadge+" "+nameSt.Render(brokerName)+"  "+mutedSt.Render("("+strings.Join(rootMeta, " | ")+")"))
+
+	// Map queues by address
+	queuesByAddr := make(map[string][]domain.Queue)
+	for _, q := range m.queues {
+		aName := strings.TrimSpace(q.Address)
+		if aName == "" {
+			aName = q.Name
+		}
+		queuesByAddr[aName] = append(queuesByAddr[aName], q)
+	}
+
+	// Build address list (synthesize from queues if addresses slice is empty)
+	addrList := make([]domain.Address, 0, len(m.addresses))
+	if len(m.addresses) > 0 {
+		addrList = append(addrList, m.addresses...)
+	} else if len(m.queues) > 0 {
+		seen := make(map[string]bool)
+		for aName, qs := range queuesByAddr {
+			if seen[aName] {
+				continue
+			}
+			seen[aName] = true
+			addrList = append(addrList, domain.Address{
+				Name:        aName,
+				BoundQueues: len(qs),
+			})
+		}
+	}
+	sort.Slice(addrList, func(i, j int) bool {
+		return strings.ToLower(addrList[i].Name) < strings.ToLower(addrList[j].Name)
+	})
+
+	filterLower := strings.ToLower(strings.TrimSpace(m.diagramFilter))
+	filteredAddrs := make([]domain.Address, 0, len(addrList))
+	for _, a := range addrList {
+		if !m.diagramShowInternal && isInternalArtemisName(a.Name) {
+			continue
+		}
+		if filterLower != "" && !strings.Contains(strings.ToLower(a.Name), filterLower) {
+			continue
+		}
+		filteredAddrs = append(filteredAddrs, a)
+	}
+
+	branchMid := "├──▶ "
+	branchEnd := "└──▶ "
+	vertPipe := "│   "
+	if isASCII {
+		branchMid = "|--> "
+		branchEnd = "\\--> "
+		vertPipe = "|   "
+	}
+
+	if len(filteredAddrs) == 0 {
+		lines = append(lines, "")
+		if filterLower != "" {
+			lines = append(lines, mutedSt.Render(fmt.Sprintf("  No addresses match filter %q.", m.diagramFilter)))
+		} else {
+			lines = append(lines, mutedSt.Render("  No addresses available."))
+		}
+	} else {
+		for ai, a := range filteredAddrs {
+			isLastAddr := ai == len(filteredAddrs)-1
+			conn := branchMid
+			childPrefix := vertPipe
+			if isLastAddr {
+				conn = branchEnd
+				childPrefix = "    "
+			}
+
+			rtSummary := ""
+			if len(a.RoutingTypes) > 0 {
+				rtSummary = "[" + strings.Join(a.RoutingTypes, ", ") + "] "
+			}
+			addrMeta := fmt.Sprintf("%squeues: %d, msgs: %d", rtSummary, a.BoundQueues, a.Messages)
+			addrLine := edgeSt.Render(conn) + addrBadge + " " + nameSt.Render(a.Name) + "  " + mutedSt.Render(addrMeta)
+			if a.Paused {
+				addrLine += " " + pausedSt.Render("[PAUSED]")
+			}
+			lines = append(lines, addrLine)
+
+			if m.diagramShowQueues {
+				rawQueues := queuesByAddr[a.Name]
+				boundQs := make([]domain.Queue, 0, len(rawQueues))
+				for _, q := range rawQueues {
+					if !m.diagramShowInternal && isInternalArtemisName(q.Name) {
+						continue
+					}
+					boundQs = append(boundQs, q)
+				}
+				sort.Slice(boundQs, func(i, j int) bool {
+					return strings.ToLower(boundQs[i].Name) < strings.ToLower(boundQs[j].Name)
+				})
+				for qi, q := range boundQs {
+					qConn := branchMid
+					if qi == len(boundQs)-1 {
+						qConn = branchEnd
+					}
+					qMeta := fmt.Sprintf("msgs: %d, consumers: %d", q.Pending, q.Consumers)
+					qLine := edgeSt.Render(childPrefix+qConn) + queueBadge + " " + nameSt.Render(q.Name) + "  " + mutedSt.Render(qMeta)
+					if q.Paused {
+						qLine += " " + pausedSt.Render("[PAUSED]")
+					}
+					lines = append(lines, qLine)
+				}
+			}
+		}
+	}
+
+	vpH := m.height - 14
+	if m.height <= 0 {
+		vpH = 22
+	} else if vpH < 10 {
+		vpH = 10
+	}
+	m.diagramViewport.Width = frameW
+	m.diagramViewport.Height = vpH
+	m.diagramViewport.SetContent(strings.Join(lines, "\n"))
+
+	return toolbar + "\n" + RenderDivider(frameW, AppTheme.Border) + "\n" + m.diagramViewport.View()
+}
+
+func (m *ArtemisAppModel) recordTableRegion(id, tblView string, baseX, startY, frameW int, isBand bool) {
+	lines := countLines(tblView)
+	dataLines := lines - 1
+	if dataLines <= 0 {
+		return
+	}
+	headerOffset := 1
+	if isBand {
+		headerOffset = 3
+	}
+	w := frameW
+	if tw := lipgloss.Width(tblView); tw > w {
+		w = tw
+	}
+	y1 := startY + headerOffset
+	m.tableRegions = append(m.tableRegions, tableRegion{
+		ID: id,
+		X1: baseX,
+		Y1: y1,
+		X2: baseX + w,
+		Y2: y1 + dataLines,
+	})
+}
+
+func (m *ArtemisAppModel) isModalActive() bool {
+	switch m.currentState {
+	case artemisStateCreateQueue,
+		artemisStateSendTo,
+		artemisStateConfirmDelete,
+		artemisStateConfirmPurge,
+		artemisStateMoveMessage,
+		artemisStateCopyMessage,
+		artemisStateConfirmRetryAll,
+		artemisStateConfirmMoveAll,
+		artemisStateConfirmPauseResume,
+		artemisStateConfirmResetCounter,
+		artemisStateConfirmDisconnect,
+		artemisStateConfirmPauseResumeAddress,
+		artemisStateCreateTopic,
+		artemisStateSendToTopic,
+		artemisStateConfirmDeleteTopic,
+		artemisStateJMXOpExec,
+		artemisStateSearch,
+		artemisStateConfirmMultiDelete:
+		return true
+	}
+	if m.activeTab == TabArtemis && m.currentState == artemisStateBrokerDiagram && m.diagramFilterActive {
+		return true
+	}
+	if m.activeTab == TabRuntime && m.runtimeSubTab == runtimeSubSysProps && m.sysPropsFiltering {
+		return true
+	}
+	return false
+}
+
+func (m *ArtemisAppModel) tableByRegionID(id string) *table.Model {
+	switch id {
+	case "queues":
+		return &m.queueTable
+	case "topics":
+		return &m.topicTable
+	case "addresses":
+		return &m.addressesTable
+	case "connections":
+		return &m.connectionsTable
+	case "sessions":
+		return &m.sessionsTable
+	case "allProducers":
+		return &m.allProducersTable
+	case "allConsumers":
+		return &m.allConsumersTable
+	case "messages":
+		return &m.msgTable
+	case "queueOps":
+		return &m.queueOpsTable
+	case "brokerOps":
+		return &m.brokerOpsTable
+	case "sysProps":
+		return &m.sysPropsTable
+	case "threads":
+		return &m.threadsTable
+	case "consumers":
+		return &m.consumersTable
+	case "producers":
+		return &m.queueProducersTable
+	case "topicSubs":
+		return &m.topicSubscribersTable
+	case "topicProds":
+		return &m.topicProducersTable
+	}
+	return nil
+}
+
+func (m *ArtemisAppModel) activeTable() *table.Model {
+	switch m.activeTab {
+	case TabArtemis:
+		switch m.currentState {
+		case artemisStateList:
+			return &m.queueTable
+		case artemisStateTopics:
+			return &m.topicTable
+		case artemisStateAddresses:
+			return &m.addressesTable
+		case artemisStateConnections:
+			return &m.connectionsTable
+		case artemisStateSessions:
+			return &m.sessionsTable
+		case artemisStateProducers:
+			return &m.allProducersTable
+		case artemisStateConsumers:
+			return &m.allConsumersTable
+		case artemisStateMessageList:
+			return &m.msgTable
+		case artemisStateQueueInfo:
+			if m.queueDetailTab == 0 {
+				return &m.consumersTable
+			}
+			return &m.queueProducersTable
+		case artemisStateTopicDetail:
+			if m.topicDetailTab == 0 {
+				return &m.topicSubscribersTable
+			}
+			return &m.topicProducersTable
+		}
+	case TabArtemisJMX:
+		if m.artemisJMXSubTab == jmxSubOperations {
+			return &m.queueOpsTable
+		}
+	case TabJMX:
+		if m.brokerJMXSubTab == jmxSubOperations {
+			return &m.brokerOpsTable
+		}
+	case TabRuntime:
+		switch m.runtimeSubTab {
+		case runtimeSubSysProps:
+			return &m.sysPropsTable
+		case runtimeSubThreads:
+			return &m.threadsTable
+		}
+	}
+	return nil
+}
+
+func (m *ArtemisAppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		if m.isModalActive() {
+			return m, nil
+		}
+		return m.handleMouseWheel(msg)
+	}
+
+	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+
+	if m.isModalActive() {
+		if id, ok := m.mouseZones.Hit(msg.X, msg.Y); ok {
+			if id == "shortcut:Esc" || id == "shortcut:Esc/Tab" {
+				return m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+			}
+		}
+		return m, nil
+	}
+
+	if id, ok := m.mouseZones.Hit(msg.X, msg.Y); ok {
+		return m.handleMouseZoneClick(id)
+	}
+
+	for _, reg := range m.tableRegions {
+		if !reg.Contains(msg.X, msg.Y) {
+			continue
+		}
+		tbl := m.tableByRegionID(reg.ID)
+		if tbl == nil {
+			return m, nil
+		}
+		row, ok := resolveTableClickedRow(*tbl, msg.Y-reg.Y1)
+		if !ok {
+			return m, nil
+		}
+		tbl.SetCursor(row)
+		tbl.UpdateViewport()
+		m.focusTableRegion(reg.ID)
+		if m.lastClick.Record(reg.ID, row, time.Now()) {
+			return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		return m, nil
+	}
+
+	return m, nil
+}
+
+func (m *ArtemisAppModel) focusTableRegion(id string) {
+	switch id {
+	case "consumers":
+		m.queueDetailTab = 0
+		m.consumersTable.Focus()
+		m.queueProducersTable.Blur()
+	case "producers":
+		m.queueDetailTab = 1
+		m.queueProducersTable.Focus()
+		m.consumersTable.Blur()
+	case "topicSubs":
+		m.topicDetailTab = 0
+		m.topicSubscribersTable.Focus()
+		m.topicProducersTable.Blur()
+	case "topicProds":
+		m.topicDetailTab = 1
+		m.topicProducersTable.Focus()
+		m.topicSubscribersTable.Blur()
+	}
+}
+
+func (m *ArtemisAppModel) handleMouseWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	const scrollStep = 3
+	isUp := msg.Button == tea.MouseButtonWheelUp
+
+	scrollViewport := func(vp *viewport.Model) {
+		if isUp {
+			vp.ScrollUp(scrollStep)
+		} else {
+			vp.ScrollDown(scrollStep)
+		}
+	}
+
+	if m.jmxOpResultOpen && (m.activeTab == TabArtemisJMX || m.activeTab == TabJMX) {
+		scrollViewport(&m.jmxOpResultViewport)
+		return m, nil
+	}
+	if m.threadDetailOpen && m.activeTab == TabRuntime {
+		scrollViewport(&m.threadDetailViewport)
+		return m, nil
+	}
+	if m.activeTab == TabArtemis {
+		switch m.currentState {
+		case artemisStateStatus:
+			scrollViewport(&m.statusViewport)
+			return m, nil
+		case artemisStateBrokerDiagram:
+			scrollViewport(&m.diagramViewport)
+			return m, nil
+		case artemisStateMessageDetail:
+			scrollViewport(&m.viewport)
+			return m, nil
+		}
+	}
+
+	var target *table.Model
+	for _, reg := range m.tableRegions {
+		if reg.Contains(msg.X, msg.Y) {
+			target = m.tableByRegionID(reg.ID)
+			break
+		}
+	}
+	if target == nil {
+		target = m.activeTable()
+	}
+	if target != nil {
+		if isUp {
+			target.MoveUp(scrollStep)
+		} else {
+			target.MoveDown(scrollStep)
+		}
+	}
+	return m, nil
+}
+
+func (m *ArtemisAppModel) handleMouseZoneClick(id string) (tea.Model, tea.Cmd) {
+	m.lastClick.Reset()
+
+	switch {
+	case strings.HasPrefix(id, "topTab:"):
+		idx, err := strconv.Atoi(strings.TrimPrefix(id, "topTab:"))
+		if err != nil || idx < 0 || idx > 3 {
+			return m, nil
+		}
+		m.jmxOpResultOpen = false
+		m.threadDetailOpen = false
+		if m.currentState == artemisStateQueueInfo || m.currentState == artemisStateTopicDetail {
+			m.currentState = artemisStateList
+		}
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('1' + idx)}})
+
+	case strings.HasPrefix(id, "view:"):
+		idx, err := strconv.Atoi(strings.TrimPrefix(id, "view:"))
+		if err != nil || idx < 0 || idx >= len(artemisMainViews) {
+			return m, nil
+		}
+		m.activeTab = TabArtemis
+		return m, m.switchArtemisView(artemisMainViews[idx])
+
+	case strings.HasPrefix(id, "subTab:"):
+		idx, err := strconv.Atoi(strings.TrimPrefix(id, "subTab:"))
+		if err != nil || idx < 0 || idx > 2 {
+			return m, nil
+		}
+		switch m.activeTab {
+		case TabArtemisJMX:
+			m.jmxOpResultOpen = false
+			m.artemisJMXSubTab = jmxSubTab(idx)
+			return m, m.lazyLoadArtemisJMXSubTab()
+		case TabJMX:
+			m.jmxOpResultOpen = false
+			m.brokerJMXSubTab = jmxSubTab(idx)
+			return m, m.lazyLoadBrokerJMXSubTab()
+		case TabRuntime:
+			m.threadDetailOpen = false
+			m.runtimeSubTab = runtimeSubTab(idx)
+			return m, m.lazyLoadRuntimeSubTab()
+		}
+		return m, nil
+
+	case id == "status:networkToggle":
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	case id == "diagram:internal":
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	case id == "diagram:queues":
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	case id == "diagram:filter":
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	case id == "diagram:refresh":
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+
+	case strings.HasPrefix(id, "shortcut:"):
+		key := strings.TrimPrefix(id, "shortcut:")
+		if key == "d/x" {
+			key = "x"
+		}
+		if keyMsg, ok := shortcutKeyToMsg(key); ok {
+			return m.handleKey(keyMsg)
+		}
+	}
+	return m, nil
 }

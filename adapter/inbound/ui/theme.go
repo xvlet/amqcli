@@ -53,16 +53,9 @@ func init() {
 // DefaultTableStyles returns unified, professional table styles across Classic and Artemis.
 func DefaultTableStyles() table.Styles {
 	detectedProfile := lipgloss.ColorProfile()
-	appBorder := lipgloss.NormalBorder()
-	if detectedProfile == termenv.Ascii {
-		appBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
-	}
 
 	s := table.DefaultStyles()
-	s.Header = s.Header.BorderStyle(appBorder).BorderForeground(AppTheme.Border).BorderBottom(true).Bold(false)
+	s.Header = s.Header.BorderBottom(false).Bold(true).Foreground(AppTheme.Text)
 
 	isHighColor := (detectedProfile == termenv.ANSI256 || detectedProfile == termenv.TrueColor)
 	if isHighColor {

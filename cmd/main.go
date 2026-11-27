@@ -79,11 +79,13 @@ func main() {
 
 	var model tea.Model
 	if strings.EqualFold(uc.BrokerType(), "artemis") {
-		model = ui.NewArtemisAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats)
+		artemisModel := ui.NewArtemisAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats)
+		artemisModel.SetStartOnStatus()
+		model = artemisModel
 	} else {
 		model = ui.NewClassicAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats)
 	}
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	// 6. Run application
 	if _, err := p.Run(); err != nil {

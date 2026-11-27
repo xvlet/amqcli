@@ -15,6 +15,12 @@ type mockQueueRepo struct {
 func (m *mockQueueRepo) GetBrokerStats() (domain.BrokerStats, error) {
 	return domain.BrokerStats{TotalEnqueueCount: 100}, nil
 }
+func (m *mockQueueRepo) GetBrokerStatus() (domain.BrokerStatus, error) {
+	return domain.BrokerStatus{Version: "2.55.0", Started: true, DiskStoreUsagePercent: 22.91}, nil
+}
+func (m *mockQueueRepo) GetAcceptors() ([]domain.Acceptor, error) {
+	return []domain.Acceptor{{Name: "artemis", Started: true, Scheme: "tcp", Port: "61616"}}, nil
+}
 func (m *mockQueueRepo) BrokerType() string {
 	return "classic"
 }
@@ -95,6 +101,18 @@ func (m *mockQueueRepo) GetSessions() ([]domain.Session, error) {
 }
 func (m *mockQueueRepo) GetSessionsByConnection(connectionID string) ([]domain.Session, error) {
 	return []domain.Session{{ID: "sess-1", ConnectionID: connectionID}}, nil
+}
+func (m *mockQueueRepo) GetSystemProperties() ([]domain.SystemProperty, error) {
+	return []domain.SystemProperty{{Key: "java.version", Value: "17.0.10"}}, nil
+}
+func (m *mockQueueRepo) GetThreads() ([]domain.ThreadInfo, error) {
+	return []domain.ThreadInfo{{ID: 1, Name: "main", State: "RUNNABLE"}}, nil
+}
+func (m *mockQueueRepo) ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error) {
+	return []domain.JMXOperation{{Name: "getStatus", ReturnType: "java.lang.String"}}, nil
+}
+func (m *mockQueueRepo) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
+	return "ok:" + operation, nil
 }
 
 type mockMessageRepo struct{}
@@ -251,5 +269,58 @@ func TestActiveMQUseCase_OperationalControls(t *testing.T) {
 	prods, err := uc.GetAllProducers()
 	if err != nil || len(prods) == 0 {
 		t.Errorf("GetAllProducers failed: %v, %v", prods, err)
+	}
+
+	props, err := uc.GetSystemProperties()
+	if err != nil || len(props) != 1 || props[0].Key != "java.version" {
+		t.Errorf("GetSystemProperties failed: %v, %v", props, err)
+	}
+
+	threads, err := uc.GetThreads()
+	if err != nil || len(threads) != 1 || threads[0].Name != "main" {
+		t.Errorf("GetThreads failed: %v, %v", threads, err)
+	}
+
+	ops, err := uc.ListJMXOperations("broker", "", "")
+	if err != nil || len(ops) != 1 || ops[0].Name != "getStatus" {
+		t.Errorf("ListJMXOperations failed: %v, %v", ops, err)
+	}
+
+	res, err := uc.ExecuteJMXOperation("broker", "", "", "getStatus", nil)
+	if err != nil || res != "ok:getStatus" {
+		t.Errorf("ExecuteJMXOperation failed: %v, %v", res, err)
+	}
+
+	if _, err := uc.ExecuteJMXOperation("broker", "", "", "   ", nil); err == nil {
+		t.Errorf("expected error for blank JMX operation name")
+	}
+
+	nilUC := NewActiveMQUseCase(nil, nil, "utf-8")
+	if _, err := nilUC.GetSystemProperties(); err == nil {
+		t.Errorf("expected error for nil queueRepo in GetSystemProperties")
+	}
+	if _, err := nilUC.GetThreads(); err == nil {
+		t.Errorf("expected error for nil queueRepo in GetThreads")
+	}
+	if _, err := nilUC.ListJMXOperations("broker", "", ""); err == nil {
+		t.Errorf("expected error for nil queueRepo in ListJMXOperations")
+	}
+	if _, err := nilUC.ExecuteJMXOperation("broker", "", "", "getStatus", nil); err == nil {
+		t.Errorf("expected error for nil queueRepo in ExecuteJMXOperation")
+	}
+	if _, err := nilUC.GetBrokerStatus(); err == nil {
+		t.Errorf("expected error for nil queueRepo in GetBrokerStatus")
+	}
+	if _, err := nilUC.GetAcceptors(); err == nil {
+		t.Errorf("expected error for nil queueRepo in GetAcceptors")
+	}
+
+	st, err := uc.GetBrokerStatus()
+	if err != nil || st.Version != "2.55.0" || !st.Started {
+		t.Errorf("GetBrokerStatus failed: %+v, %v", st, err)
+	}
+	accs, err := uc.GetAcceptors()
+	if err != nil || len(accs) != 1 || accs[0].Name != "artemis" {
+		t.Errorf("GetAcceptors failed: %+v, %v", accs, err)
 	}
 }

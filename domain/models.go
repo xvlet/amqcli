@@ -198,9 +198,73 @@ type Session struct {
 	Closed        bool
 }
 
+// JMXOperationArg represents a single parameter of a JMX MBean operation.
+type JMXOperationArg struct {
+	Name string
+	Type string
+	Desc string
+}
+
+// JMXOperation represents an executable JMX MBean operation discovered via Jolokia list.
+type JMXOperation struct {
+	Name       string
+	ReturnType string
+	Desc       string
+	Args       []JMXOperationArg
+}
+
+// SystemProperty represents a single JVM system property key-value pair.
+type SystemProperty struct {
+	Key   string
+	Value string
+}
+
+// ThreadInfo represents a live JVM thread from java.lang:type=Threading.
+type ThreadInfo struct {
+	ID           int64
+	Name         string
+	State        string
+	BlockedCount int64
+	WaitedCount  int64
+	LockName     string
+	InNative     bool
+	Suspended    bool
+	StackTrace   []string
+}
+
+// BrokerStatus represents Artemis ActiveMQServerControl overview metrics (Status tab).
+type BrokerStatus struct {
+	Version                   string
+	Uptime                    string
+	Started                   bool
+	HAPolicy                  string
+	Backup                    bool
+	Clustered                 bool
+	ReplicaSync               bool
+	ConnectionCount           int64
+	AddressMemoryUsageBytes   int64
+	AddressMemoryUsagePercent int
+	GlobalMaxSizeBytes        int64
+	DiskStoreUsagePercent     float64
+}
+
+// Acceptor represents a broker network acceptor (e.g. hornetq, mqtt, amqp, stomp, artemis).
+type Acceptor struct {
+	Name             string
+	Started          bool
+	FactoryClassName string
+	Scheme           string
+	Host             string
+	Port             string
+	Protocols        string
+	Parameters       map[string]string
+}
+
 // QueueRepository defines operations for managing Queues and their messages
 type QueueRepository interface {
 	GetBrokerStats() (BrokerStats, error)
+	GetBrokerStatus() (BrokerStatus, error)
+	GetAcceptors() ([]Acceptor, error)
 	GetBrokerInfo() (string, error)
 	BrokerType() string
 	GetJVMStats() (JVMStats, error)
@@ -232,6 +296,10 @@ type QueueRepository interface {
 	ResumeAddress(addressName string) error
 	CloseConnection(connectionID string) error
 	CloseConsumer(consumerID string) error
+	GetSystemProperties() ([]SystemProperty, error)
+	GetThreads() ([]ThreadInfo, error)
+	ListJMXOperations(targetType, queueName, routingType string) ([]JMXOperation, error)
+	ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error)
 }
 
 // MessageRepository defines operations for sending and manipulating Messages

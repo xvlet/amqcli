@@ -21,6 +21,8 @@ type UseCase interface {
 	BrokerType() string
 	GetBrokerInfo() (string, error)
 	GetBrokerStats() (domain.BrokerStats, error)
+	GetBrokerStatus() (domain.BrokerStatus, error)
+	GetAcceptors() ([]domain.Acceptor, error)
 	GetJVMStats() (domain.JVMStats, error)
 	GetQueues() ([]domain.Queue, error)
 	GetAddresses() ([]domain.Address, error)
@@ -60,6 +62,10 @@ type UseCase interface {
 	ResumeAddress(addressName string) error
 	CloseConnection(connectionID string) error
 	CloseConsumer(consumerID string) error
+	GetSystemProperties() ([]domain.SystemProperty, error)
+	GetThreads() ([]domain.ThreadInfo, error)
+	ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error)
+	ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error)
 }
 
 type activeMQInteractor struct {
@@ -88,6 +94,20 @@ func (u *activeMQInteractor) GetBrokerInfo() (string, error) {
 
 func (u *activeMQInteractor) GetBrokerStats() (domain.BrokerStats, error) {
 	return u.queueRepo.GetBrokerStats()
+}
+
+func (u *activeMQInteractor) GetBrokerStatus() (domain.BrokerStatus, error) {
+	if u.queueRepo == nil {
+		return domain.BrokerStatus{}, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetBrokerStatus()
+}
+
+func (u *activeMQInteractor) GetAcceptors() ([]domain.Acceptor, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetAcceptors()
 }
 
 func (u *activeMQInteractor) GetJVMStats() (domain.JVMStats, error) {
@@ -356,4 +376,36 @@ func (u *activeMQInteractor) GetSessionsByConnection(connectionID string) ([]dom
 		return nil, fmt.Errorf("queue repository not initialized")
 	}
 	return u.queueRepo.GetSessionsByConnection(connectionID)
+}
+
+func (u *activeMQInteractor) GetSystemProperties() ([]domain.SystemProperty, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetSystemProperties()
+}
+
+func (u *activeMQInteractor) GetThreads() ([]domain.ThreadInfo, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.GetThreads()
+}
+
+func (u *activeMQInteractor) ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error) {
+	if u.queueRepo == nil {
+		return nil, fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.ListJMXOperations(targetType, queueName, routingType)
+}
+
+func (u *activeMQInteractor) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
+	trimmedOp := strings.TrimSpace(operation)
+	if trimmedOp == "" {
+		return "", fmt.Errorf("JMX operation name cannot be empty")
+	}
+	if u.queueRepo == nil {
+		return "", fmt.Errorf("queue repository not initialized")
+	}
+	return u.queueRepo.ExecuteJMXOperation(targetType, queueName, routingType, trimmedOp, args)
 }

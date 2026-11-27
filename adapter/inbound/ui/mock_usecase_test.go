@@ -9,25 +9,37 @@ import (
 // mockAdaptiveE2EUseCase is an opaque-box test double implementing usecase.UseCase
 // for end-to-end verification of TUI navigation across Classic and Artemis.
 type mockAdaptiveE2EUseCase struct {
-	brokerType  string
-	brokerInfo  string
-	brokerStats domain.BrokerStats
-	jvmStats    domain.JVMStats
-	queues      []domain.Queue
-	addresses   []domain.Address
-	topics      []domain.Topic
-	connections []domain.Connection
-	consumers   []domain.Consumer
-	sessions    []domain.Session
-	queueDetail *domain.QueueDetail
-	messages    []domain.Message
-	err         error
+	brokerType   string
+	brokerInfo   string
+	brokerStats  domain.BrokerStats
+	brokerStatus domain.BrokerStatus
+	acceptors    []domain.Acceptor
+	jvmStats     domain.JVMStats
+	queues       []domain.Queue
+	addresses    []domain.Address
+	topics       []domain.Topic
+	connections  []domain.Connection
+	consumers    []domain.Consumer
+	sessions     []domain.Session
+	queueDetail  *domain.QueueDetail
+	messages     []domain.Message
+	sysProps     []domain.SystemProperty
+	threads      []domain.ThreadInfo
+	jmxOps       []domain.JMXOperation
+	jmxExecRes   string
+	err          error
 }
 
 func (m *mockAdaptiveE2EUseCase) BrokerType() string             { return m.brokerType }
 func (m *mockAdaptiveE2EUseCase) GetBrokerInfo() (string, error) { return m.brokerInfo, m.err }
 func (m *mockAdaptiveE2EUseCase) GetBrokerStats() (domain.BrokerStats, error) {
 	return m.brokerStats, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetBrokerStatus() (domain.BrokerStatus, error) {
+	return m.brokerStatus, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetAcceptors() ([]domain.Acceptor, error) {
+	return m.acceptors, m.err
 }
 func (m *mockAdaptiveE2EUseCase) GetJVMStats() (domain.JVMStats, error)   { return m.jvmStats, m.err }
 func (m *mockAdaptiveE2EUseCase) GetQueues() ([]domain.Queue, error)      { return m.queues, m.err }
@@ -105,3 +117,15 @@ func (m *mockAdaptiveE2EUseCase) PauseAddress(addressName string) error     { re
 func (m *mockAdaptiveE2EUseCase) ResumeAddress(addressName string) error    { return m.err }
 func (m *mockAdaptiveE2EUseCase) CloseConnection(connectionID string) error { return m.err }
 func (m *mockAdaptiveE2EUseCase) CloseConsumer(consumerID string) error     { return m.err }
+func (m *mockAdaptiveE2EUseCase) GetSystemProperties() ([]domain.SystemProperty, error) {
+	return m.sysProps, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetThreads() ([]domain.ThreadInfo, error) {
+	return m.threads, m.err
+}
+func (m *mockAdaptiveE2EUseCase) ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error) {
+	return m.jmxOps, m.err
+}
+func (m *mockAdaptiveE2EUseCase) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
+	return m.jmxExecRes, m.err
+}

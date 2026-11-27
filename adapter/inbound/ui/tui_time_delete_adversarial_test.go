@@ -35,6 +35,12 @@ type mockAdvQueueRepo struct{}
 func (m *mockAdvQueueRepo) GetBrokerStats() (domain.BrokerStats, error) {
 	return domain.BrokerStats{}, nil
 }
+func (m *mockAdvQueueRepo) GetBrokerStatus() (domain.BrokerStatus, error) {
+	return domain.BrokerStatus{}, nil
+}
+func (m *mockAdvQueueRepo) GetAcceptors() ([]domain.Acceptor, error) {
+	return nil, nil
+}
 func (m *mockAdvQueueRepo) GetBrokerInfo() (string, error)                          { return "", nil }
 func (m *mockAdvQueueRepo) BrokerType() string                                      { return "classic" }
 func (m *mockAdvQueueRepo) GetJVMStats() (domain.JVMStats, error)                   { return domain.JVMStats{}, nil }
@@ -82,6 +88,18 @@ func (m *mockAdvQueueRepo) PauseAddress(addressName string) error               
 func (m *mockAdvQueueRepo) ResumeAddress(addressName string) error                       { return nil }
 func (m *mockAdvQueueRepo) CloseConnection(connectionID string) error                    { return nil }
 func (m *mockAdvQueueRepo) CloseConsumer(consumerID string) error                        { return nil }
+func (m *mockAdvQueueRepo) GetSystemProperties() ([]domain.SystemProperty, error) {
+	return nil, nil
+}
+func (m *mockAdvQueueRepo) GetThreads() ([]domain.ThreadInfo, error) {
+	return nil, nil
+}
+func (m *mockAdvQueueRepo) ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error) {
+	return nil, nil
+}
+func (m *mockAdvQueueRepo) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
+	return "", nil
+}
 
 type mockAdvMsgRepo struct{}
 

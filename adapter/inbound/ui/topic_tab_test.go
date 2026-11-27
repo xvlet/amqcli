@@ -120,11 +120,21 @@ func TestArtemisModel_TopicTabSwitching(t *testing.T) {
 		t.Fatalf("expected non-empty view string on Artemis Topic tab")
 	}
 
-	// 3. Return to Queue list via Tab
+	// 3. Tab cycles forward to Broker Diagram, Shift+Tab returns to Topics, and Esc returns to Queue list
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
 	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateBrokerDiagram {
+		t.Fatalf("expected state artemisStateBrokerDiagram on Tab from Topics, got %v", app.currentState)
+	}
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateTopics {
+		t.Fatalf("expected state artemisStateTopics on Shift+Tab from Broker Diagram, got %v", app.currentState)
+	}
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	app = m.(*ArtemisAppModel)
 	if app.currentState != artemisStateList {
-		t.Fatalf("expected state artemisStateList on Tab, got %v", app.currentState)
+		t.Fatalf("expected state artemisStateList on Esc, got %v", app.currentState)
 	}
 }
 

@@ -71,8 +71,9 @@ func TestStress_ArtemisJMXAttributes_UnicodeAndEmojis(t *testing.T) {
 	}
 }
 
-// TestStress_ArtemisJMXAttributes_NarrowWidthDemonstratesPanic reproduces the negative repeat count panic
-// when contentW < 4 is passed directly to renderArtemisJMXAttributes.
+// TestStress_ArtemisJMXAttributes_NarrowWidthDemonstratesPanic verifies that narrow widths
+// (contentW < 4) now render safely without panicking after RenderDivider replaced the legacy
+// strings.Repeat("-", contentW-4) implementation.
 func TestStress_ArtemisJMXAttributes_NarrowWidthDemonstratesPanic(t *testing.T) {
 	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
 	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
@@ -82,29 +83,24 @@ func TestStress_ArtemisJMXAttributes_NarrowWidthDemonstratesPanic(t *testing.T) 
 
 	widths := []int{-10, -1, 0, 1, 2, 3}
 	for _, w := range widths {
-		panicked := false
-		var panicVal interface{}
+		var rendered string
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					panicked = true
-					panicVal = r
+					t.Errorf("Unexpected panic on contentW=%d in renderArtemisJMXAttributes: %s", w, fmt.Sprint(r))
 				}
 			}()
-			_ = m.renderArtemisJMXAttributes(w)
+			rendered = m.renderArtemisJMXAttributes(w)
 		}()
-		if !panicked {
-			t.Errorf("Expected panic on contentW=%d in renderArtemisJMXAttributes", w)
-		} else {
-			if !strings.Contains(fmt.Sprint(panicVal), "strings: negative Repeat count") {
-				t.Errorf("Unexpected panic message for contentW=%d: %v", w, panicVal)
-			}
+		if rendered == "" {
+			t.Errorf("Expected non-empty render on contentW=%d in renderArtemisJMXAttributes", w)
 		}
 	}
 }
 
-// TestStress_JMXDiagnostics_NarrowWidthDemonstratesPanic reproduces negative repeat count panic
-// when contentW < 4 is passed directly to renderJMXDiagnosticsAttributes.
+// TestStress_JMXDiagnostics_NarrowWidthDemonstratesPanic verifies that narrow widths
+// (contentW < 4) now render safely without panicking after RenderDivider replaced the legacy
+// strings.Repeat("-", contentW-4) implementation.
 func TestStress_JMXDiagnostics_NarrowWidthDemonstratesPanic(t *testing.T) {
 	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
 	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
@@ -116,23 +112,17 @@ func TestStress_JMXDiagnostics_NarrowWidthDemonstratesPanic(t *testing.T) {
 
 	widths := []int{-5, 0, 1, 2, 3}
 	for _, w := range widths {
-		panicked := false
-		var panicVal interface{}
+		var rendered string
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					panicked = true
-					panicVal = r
+					t.Errorf("Unexpected panic on contentW=%d in renderJMXDiagnosticsAttributes: %s", w, fmt.Sprint(r))
 				}
 			}()
-			_ = m.renderJMXDiagnosticsAttributes(w)
+			rendered = m.renderJMXDiagnosticsAttributes(w)
 		}()
-		if !panicked {
-			t.Errorf("Expected panic on contentW=%d in renderJMXDiagnosticsAttributes", w)
-		} else {
-			if !strings.Contains(fmt.Sprint(panicVal), "strings: negative Repeat count") {
-				t.Errorf("Unexpected panic message for contentW=%d: %v", w, panicVal)
-			}
+		if rendered == "" {
+			t.Errorf("Expected non-empty render on contentW=%d in renderJMXDiagnosticsAttributes", w)
 		}
 	}
 }

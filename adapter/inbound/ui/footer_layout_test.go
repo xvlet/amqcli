@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -9,128 +10,376 @@ import (
 	"github.com/xvlet/amqcli/domain"
 )
 
-func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
-	uc := newMockM3UseCase()
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
-	t.Run("ClassicAppModel header and footer layout", func(t *testing.T) {
-		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
-		model.brokerInfo = "Apache ActiveMQ 6.2.0"
-		m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
-		app := m.(*ClassicAppModel)
+func stripANSI(s string) string {
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
 
-		view := app.View()
-		lines := strings.Split(strings.TrimSpace(view), "\n")
-		if len(lines) < 4 {
-			t.Fatalf("expected at least 4 lines in rendered view, got %d", len(lines))
-		}
+func isDividerLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < 20 {
+		return false
+	}
+	allDash := strings.Trim(trimmed, "-") == ""
+	allBoxH := strings.Trim(trimmed, "─") == ""
+	return allDash || allBoxH
+}
 
-		firstLine := lines[0]
-		lastLine := lines[len(lines)-1]
+func TestFormatShortcutBar(t *testing.T) {
+	items := []ShortcutItem{
+		{Key: "Enter", Label: "Browse"},
+		{Key: "C", Label: "Create"},
+		{Key: "D", Label: "Delete"},
+		{Key: "q", Label: "Quit"},
+	}
 
-		// 1. First line should contain tabs and logo, NOT connection status
-		if strings.Contains(firstLine, "Connected") || strings.Contains(firstLine, "127.0.0.1") {
-			t.Errorf("expected first line NOT to contain connection status, got: %s", firstLine)
+	t.Run("single line when width is sufficient", func(t *testing.T) {
+		out := stripANSI(FormatShortcutBar(items, 120))
+		if strings.Contains(out, "\n") {
+			t.Errorf("expected single line for width 120, got:\n%s", out)
 		}
-		if !strings.Contains(firstLine, "Queue") || !strings.Contains(firstLine, "Topic") {
-			t.Errorf("expected first line to contain Queue/Topic tabs, got: %s", firstLine)
-		}
-		if !strings.Contains(firstLine, "A M Q C L I") {
-			t.Errorf("expected first line to contain logo A M Q C L I, got: %s", firstLine)
-		}
-
-		// 2. Last line (footer) should contain quit, connection info, last updated, and amqcli version
-		if !strings.Contains(lastLine, "Quit") {
-			t.Errorf("expected footer to contain Quit, got: %s", lastLine)
-		}
-		if !strings.Contains(lastLine, "[DEV]") || !strings.Contains(lastLine, "127.0.0.1:61613 Connected [Apache ActiveMQ 6.2.0]") {
-			t.Errorf("expected footer to contain connection info with broker info in brackets, got: %s", lastLine)
-		}
-		if !strings.Contains(lastLine, "Last Updated:") {
-			t.Errorf("expected footer to contain Last Updated, got: %s", lastLine)
-		}
-		if !strings.Contains(lastLine, "amqcli") {
-			t.Errorf("expected footer to contain amqcli version, got: %s", lastLine)
+		for _, want := range []string{"[Enter] Browse", "[C] Create", "[D] Delete", "[q] Quit"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("expected shortcut bar to contain %q, got: %s", want, out)
+			}
 		}
 	})
 
-	t.Run("ArtemisAppModel header and footer layout", func(t *testing.T) {
-		model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false)
-		model.brokerInfo = "Apache ActiveMQ Artemis 2.39.0"
-		m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
-		app := m.(*ArtemisAppModel)
+	t.Run("wraps cleanly onto multiple lines when width is narrow", func(t *testing.T) {
+		out := stripANSI(FormatShortcutBar(items, 30))
+		lines := strings.Split(out, "\n")
+		if len(lines) < 2 {
+			t.Fatalf("expected wrapped multi-line output for width 30, got %d line(s): %s", len(lines), out)
+		}
+		for _, want := range []string{"[Enter] Browse", "[C] Create", "[D] Delete", "[q] Quit"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("wrapped shortcut bar missing %q:\n%s", want, out)
+			}
+		}
+	})
 
-		view := app.View()
+	t.Run("empty items returns empty string", func(t *testing.T) {
+		if out := FormatShortcutBar(nil, 100); out != "" {
+			t.Errorf("expected empty string, got %q", out)
+		}
+	})
+}
+
+func TestRenderDividerAndTableBand(t *testing.T) {
+	div := stripANSI(RenderDivider(40, AppTheme.Primary))
+	if !isDividerLine(div) {
+		t.Errorf("expected valid divider line, got %q", div)
+	}
+
+	band := stripANSI(RenderTableBand("Name    Count\nDLQ     0", 40))
+	lines := strings.Split(band, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines (div, header, div, row), got %d:\n%s", len(lines), band)
+	}
+	if !isDividerLine(lines[0]) || !isDividerLine(lines[2]) {
+		t.Errorf("expected full-width dividers on lines 0 and 2, got:\n%s", band)
+	}
+	if !strings.Contains(lines[1], "Name") || !strings.Contains(lines[3], "DLQ") {
+		t.Errorf("expected table header and row preserved, got:\n%s", band)
+	}
+}
+
+func TestRenderViewTabs(t *testing.T) {
+	items := []ShortcutItem{
+		{Key: "Esc", Label: "Queues"},
+		{Key: "T", Label: "Topics"},
+		{Key: "A", Label: "Addresses"},
+	}
+	out := stripANSI(RenderViewTabs("Views [Tab]:", items, 0, 120))
+	if !strings.Contains(out, "Views [Tab]:") || !strings.Contains(out, "Queues") || !strings.Contains(out, "[T] Topics") || !strings.Contains(out, "[A] Addresses") {
+		t.Errorf("unexpected view tabs output: %s", out)
+	}
+	if strings.Contains(out, "[Esc] Queues") {
+		t.Errorf("active item should render label pill without [Key] prefix, got: %s", out)
+	}
+
+	wrapped := stripANSI(RenderViewTabs("Views [Tab]:", items, 0, 32))
+	if !strings.Contains(wrapped, "\n") {
+		t.Errorf("expected RenderViewTabs to wrap on narrow width 32, got: %s", wrapped)
+	}
+}
+
+func TestNarrowTerminalNoTruncation(t *testing.T) {
+	uc := newMockM3UseCase()
+
+	for _, width := range []int{100, 90} {
+		t.Run("Artemis_narrow", func(t *testing.T) {
+			model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
+			model.brokerInfo = "Apache ActiveMQ Artemis 2.55.0"
+			m, _ := model.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+			app := m.(*ArtemisAppModel)
+
+			view := stripANSI(app.View())
+			lines := strings.Split(strings.TrimSpace(view), "\n")
+			lastLine := lines[len(lines)-1]
+			footerTail := strings.Join(lines[len(lines)-3:], "\n")
+
+			if !strings.Contains(lastLine, "amqcli (") || !strings.Contains(lastLine, ")") {
+				t.Errorf("width %d: expected complete amqcli version on bottom-most line, got: %s", width, lastLine)
+			}
+			if !strings.Contains(footerTail, "[DEV] 127.0.0.1:61613 Connected [Apache ActiveMQ Artemis 2.55.0]") {
+				t.Errorf("width %d: expected intact connection status in bottom lines:\n%s", width, footerTail)
+			}
+			// Every status line's visible content must fit within terminal width (2 margin + frameW = width - 2)
+			for _, ln := range lines[len(lines)-2:] {
+				visibleEnd := len(strings.TrimRight(ln, " "))
+				if visibleEnd > width {
+					t.Errorf("width %d: bottom status line overflowed width (%d > %d): %q", width, visibleEnd, width, strings.TrimRight(ln, " "))
+				}
+			}
+		})
+	}
+}
+
+func TestUltraWideTableColumnCaps(t *testing.T) {
+	uc := newMockM3UseCase()
+
+	artemis := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false)
+	m, _ := artemis.Update(tea.WindowSizeMsg{Width: 260, Height: 45})
+	artApp := m.(*ArtemisAppModel)
+
+	qCols := artApp.queueTable.Columns()
+	if qCols[0].Width > 32 || qCols[1].Width > 32 {
+		t.Errorf("Artemis queueTable Name/Address exceeded cap 32 on ultrawide terminal: Name=%d, Address=%d", qCols[0].Width, qCols[1].Width)
+	}
+	if artApp.addressesTable.Columns()[0].Width > 46 {
+		t.Errorf("Artemis addressesTable exceeded cap 46: %d", artApp.addressesTable.Columns()[0].Width)
+	}
+	if artApp.connectionsTable.Columns()[0].Width > 36 {
+		t.Errorf("Artemis connectionsTable exceeded cap 36: %d", artApp.connectionsTable.Columns()[0].Width)
+	}
+	if artApp.allConsumersTable.Columns()[0].Width > 36 {
+		t.Errorf("Artemis allConsumersTable exceeded cap 36: %d", artApp.allConsumersTable.Columns()[0].Width)
+	}
+	if artApp.allProducersTable.Columns()[0].Width > 36 {
+		t.Errorf("Artemis allProducersTable exceeded cap 36: %d", artApp.allProducersTable.Columns()[0].Width)
+	}
+	if artApp.sessionsTable.Columns()[0].Width > 36 {
+		t.Errorf("Artemis sessionsTable exceeded cap 36: %d", artApp.sessionsTable.Columns()[0].Width)
+	}
+
+	classic := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
+	cm, _ := classic.Update(tea.WindowSizeMsg{Width: 260, Height: 45})
+	clsApp := cm.(*ClassicAppModel)
+	if clsApp.queueTable.Columns()[0].Width > 46 {
+		t.Errorf("Classic queueTable Name exceeded cap 46: %d", clsApp.queueTable.Columns()[0].Width)
+	}
+	if clsApp.topicProducersTable.Columns()[0].Width > 40 {
+		t.Errorf("Classic topicProducersTable exceeded cap 40: %d", clsApp.topicProducersTable.Columns()[0].Width)
+	}
+}
+
+func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
+	uc := newMockM3UseCase()
+
+	t.Run("ClassicAppModel aic 4-line layout", func(t *testing.T) {
+		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
+		model.brokerInfo = "Apache ActiveMQ 6.2.0"
+		m, _ := model.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+		app := m.(*ClassicAppModel)
+
+		view := stripANSI(app.View())
 		lines := strings.Split(strings.TrimSpace(view), "\n")
-		if len(lines) < 4 {
-			t.Fatalf("expected at least 4 lines in rendered view, got %d", len(lines))
+		if len(lines) < 7 {
+			t.Fatalf("expected at least 7 lines in rendered view, got %d", len(lines))
 		}
 
 		firstLine := lines[0]
+		shortcutLine := lines[len(lines)-3]
+		statusDivider := lines[len(lines)-2]
 		lastLine := lines[len(lines)-1]
 
-		// 1. First line should contain topNav tabs and logo, NOT connection status
+		// Extract Lower Band 1 (lines strictly between divider #3 and divider #4)
+		var divIndices []int
+		for i, ln := range lines {
+			if isDividerLine(ln) {
+				divIndices = append(divIndices, i)
+			}
+		}
+		if len(divIndices) != 5 {
+			t.Fatalf("expected 5 full-width horizontal dividers, got %d:\n%s", len(divIndices), view)
+		}
+		if !isDividerLine(statusDivider) {
+			t.Errorf("expected divider directly above bottom status line, got: %s", statusDivider)
+		}
+		tabBand := strings.Join(lines[divIndices[2]+1:divIndices[3]], "\n")
+
+		// 1. Top line: title + logo, NO connection status or shortcuts
 		if strings.Contains(firstLine, "Connected") || strings.Contains(firstLine, "127.0.0.1") {
 			t.Errorf("expected first line NOT to contain connection status, got: %s", firstLine)
 		}
-		if !strings.Contains(firstLine, "[1] Artemis") {
-			t.Errorf("expected first line to contain [1] Artemis topNav, got: %s", firstLine)
+		if strings.Contains(firstLine, "Command:") || strings.Contains(firstLine, "[C] Create") {
+			t.Errorf("expected first line NOT to contain shortcuts, got: %s", firstLine)
 		}
-		if !strings.Contains(firstLine, "A M Q C L I") {
-			t.Errorf("expected first line to contain logo A M Q C L I, got: %s", firstLine)
+		if !strings.Contains(firstLine, "ActiveMQ Classic") || !strings.Contains(firstLine, "A M Q C L I") {
+			t.Errorf("expected first line to contain title and logo, got: %s", firstLine)
 		}
 
-		// 2. Last line (footer) should contain quit, connection info, last updated, and amqcli version
-		if !strings.Contains(lastLine, "Quit") {
-			t.Errorf("expected footer to contain Quit, got: %s", lastLine)
+		// 2. Borderless aic band layout (no outer box borders)
+		if strings.Contains(view, "┌") || strings.Contains(view, "└") {
+			t.Errorf("expected borderless aic band layout without box corners")
 		}
+
+		// 3. Lower band 1 (between dividers 3 and 4): Tabs ONLY (no connection info colliding)
+		if !strings.Contains(tabBand, "Tabs [Tab]:") || !strings.Contains(tabBand, "Queue") || !strings.Contains(tabBand, "Topic") {
+			t.Errorf("expected bottom tab band to contain Tabs [Tab]:, got:\n%s", tabBand)
+		}
+		if strings.Contains(tabBand, "Connected") || strings.Contains(tabBand, "amqcli") {
+			t.Errorf("expected connection info moved out of tab band to bottom-most row, got:\n%s", tabBand)
+		}
+
+		// 4. Shortcut line sits directly below divider 4
+		for _, want := range []string{"[C] Create", "[S] Send", "[P] Purge", "[D] Delete", "[Enter] Browse", "[I] Info", "[n] Connections", "[U] Usage", "[o] Snapshot(Full)", "[q] Quit"} {
+			if !strings.Contains(shortcutLine, want) {
+				t.Errorf("expected shortcut line to contain %q, got: %s", want, shortcutLine)
+			}
+		}
+
+		// 5. Bottom-most line: connection info + Last Updated + amqcli version
+		if !strings.Contains(lastLine, "[DEV]") || !strings.Contains(lastLine, "127.0.0.1:61613 Connected [Apache ActiveMQ 6.2.0]") {
+			t.Errorf("expected connection info on bottom-most line, got: %s", lastLine)
+		}
+		if !strings.Contains(lastLine, "Last Updated:") || !strings.Contains(lastLine, "amqcli") {
+			t.Errorf("expected Last Updated and amqcli version on bottom-most line, got: %s", lastLine)
+		}
+	})
+
+	t.Run("ArtemisAppModel aic 4-line layout", func(t *testing.T) {
+		model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false)
+		model.brokerInfo = "Apache ActiveMQ Artemis 2.39.0"
+		m, _ := model.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+		app := m.(*ArtemisAppModel)
+
+		view := stripANSI(app.View())
+		lines := strings.Split(strings.TrimSpace(view), "\n")
+		if len(lines) < 8 {
+			t.Fatalf("expected at least 8 lines in rendered view, got %d", len(lines))
+		}
+
+		firstLine := lines[0]
+		secondLine := lines[1]
+		shortcutLine := lines[len(lines)-3]
+		statusDivider := lines[len(lines)-2]
+		lastLine := lines[len(lines)-1]
+
+		// Extract Lower Band 1 (lines strictly between divider #3 and divider #4)
+		var divIndices []int
+		for i, ln := range lines {
+			if isDividerLine(ln) {
+				divIndices = append(divIndices, i)
+			}
+		}
+		if len(divIndices) != 5 {
+			t.Fatalf("expected 5 full-width horizontal dividers, got %d:\n%s", len(divIndices), view)
+		}
+		if !isDividerLine(statusDivider) {
+			t.Errorf("expected divider directly above bottom status line, got: %s", statusDivider)
+		}
+		viewsBand := strings.Join(lines[divIndices[2]+1:divIndices[3]], "\n")
+
+		// 1. Top line is single-row global header: topNav + logo, NO connection status
+		if strings.Contains(firstLine, "Connected") || strings.Contains(firstLine, "127.0.0.1") {
+			t.Errorf("expected first line NOT to contain connection status, got: %s", firstLine)
+		}
+		if !strings.Contains(firstLine, "[1] Artemis") || !strings.Contains(firstLine, "A M Q C L I") {
+			t.Errorf("expected first line to contain [1] Artemis and logo, got: %s", firstLine)
+		}
+		if !isDividerLine(secondLine) {
+			t.Errorf("expected full-width divider directly below single-row top header, got: %s", secondLine)
+		}
+
+		// 2. Legacy clutter (<E>essions, <O>roducers, Action:, Sub-tabs:) must be completely gone
+		for _, banned := range []string{"<E>essions", "<O>roducers", "Action:", "Sub-tabs:"} {
+			if strings.Contains(view, banned) {
+				t.Errorf("expected legacy clutter %q to be removed from Artemis view", banned)
+			}
+		}
+
+		// 3. Lower band 1 (between dividers 3 and 4): Views switcher ONLY (9-view web-console order)
+		for _, want := range []string{"Views [Tab]:", "[H] Status", "[N] Connections", "[E] Sessions", "[O] Producers", "[K] Consumers", "[A] Addresses", "Queues", "[T] Topics", "[B] Broker Diagram"} {
+			if !strings.Contains(viewsBand, want) {
+				t.Errorf("expected bottom Views band to contain %q, got:\n%s", want, viewsBand)
+			}
+		}
+		if strings.Contains(viewsBand, "Connected") || strings.Contains(viewsBand, "amqcli") {
+			t.Errorf("expected connection info moved out of Views band to bottom-most row, got:\n%s", viewsBand)
+		}
+
+		// 4. Shortcut line sits directly below divider 4 (no duplicate nav keys)
+		for _, want := range []string{"[Enter] Browse", "[I] Info", "[C] Create", "[S] Send", "[D] Delete", "[q] Quit"} {
+			if !strings.Contains(shortcutLine, want) {
+				t.Errorf("expected shortcut line to contain %q, got: %s", want, shortcutLine)
+			}
+		}
+		for _, dup := range []string{"[A] Addrs", "[N] Conns", "[K] Consumers", "[T] Topics"} {
+			if strings.Contains(shortcutLine, dup) {
+				t.Errorf("expected duplicate nav key %q removed from shortcut line, got: %s", dup, shortcutLine)
+			}
+		}
+
+		// 5. Bottom-most line: connection info + Last Updated + amqcli version
 		if !strings.Contains(lastLine, "[DEV]") || !strings.Contains(lastLine, "127.0.0.1:61616 Connected [Apache ActiveMQ Artemis 2.39.0]") {
-			t.Errorf("expected footer to contain connection info with broker info in brackets, got: %s", lastLine)
+			t.Errorf("expected connection info on bottom-most line, got: %s", lastLine)
 		}
-		if !strings.Contains(lastLine, "Last Updated:") {
-			t.Errorf("expected footer to contain Last Updated, got: %s", lastLine)
-		}
-		if !strings.Contains(lastLine, "amqcli") {
-			t.Errorf("expected footer to contain amqcli version, got: %s", lastLine)
+		if !strings.Contains(lastLine, "Last Updated:") || !strings.Contains(lastLine, "amqcli") {
+			t.Errorf("expected Last Updated and amqcli version on bottom-most line, got: %s", lastLine)
 		}
 
-		// 3. Across all tabs and sub-states, connection status must consistently stay in footer and never leak into top header
+		// 6. Across all tabs and sub-states: single-row header never leaks connection info; bottom-most line holds connection info
 		statesToTest := []struct {
-			name  string
-			state artemisState
-			tab   ArtemisTab
+			name         string
+			state        artemisState
+			tab          ArtemisTab
+			wantShortcut string
 		}{
-			{"Topics Tab", artemisStateTopics, TabArtemis},
-			{"Connections State", artemisStateConnections, TabArtemis},
-			{"Producers State", artemisStateProducers, TabArtemis},
-			{"Sessions State", artemisStateSessions, TabArtemis},
-			{"Artemis JMX Tab", artemisStateList, TabArtemisJMX},
-			{"Broker JMX Tab", artemisStateList, TabJMX},
-			{"Runtime Tab", artemisStateList, TabRuntime},
+			{"Status State", artemisStateStatus, TabArtemis, "[v] Toggle Network"},
+			{"Topics Tab", artemisStateTopics, TabArtemis, "[Enter] View Sub/Prod"},
+			{"Connections State", artemisStateConnections, TabArtemis, "[d/x] Disconnect"},
+			{"Producers State", artemisStateProducers, TabArtemis, "[Esc] Back"},
+			{"Sessions State", artemisStateSessions, TabArtemis, "[Esc] Back"},
+			{"Broker Diagram State", artemisStateBrokerDiagram, TabArtemis, "[x] Internal"},
+			{"Artemis JMX Tab", artemisStateList, TabArtemisJMX, "[R] Refresh"},
+			{"Broker JMX Tab", artemisStateList, TabJMX, "[o] Snapshot(Full)"},
+			{"Runtime Tab", artemisStateList, TabRuntime, "[R] Refresh"},
 		}
 
 		for _, tc := range statesToTest {
 			t.Run(tc.name, func(t *testing.T) {
 				app.currentState = tc.state
 				app.activeTab = tc.tab
-				subView := app.View()
+				subView := stripANSI(app.View())
 				subLines := strings.Split(strings.TrimSpace(subView), "\n")
-				if len(subLines) < 4 {
+				if len(subLines) < 6 {
 					t.Fatalf("state %s rendered too few lines: %d", tc.name, len(subLines))
 				}
 				subFirstLine := subLines[0]
+				subShortcutLine := subLines[len(subLines)-3]
+				subStatusDivider := subLines[len(subLines)-2]
 				subLastLine := subLines[len(subLines)-1]
 
 				if strings.Contains(subFirstLine, "Connected") || strings.Contains(subFirstLine, "127.0.0.1") {
 					t.Errorf("state %s: header illegally contains connection info: %s", tc.name, subFirstLine)
 				}
+				if !isDividerLine(subStatusDivider) {
+					t.Errorf("state %s: expected divider directly above status line, got: %s", tc.name, subStatusDivider)
+				}
+				if !strings.Contains(subShortcutLine, tc.wantShortcut) || !strings.Contains(subShortcutLine, "[q] Quit") {
+					t.Errorf("state %s: shortcut line missing %q or [q] Quit: %s", tc.name, tc.wantShortcut, subShortcutLine)
+				}
 				if !strings.Contains(subLastLine, "127.0.0.1:61616 Connected [Apache ActiveMQ Artemis 2.39.0]") {
-					t.Errorf("state %s: footer missing connection info: %s", tc.name, subLastLine)
+					t.Errorf("state %s: bottom-most line missing connection info: %s", tc.name, subLastLine)
 				}
 			})
 		}
 	})
 
-	t.Run("ClassicAppModel usage stats (key 'u') 3-row footer layout", func(t *testing.T) {
+	t.Run("ClassicAppModel usage stats (key 'u') right-aligned footer layout", func(t *testing.T) {
 		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
 		model.brokerInfo = "Apache ActiveMQ 6.2.5"
 		model.brokerStats = domain.BrokerStats{
@@ -158,50 +407,144 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 			t.Fatalf("expected viewStats to be true after pressing 'u'")
 		}
 
-		view := app.View()
+		view := stripANSI(app.View())
 		lines := strings.Split(strings.TrimSpace(view), "\n")
-		if len(lines) < 6 {
-			t.Fatalf("expected at least 6 lines in rendered view with usage stats, got %d", len(lines))
+		if len(lines) < 9 {
+			t.Fatalf("expected at least 9 lines in rendered view with usage stats, got %d", len(lines))
 		}
 
-		// The footer should end with 3 distinct rows:
-		// Row -3: System Usage: CPU ... | Memory ... | Store ... | Temp ...
-		// Row -2: JVM Runtime: Heap: ... | Threads: ... | FDs: ...
-		// Row -1: q : Quit ... [DEV] 127.0.0.1:61613 Connected ... | Last Updated: ... | amqcli (v0.0.1)
+		// Footer layout with usage stats enabled:
+		// Row -7: Tabs [Tab]:  Queue   Topic
+		// Row -6: ────────────────────────────────────────────────────────────────────────────────────
+		// Row -5: [C] Create  [S] Send  ...  [q] Quit
+		// Row -4: ────────────────────────────────────────────────────────────────────────────────────
+		// Row -3:                             System Usage: CPU 1.5% | Memory 12% | Store 5% | Temp 0%
+		// Row -2:                             JVM Runtime: Heap: ... | Threads: ... | FDs: ...
+		// Row -1:             [DEV] 127.0.0.1:61613 Connected ... | Last Updated: ... | amqcli
+		rowTabs := lines[len(lines)-7]
+		rowDivider := lines[len(lines)-6]
+		rowShortcuts := lines[len(lines)-5]
+		rowStatusDivider := lines[len(lines)-4]
 		rowSystemUsage := lines[len(lines)-3]
 		rowJVMRuntime := lines[len(lines)-2]
-		rowBottomLine := lines[len(lines)-1]
+		rowStatus := lines[len(lines)-1]
 
-		if !strings.Contains(rowSystemUsage, "System Usage: CPU 1.5%") {
-			t.Errorf("expected row -3 to contain System Usage: CPU 1.5%%, got: %s", rowSystemUsage)
+		if !strings.Contains(rowTabs, "Tabs [Tab]:") || !strings.Contains(rowTabs, "Queue") {
+			t.Errorf("expected row -7 to contain Tabs [Tab]:, got: %s", rowTabs)
 		}
-		if !strings.Contains(rowSystemUsage, "Memory 12%") || !strings.Contains(rowSystemUsage, "Store 5%") || !strings.Contains(rowSystemUsage, "Temp 0%") {
-			t.Errorf("expected row -3 to contain Memory, Store, Temp, got: %s", rowSystemUsage)
+		if !isDividerLine(rowDivider) {
+			t.Errorf("expected row -6 to be full-width divider, got: %s", rowDivider)
 		}
-		// rowSystemUsage must NOT contain JVM Runtime or Quit or Last Updated
-		if strings.Contains(rowSystemUsage, "JVM Runtime") || strings.Contains(rowSystemUsage, "Quit") || strings.Contains(rowSystemUsage, "Last Updated") {
-			t.Errorf("row -3 contaminated with lower row info: %s", rowSystemUsage)
+		if !strings.Contains(rowShortcuts, "[C] Create") || !strings.Contains(rowShortcuts, "[q] Quit") {
+			t.Errorf("expected row -5 to contain bottom shortcuts and [q] Quit, got: %s", rowShortcuts)
 		}
-
-		if !strings.Contains(rowJVMRuntime, "JVM Runtime: Heap:") {
-			t.Errorf("expected row -2 to contain JVM Runtime: Heap:, got: %s", rowJVMRuntime)
+		if !isDividerLine(rowStatusDivider) {
+			t.Errorf("expected row -4 to be full-width divider above usage stats/status, got: %s", rowStatusDivider)
 		}
-		if !strings.Contains(rowJVMRuntime, "Threads:") || !strings.Contains(rowJVMRuntime, "FDs:") {
-			t.Errorf("expected row -2 to contain Threads and FDs, got: %s", rowJVMRuntime)
+		if !strings.Contains(rowSystemUsage, "System Usage: CPU 1.5%") || !strings.Contains(rowSystemUsage, "Memory 12%") {
+			t.Errorf("expected row -3 to contain System Usage, got: %s", rowSystemUsage)
 		}
-		// rowJVMRuntime must NOT contain Quit or Last Updated or [DEV]
-		if strings.Contains(rowJVMRuntime, "Quit") || strings.Contains(rowJVMRuntime, "Last Updated") || strings.Contains(rowJVMRuntime, "Connected") {
-			t.Errorf("row -2 contaminated with bottom row info: %s", rowJVMRuntime)
+		if !strings.Contains(rowJVMRuntime, "JVM Runtime: Heap:") || !strings.Contains(rowJVMRuntime, "Threads:") || !strings.Contains(rowJVMRuntime, "FDs:") {
+			t.Errorf("expected row -2 to contain JVM Runtime, got: %s", rowJVMRuntime)
 		}
-
-		if !strings.Contains(rowBottomLine, "Quit") {
-			t.Errorf("expected row -1 to contain Quit, got: %s", rowBottomLine)
-		}
-		if !strings.Contains(rowBottomLine, "[DEV]") || !strings.Contains(rowBottomLine, "127.0.0.1:61613 Connected") || !strings.Contains(rowBottomLine, "Apache ActiveMQ 6.2.5") {
-			t.Errorf("expected row -1 to contain connection info, got: %s", rowBottomLine)
-		}
-		if !strings.Contains(rowBottomLine, "Last Updated:") || !strings.Contains(rowBottomLine, "amqcli") {
-			t.Errorf("expected row -1 to contain Last Updated and amqcli, got: %s", rowBottomLine)
+		if !strings.Contains(rowStatus, "[DEV]") || !strings.Contains(rowStatus, "Apache ActiveMQ 6.2.5") || !strings.Contains(rowStatus, "amqcli") {
+			t.Errorf("expected row -1 to contain connection info and version, got: %s", rowStatus)
 		}
 	})
+}
+
+func TestArtemis_MainViews_TabCycleAndDirectShortcutNavigation(t *testing.T) {
+	uc := newMockM3UseCase()
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	expectedOrder := []artemisState{
+		artemisStateStatus,
+		artemisStateConnections,
+		artemisStateSessions,
+		artemisStateProducers,
+		artemisStateConsumers,
+		artemisStateAddresses,
+		artemisStateList,
+		artemisStateTopics,
+		artemisStateBrokerDiagram,
+	}
+
+	// Start from Status (index 0) and cycle through all 9 views
+	app.currentState = artemisStateStatus
+
+	// 1. Forward Tab cycles across all 9 main views and wraps back to Status
+	for i := 1; i <= len(expectedOrder); i++ {
+		m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+		app = m.(*ArtemisAppModel)
+		want := expectedOrder[i%len(expectedOrder)]
+		if app.currentState != want {
+			t.Fatalf("Tab step %d: expected state %v, got %v", i, want, app.currentState)
+		}
+	}
+
+	// 2. Shift+Tab cycles backward across all 9 main views
+	for i := len(expectedOrder) - 1; i >= 0; i-- {
+		m, _ = app.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+		app = m.(*ArtemisAppModel)
+		want := expectedOrder[i]
+		if app.currentState != want {
+			t.Fatalf("Shift+Tab step %d: expected state %v, got %v", i, want, app.currentState)
+		}
+	}
+
+	// 3. From EVERY main view, every direct shortcut must jump immediately
+	shortcutTargets := []struct {
+		key   string
+		state artemisState
+	}{
+		{"h", artemisStateStatus},
+		{"t", artemisStateTopics},
+		{"a", artemisStateAddresses},
+		{"n", artemisStateConnections},
+		{"e", artemisStateSessions},
+		{"o", artemisStateProducers},
+		{"K", artemisStateConsumers},
+		{"b", artemisStateBrokerDiagram},
+	}
+
+	for _, startState := range expectedOrder {
+		for _, target := range shortcutTargets {
+			app.currentState = startState
+			app.err = nil
+			m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(target.key)})
+			app = m.(*ArtemisAppModel)
+			if app.currentState != target.state {
+				t.Errorf("from state %v pressing %q: expected %v, got %v", startState, target.key, target.state, app.currentState)
+			}
+			if app.err != nil {
+				t.Errorf("from state %v pressing %q triggered unexpected err: %v", startState, target.key, app.err)
+			}
+		}
+	}
+
+	// 4. Esc returns to Queues from any non-drilldown main view
+	for _, startState := range expectedOrder {
+		if startState == artemisStateList {
+			continue
+		}
+		app.currentState = startState
+		app.selectedConnectionID = ""
+		app.diagramFilter = ""
+		m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
+		app = m.(*ArtemisAppModel)
+		if app.currentState != artemisStateList {
+			t.Errorf("Esc from state %v: expected artemisStateList, got %v", startState, app.currentState)
+		}
+	}
+
+	// 5. Detail views (e.g. QueueInfo) must keep their own Tab handler and not jump main views
+	app.currentState = artemisStateQueueInfo
+	app.queueDetailTab = 0
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	app = m.(*ArtemisAppModel)
+	if app.currentState != artemisStateQueueInfo || app.queueDetailTab != 1 {
+		t.Errorf("QueueInfo Tab should toggle detail sub-tab, got state=%v tab=%d", app.currentState, app.queueDetailTab)
+	}
 }

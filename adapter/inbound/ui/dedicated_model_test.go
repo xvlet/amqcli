@@ -30,7 +30,7 @@ func TestDedicated_ArtemisModel_Separation(t *testing.T) {
 	m, _ = artemisModel.Update(uc.queues)
 	artemisModel = m.(*ArtemisAppModel)
 
-	view := artemisModel.View()
+	view := stripANSI(artemisModel.View())
 
 	// 1. Hawtio Top Tabs must be present
 	if !strings.Contains(view, "[1] Artemis") || !strings.Contains(view, "[4] Runtime") {
@@ -38,7 +38,7 @@ func TestDedicated_ArtemisModel_Separation(t *testing.T) {
 	}
 
 	// 2. Classic flat commands must NOT be present
-	classicCommands := []string{"Command: [C]reate", "[P]urge", "[S]end to", "[D]elete | <Enter>"}
+	classicCommands := []string{"Command:", "[U] Usage", "[o] Snapshot(Full)"}
 	for _, cmd := range classicCommands {
 		if strings.Contains(view, cmd) {
 			t.Errorf("ArtemisModel View illegally contains Classic command %q", cmd)
@@ -81,11 +81,11 @@ func TestDedicated_ClassicModel_Separation(t *testing.T) {
 	m, _ = classicModel.Update(uc.queues)
 	classicModel = m.(*ClassicAppModel)
 
-	view := classicModel.View()
+	view := stripANSI(classicModel.View())
 
-	// 1. Classic command bar must be present
-	if !strings.Contains(view, "Command:") || !strings.Contains(view, "reate") || !strings.Contains(view, "Snapshot(Full)") {
-		t.Fatalf("ClassicModel View missing Classic command bar:\n%s", view)
+	// 1. Classic bottom shortcut bar must be present in aic style
+	if !strings.Contains(view, "[C] Create") || !strings.Contains(view, "[o] Snapshot(Full)") || !strings.Contains(view, "[q] Quit") {
+		t.Fatalf("ClassicModel View missing Classic shortcut bar:\n%s", view)
 	}
 
 	// 2. Artemis Hawtio tabs must NOT be present
@@ -431,7 +431,7 @@ func TestDedicated_ArtemisModel_FullMessageBodyRetrieval(t *testing.T) {
 		t.Fatalf("Expected selectedMessage.Body to be 'FULL_ARTEMIS_DECODED_BODY', got %v", artemisModel.selectedMessage)
 	}
 
-	view := artemisModel.View()
+	view := stripANSI(artemisModel.View())
 	if !strings.Contains(view, "FULL_ARTEMIS_DECODED_BODY") {
 		t.Errorf("Expected View() to contain full decoded body, got:\n%s", view)
 	}
@@ -474,7 +474,7 @@ func TestDedicated_ArtemisModel_FullMessageBody_FallbackOnError(t *testing.T) {
 		t.Fatalf("Expected fallback to 'artemis-fallback-preview', got %v", artemisModel.selectedMessage)
 	}
 
-	view := artemisModel.View()
+	view := stripANSI(artemisModel.View())
 	if !strings.Contains(view, "artemis-fallback-preview") {
 		t.Errorf("Expected View() to contain fallback preview, got:\n%s", view)
 	}
