@@ -163,8 +163,8 @@ environments:
     broker_type: "auto"         # Broker type: "auto", "classic", "artemis"
     protocol: "stomp"           # Messaging protocol: "stomp" or "amqp"
     host: "${MQ_HOST:-127.0.0.1}"
-    username: "${MQ_USER:-admin}"
-    password: "${MQ_PASS:-admin}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
     readonly: false             # Read-only mode (blocks message send/delete/purge)
 
     # 2. Ports & Paths
@@ -197,22 +197,29 @@ environments:
   prod:
     broker_type: "auto"
     protocol: "amqp"
-    host: "10.0.0.5"
+    host: "${MQ_PROD_HOST}"
+    username: "${MQ_PROD_USER}"
+    password: "${MQ_PROD_PASS}"
     readonly: true
     ports:
-      stomp: "61613"
       amqp: "5672"
       web: "8161"
     timeouts:
       amqp_session: 10s
       amqp_receive: 3s
+    messaging:
+      default_ttl: 60s
+      browse_limit: 500
 ```
 
 *(Note: Legacy flat configuration fields such as `stomp_port`, `jolokia_timeout`, etc., remain fully backward compatible.)*
 
-> 💡 **Environment Variable Substitution**
-> You can use the `${ENV_VAR:-default_value}` syntax within `config.yml`.
-> For example, `${MQ_HOST:-127.0.0.1}` tells the application to use the `MQ_HOST` environment variable if it's set in your system. If it is not set, it will fall back to the default value `127.0.0.1`. This is highly useful for securely injecting credentials or host names without hardcoding them in the file.
+> 💡 **Environment Variable Substitution & Security Policy**
+> - **`${VAR}` (required, fail-closed):** Fails immediately if `VAR` is unset or set to an empty string (`""`). Use this for credentials (`MQ_USER`, `MQ_PASS`, `MQ_PROD_USER`, `MQ_PROD_PASS`) and production hosts (`MQ_PROD_HOST`) so no default credentials are ever assumed.
+> - **`${VAR:-default}` (optional default):** Uses `VAR` when non-empty, or falls back to `default` when `VAR` is unset or empty (for example, `${MQ_HOST:-127.0.0.1}` for local development).
+> - **Strict `${...}`-only expansion:** Only explicit `${...}` placeholders are expanded; bare `$` characters in passwords or values (such as `pa$word` or `$100`) are preserved literally.
+> - **Per-environment selective expansion:** Launching with `--env dev` only expands `global` settings and `environments.dev`, so `MQ_PROD_*` variables are not required when targeting `dev`.
+> - **`.env` / `run_amqcli.sh`:** Export required variables in your shell or define them in a local `.env` file (mode `0600`, excluded from Git) and launch with `build/run_amqcli.sh` (or source `.env` before running `./amqcli`).
 
 ### 2. Run amqcli
 
@@ -250,7 +257,10 @@ environments:
 - `U` : Toggle System Usage (Memory/Disk/CPU).
 - `O` : Export Diagnostic Snapshot (Full or Queue-Specific).
 - `F3` / `Ctrl+F` : Search messages.
-- `Esc` : Go Back.
+- `1`–`4` : Switch Artemis top-level tabs (`[1] Artemis`, `[2] Artemis JMX`, `[3] JMX`, `[4] Runtime`).
+- `t` / `[` / `]` : In `[2] Artemis JMX`, cycle target type (`Queue` ↔ `Address` ↔ `Acceptor`) and target item.
+- `/` / `e` : Filter JMX attributes inline (`/`), or edit writable Broker JMX attributes (`e` in `[3] JMX`).
+- `Esc` : Go Back / clear active inline filter.
 - `q` / `Ctrl+C` : Quit application.
 
 ---

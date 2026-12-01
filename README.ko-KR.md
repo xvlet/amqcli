@@ -144,32 +144,47 @@ docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:la
 
 ```yaml
 # config.yml 예시
-refresh_interval: 1s
-encoding: utf-8
+global:
+  refresh_interval: 1s
+  encoding: "utf-8"
+  view_stats: false
+
 environments:
   dev:
     broker_type: "auto" # "auto", "classic", 또는 "artemis" (기본값: auto)
     protocol: "stomp"   # 또는 "amqp"
     host: "${MQ_HOST:-127.0.0.1}"
-    stomp_port: "61613" # 선택 사항 (기본값: 61613)
-    web_port: "8161"    # 선택 사항 (기본값: 8161)
-    username: "${MQ_USER:-admin}"
-    password: "${MQ_PASS:-admin}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
     readonly: false
+    ports:
+      stomp: "61613"    # 선택 사항 (기본값: 61613)
+      amqp: "5672"      # 선택 사항 (기본값: 5672)
+      web: "8161"       # 선택 사항 (기본값: 8161)
   prod:
     broker_type: "auto"
     protocol: "amqp"
-    host: "10.0.0.5"
-    amqp_port: "5672"   # 선택 사항 (기본값: 5672)
-    web_port: "8161"    # 선택 사항 (기본값: 8161)
-    username: "admin"
-    password: "prod-password"
+    host: "${MQ_PROD_HOST}"
+    username: "${MQ_PROD_USER}"
+    password: "${MQ_PROD_PASS}"
     readonly: true
+    ports:
+      amqp: "5672"      # 선택 사항 (기본값: 5672)
+      web: "8161"       # 선택 사항 (기본값: 8161)
+    timeouts:
+      amqp_session: 10s
+      amqp_receive: 3s
+    messaging:
+      default_ttl: 60s
+      browse_limit: 500
 ```
 
-> 💡 **환경 변수 치환 지원 (Environment Variable Substitution)**
-> `config.yml` 파일 내에서 `${ENV_VAR:-default_value}` 문법을 사용할 수 있습니다.
-> 예를 들어 `${MQ_HOST:-127.0.0.1}`은 시스템에 `MQ_HOST` 환경 변수가 설정되어 있으면 그 값을 사용하고, 없다면 기본값인 `127.0.0.1`을 사용한다는 의미입니다. 비밀번호나 주요 설정값을 하드코딩하지 않고 시스템 환경 변수로 안전하게 주입할 때 유용합니다.
+> 💡 **환경 변수 치환 및 Fail-Closed 보안 정책**
+> - **`${VAR}` (필수, fail-closed):** 환경 변수가 미설정이거나 빈 문자열(`""`)이면 즉시 오류를 반환하고 실행을 중단합니다. 자격증명(`MQ_USER`, `MQ_PASS`, `MQ_PROD_USER`, `MQ_PROD_PASS`) 및 운영 호스트(`MQ_PROD_HOST`)에 사용하여 기본 비밀번호나 리터럴 노출을 방지합니다.
+> - **`${VAR:-default}` (선택 기본값):** 변수가 설정되어 있고 비어 있지 않으면 그 값을 사용하고, 미설정 또는 빈 값일 때 `default`를 사용합니다(예: 로컬 개발용 `${MQ_HOST:-127.0.0.1}`).
+> - **엄격한 `${...}` 전용 치환:** 명시적인 `${...}` 형식만 치환되며, 비밀번호 등에 포함된 단독 `$` 문자(예: `pa$word`, `$100`)는 변경 없이 원문 그대로 보존됩니다.
+> - **환경별 선택 확장:** `--env dev`로 실행하면 `global` 설정과 `environments.dev`만 확장·검증하므로 `dev` 실행 시 `MQ_PROD_*` 환경 변수는 필요하지 않습니다.
+> - **`.env` 및 `run_amqcli.sh` 활용:** 셸에서 환경 변수를 export하거나 Git에 추적되지 않는 로컬 `.env` 파일(권한 `0600` 권장)에 정의한 뒤 `build/run_amqcli.sh`로 실행(또는 `.env`를 로드한 후 `./amqcli` 실행)할 수 있습니다.
 
 ### 2. amqcli 실행 및 플래그 옵션
 
@@ -206,7 +221,10 @@ environments:
 - `U` : 시스템 Usage 통계(Memory/Disk/CPU 등) 토글 표시
 - `O` : 진단 스냅샷 덤프 추출 (전체 화면 또는 큐 상세 화면 맞춤형)
 - `F3` / `Ctrl+F` : 메시지 검색 (Search)
-- `Esc` : 뒤로 가기
+- `1`~`4` : Artemis 상단 탭 전환 (`[1] Artemis`, `[2] Artemis JMX`, `[3] JMX`, `[4] Runtime`)
+- `t` / `[` / `]` : `[2] Artemis JMX`에서 대상 타입(`Queue` ↔ `Address` ↔ `Acceptor`) 및 대상 항목 순환
+- `/` / `e` : JMX 속성 인라인 필터링(`/`), `[3] JMX`에서 쓰기 가능 브로커 속성 편집(`e`)
+- `Esc` : 뒤로 가기 / 활성 인라인 필터 해제
 - `q` / `Ctrl+C` : 애플리케이션 종료
 
 ---
