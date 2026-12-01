@@ -221,6 +221,41 @@ func getStructFieldBool(v interface{}, fieldName string) (bool, bool) {
 	return false, false
 }
 
+// runTeaCmd executes a non-blocking tea.Cmd (recursively unrolling tea.BatchMsg)
+// and feeds resulting messages back into m.Update.
+func runTeaCmd(m tea.Model, cmd tea.Cmd) tea.Model {
+	return runTeaCmdDepth(m, cmd, 0)
+}
+
+func runTeaCmdDepth(m tea.Model, cmd tea.Cmd, depth int) tea.Model {
+	if cmd == nil || depth > 8 {
+		return m
+	}
+	msg := cmd()
+	if msg == nil {
+		return m
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			m = runTeaCmdDepth(m, sub, depth+1)
+		}
+		return m
+	}
+	var nextCmd tea.Cmd
+	m, nextCmd = m.Update(msg)
+	if nextCmd != nil {
+		m = runTeaCmdDepth(m, nextCmd, depth+1)
+	}
+	return m
+}
+
+func typeRunes(m tea.Model, s string) tea.Model {
+	for _, r := range s {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return m
+}
+
 // checkOrLogDynamicBinding verifies TUI dynamic rendering if M1 is active, or logs notice if pending merge.
 func checkOrLogDynamicBinding(t *testing.T, view, attrName, expectedVal, defaultVal string) {
 	t.Helper()
@@ -270,8 +305,9 @@ func TestTier1_F01_QueueDeliveringCountBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE", InFlightCount: 5}})
-	// Switch to Tab 2 (Artemis JMX)
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	// Switch to Tab 2 (Artemis JMX) and execute fetch commands
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "DeliveringCount", "5", "0")
 }
@@ -296,7 +332,8 @@ func TestTier1_F02_QueueFilterBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Filter: "type = 'vip'"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "Filter", "type = 'vip'", "-")
 }
@@ -323,9 +360,10 @@ func TestTier1_F03_QueueIDBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "ID", "1001", "1")
+	checkOrLogDynamicBinding(t, view, "ID", "1001", "-")
 }
 
 // F4: Queue MessagesExpired Dynamic Binding
@@ -353,7 +391,8 @@ func TestTier1_F04_QueueMessagesExpiredBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", ExpiredCount: 2}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "MessagesExpired", "2", "0")
 }
@@ -380,7 +419,8 @@ func TestTier1_F05_QueueMessagesKilledBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "MessagesKilled", "1", "0")
 }
@@ -410,9 +450,10 @@ func TestTier1_F06_QueuePausedBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "Paused", "true", "false")
+	checkOrLogDynamicBinding(t, view, "Paused", "true", "-")
 }
 
 // F7: Queue Temporary Dynamic Binding
@@ -437,9 +478,10 @@ func TestTier1_F07_QueueTemporaryBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "Temporary", "true", "false")
+	checkOrLogDynamicBinding(t, view, "Temporary", "true", "-")
 }
 
 // F8: Queue User Dynamic Binding
@@ -462,7 +504,8 @@ func TestTier1_F08_QueueUserBinding(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "User", "app-user", "-")
 }
@@ -489,7 +532,8 @@ func TestTier1_F09_BrokerDiagnosticsNodeIDBinding(t *testing.T) {
 	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")}) // Tab 3 (JMX)
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")}) // Tab 3 (JMX)
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 	checkOrLogDynamicBinding(t, view, "NodeID", "node-alpha-9988", "-")
 }
@@ -516,9 +560,10 @@ func TestTier1_F10_BrokerDiagnosticsNameBinding(t *testing.T) {
 	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "Name", "artemis-cluster-east", "default")
+	checkOrLogDynamicBinding(t, view, "Name", "artemis-cluster-east", "-")
 }
 
 // F11: Broker Diagnostics Active Binding
@@ -543,9 +588,10 @@ func TestTier1_F11_BrokerDiagnosticsActiveBinding(t *testing.T) {
 	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "Active", "false", "true")
+	checkOrLogDynamicBinding(t, view, "Active", "false", "-")
 }
 
 // F12: Broker Diagnostics Dynamic MBean Title
@@ -560,11 +606,12 @@ func TestTier1_F12_BrokerDiagnosticsDynamicMBeanTitle(t *testing.T) {
 
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 
 	expectedTitle := `org.apache.activemq.artemis:broker="artemis-prod-core"`
-	checkOrLogDynamicBinding(t, view, "Broker Diagnostics", expectedTitle, `org.apache.activemq.artemis:broker="default"`)
+	checkOrLogDynamicBinding(t, view, "Broker Diagnostics", expectedTitle, `org.apache.activemq.artemis:broker="-"`)
 }
 
 // F13: Legacy View Cleanup
@@ -1324,10 +1371,11 @@ func TestTier3_Combination_PausedQueueJMXInspection(t *testing.T) {
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE"}})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")}) // TabArtemisJMX
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")}) // TabArtemisJMX
+	mod = runTeaCmd(mod, cmd)
 
 	view := mod.(*ui.ArtemisAppModel).View()
-	checkOrLogDynamicBinding(t, view, "Paused", "true", "false")
+	checkOrLogDynamicBinding(t, view, "Paused", "true", "-")
 	checkOrLogDynamicBinding(t, view, "DeliveringCount", "12", "0")
 }
 
@@ -1406,12 +1454,16 @@ func TestTier4_Scenario2_ClusterDiagnosticInspection(t *testing.T) {
 	// Verify TUI Tab 3 rendering
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")}) // Tab 3 (JMX)
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")}) // Tab 3 (JMX)
+	mod = runTeaCmd(mod, cmd)
 	view := mod.(*ui.ArtemisAppModel).View()
 
 	// Static fallback checks
 	if strings.Contains(view, "artemis-node-01") && broker.NodeID != "artemis-node-01" {
-		t.Logf("Notice: view contains default node artemis-node-01 (pending worker_m1 merge)")
+		t.Errorf("view leaked default node artemis-node-01 instead of %q", broker.NodeID)
+	}
+	if !strings.Contains(view, "cluster-node-alpha-1234") {
+		t.Errorf("expected dynamic NodeID cluster-node-alpha-1234 in view:\n%s", view)
 	}
 }
 
@@ -1582,5 +1634,270 @@ func TestTier4_Scenario5_FullLifecycleVerification(t *testing.T) {
 	}
 	if _, exists := broker.Connections["conn-2"]; exists {
 		t.Errorf("Step 7: conn-2 still exists on broker")
+	}
+}
+
+// TestTier5_ArtemisParity10_EndToEnd validates Parity #1–#10 end-to-end through
+// ArtemisJolokiaClient + UseCase (with nil STOMP/AMQP messageRepo to exercise #6 fallback).
+func TestTier5_ArtemisParity10_EndToEnd(t *testing.T) {
+	broker := NewMockArtemisBroker()
+	defer broker.Close()
+
+	cfg := config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: broker.URL}
+	client := activemq.NewArtemisJolokiaClient(cfg)
+	uc := usecase.NewActiveMQUseCase(client, nil, "UTF-8")
+
+	// #1 Address CRUD
+	if err := uc.CreateAddress("ADDR.PARITY", "ANYCAST,MULTICAST"); err != nil {
+		t.Fatalf("#1 CreateAddress failed: %v", err)
+	}
+	if _, ok := broker.Addresses["ADDR.PARITY"]; !ok {
+		t.Fatalf("#1 CreateAddress did not register address on mock broker")
+	}
+
+	// #2 Extended Queue Creation
+	if err := uc.CreateQueueWithOptions(domain.CreateQueueOptions{
+		Address:           "ADDR.PARITY",
+		Name:              "Q.PARITY.FILTERED",
+		RoutingType:       "ANYCAST",
+		Filter:            "priority > 4",
+		Durable:           true,
+		MaxConsumers:      5,
+		AutoCreateAddress: true,
+	}); err != nil {
+		t.Fatalf("#2 CreateQueueWithOptions failed: %v", err)
+	}
+	if q, ok := broker.Queues["Q.PARITY.FILTERED"]; !ok || q.Filter != "priority > 4" {
+		t.Fatalf("#2 CreateQueueWithOptions did not create filtered queue: %+v", q)
+	}
+
+	// #3 CloseSession
+	if err := uc.CloseSession("conn-1", "sess-1"); err != nil {
+		t.Fatalf("#3 CloseSession failed: %v", err)
+	}
+
+	// #5 QueueDetail extended counters + ExpireMessages + ChangeMessagePriority
+	qd, err := uc.GetQueueDetail("ORDER.QUEUE")
+	if err != nil {
+		t.Fatalf("#5 GetQueueDetail failed: %v", err)
+	}
+	if qd.MessagesAdded != 500 || qd.MessagesAcknowledged != 450 {
+		t.Errorf("#5 QueueDetail counters mismatch: added=%d acked=%d", qd.MessagesAdded, qd.MessagesAcknowledged)
+	}
+	if err := uc.ChangeMessagePriority("ORDER.QUEUE", "ANYCAST", "9001", 8); err != nil {
+		t.Fatalf("#5 ChangeMessagePriority failed: %v", err)
+	}
+	expired, err := uc.ExpireMessages("ORDER.QUEUE", "ANYCAST", "")
+	if err != nil || expired != 50 {
+		t.Fatalf("#5 ExpireMessages = (%d, %v), want (50, nil)", expired, err)
+	}
+
+	// #6 Jolokia Browse & Send fallback (messageRepo is nil)
+	if err := uc.SendToQueue("ORDER.QUEUE", "corr-e2e", 0, "hello via jolokia"); err != nil {
+		t.Fatalf("#6 SendToQueue Jolokia fallback failed: %v", err)
+	}
+	msgs, err := uc.BrowseQueue("ORDER.QUEUE")
+	if err != nil || len(msgs) == 0 || msgs[0].Body != "e2e-jolokia-fallback-body" {
+		t.Fatalf("#6 BrowseQueue Jolokia fallback = (%+v, %v)", msgs, err)
+	}
+	// Verify BrowseQueueViaJolokia does not fall back to unfiltered browse() on non-matching/invalid filters
+	emptyFiltered, err := client.BrowseQueueViaJolokia("ORDER.QUEUE", 10, "color='no_match'")
+	if err != nil || len(emptyFiltered) != 0 {
+		t.Errorf("#6 expected empty slice for non-matching filter, got (%d, %v)", len(emptyFiltered), err)
+	}
+	if _, err := client.BrowseQueueViaJolokia("ORDER.QUEUE", 10, "INVALID FILTER"); err == nil {
+		t.Errorf("#6 expected error for invalid filter (must not fall back to unfiltered browse)")
+	}
+
+	// Verify strict validateExecAffected message actions through UseCase
+	if err := uc.CopyMessage("ORDER.QUEUE", "9001", "DLQ"); err != nil {
+		t.Fatalf("CopyMessage failed: %v", err)
+	}
+	if err := uc.MoveMessage("ORDER.QUEUE", "9001", "DLQ"); err != nil {
+		t.Fatalf("MoveMessage failed: %v", err)
+	}
+	if err := uc.RetryMessage("DLQ", "9001"); err != nil {
+		t.Fatalf("RetryMessage failed: %v", err)
+	}
+	if err := uc.DeleteMessage("DLQ", "9001"); err != nil {
+		t.Fatalf("DeleteMessage (RemoveMessage) failed: %v", err)
+	}
+
+	// #7 Topology Resources (Bridge Started=*true, Divert Started=nil)
+	topo, err := uc.GetTopologyResources()
+	if err != nil || len(topo) < 2 || topo[0].Kind != "Bridge" || topo[0].Name != "bridge-e2e" {
+		t.Fatalf("#7 GetTopologyResources = (%+v, %v)", topo, err)
+	}
+	if topo[0].Started == nil || !*topo[0].Started {
+		t.Errorf("#7 Bridge Started = %v, want *true", topo[0].Started)
+	}
+	var foundDivert bool
+	for _, r := range topo {
+		if r.Kind == "Divert" && r.Name == "divert-e2e" {
+			foundDivert = true
+			if r.Started != nil {
+				t.Errorf("#7 Divert Started = %v, want nil (stateless)", *r.Started)
+			}
+		}
+	}
+	if !foundDivert {
+		t.Errorf("#7 expected divert-e2e in topology resources: %+v", topo)
+	}
+
+	// Verify real BrokerStats & JVMStats Zero-Fake fields
+	bStats, err := uc.GetBrokerStats()
+	if err != nil {
+		t.Fatalf("GetBrokerStats failed: %v", err)
+	}
+	if !bStats.Active || bStats.FailoverOnServerShutdown == nil || bStats.MessageCounterMaxDayCount == nil || bStats.MessageCounterSamplePeriod == nil {
+		t.Errorf("BrokerStats missing real pointer/active fields: %+v", bStats)
+	}
+	if bStats.HasTotalProducerCount {
+		t.Errorf("expected HasTotalProducerCount=false when broker does not report TotalProducerCount")
+	}
+	jvmStats, err := uc.GetJVMStats()
+	if err != nil {
+		t.Fatalf("GetJVMStats failed: %v", err)
+	}
+	if jvmStats.StartTime <= 0 || jvmStats.UptimeMillis <= 0 || jvmStats.Arch != "amd64" || jvmStats.SystemMemoryTotal <= 0 || jvmStats.SystemMemoryUsed <= 0 {
+		t.Errorf("JVMStats missing real Runtime/OS fields: %+v", jvmStats)
+	}
+
+	// #8 WriteJMXAttribute
+	if err := uc.WriteJMXAttribute("broker", "", "", "MessageCounterSamplePeriod", int64(20000)); err != nil {
+		t.Fatalf("#8 WriteJMXAttribute failed: %v", err)
+	}
+	foundWrite := false
+	for _, op := range broker.Ops() {
+		if strings.Contains(op, "WRITE") && strings.Contains(op, "MessageCounterSamplePeriod=20000") {
+			foundWrite = true
+			break
+		}
+	}
+	if !foundWrite {
+		t.Errorf("#8 WriteJMXAttribute did not reach broker; ops=%v", broker.Ops())
+	}
+
+	// #9 Connections Meta
+	if _, err := uc.GetConnections(); err != nil {
+		t.Fatalf("#9 GetConnections failed: %v", err)
+	}
+	totalConns, truncated, warning, known := uc.GetConnectionsMeta()
+	if !known {
+		t.Errorf("#9 expected known=true after GetConnections, got false")
+	}
+	if totalConns != len(broker.Connections) {
+		t.Errorf("#9 expected totalConns=%d, got %d", len(broker.Connections), totalConns)
+	}
+	if truncated || warning != "" {
+		t.Errorf("#9 expected non-truncated connections meta, got truncated=%v warning=%q", truncated, warning)
+	}
+
+	// #1 DeleteAddress cleanup
+	if err := uc.DeleteAddress("ADDR.PARITY", true); err != nil {
+		t.Fatalf("#1 DeleteAddress failed: %v", err)
+	}
+	if _, ok := broker.Addresses["ADDR.PARITY"]; ok {
+		t.Errorf("#1 DeleteAddress did not remove address from mock broker")
+	}
+}
+
+// TestTier5_ZeroFake_JMXAttributeInlineEditAndRefresh verifies:
+//  1. Initial connection banner renders "Connecting..." before first broker poll.
+//  2. Loading real broker stats populates non-nil pointer attributes in Tab 3 JMX.
+//  3. Inline editing a writable broker attribute persists to the broker, shows a success toast
+//     in rendered view (statusNotice), and updates the refreshed view.
+func TestTier5_ZeroFake_JMXAttributeInlineEditAndRefresh(t *testing.T) {
+	broker := NewMockArtemisBroker()
+	defer broker.Close()
+
+	cfg := config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: broker.URL}
+	client := activemq.NewArtemisJolokiaClient(cfg)
+	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
+
+	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	// Before any broker poll succeeds, status bar must display "Connecting..." (never fake "Connected").
+	initialView := mod.(*ui.ArtemisAppModel).View()
+	if !strings.Contains(initialView, "Connecting...") {
+		t.Errorf("expected initial view before first poll to show 'Connecting...', got:\n%s", initialView)
+	}
+
+	// Switch to Tab 3 (JMX) and execute fetchBrokerStats so pointer attributes load from mock broker.
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	mod = runTeaCmd(mod, cmd)
+
+	loadedView := mod.(*ui.ArtemisAppModel).View()
+	if !strings.Contains(loadedView, "MessageCounterSamplePeriod") || !strings.Contains(loadedView, "10000") {
+		t.Fatalf("expected loaded broker stats with MessageCounterSamplePeriod=10000 in view:\n%s", loadedView)
+	}
+
+	// Use inline '/' filter in [3] JMX to select MessageCounterSamplePeriod reliably regardless of full MBean attribute count.
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	mod = typeRunes(mod, "MessageCounterSamplePeriod")
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	// Press 'e' to open inline edit form
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	editView := mod.(*ui.ArtemisAppModel).View()
+	if !strings.Contains(editView, "Edit Broker JMX Attribute: MessageCounterSamplePeriod") {
+		t.Fatalf("expected inline edit modal for MessageCounterSamplePeriod, got:\n%s", editView)
+	}
+
+	// Clear "10000" (5 chars) and enter "15000"
+	for i := 0; i < 5; i++ {
+		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	mod = typeRunes(mod, "15000")
+	// Enter (focus OK) -> Enter (confirmation step) -> 'y' (confirm write)
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mod, writeCmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	mod = runTeaCmd(mod, writeCmd)
+
+	afterView := mod.(*ui.ArtemisAppModel).View()
+	// Success toast renders via statusNotice with "✔", not an error banner
+	if !strings.Contains(afterView, "✔") || !strings.Contains(afterView, "MessageCounterSamplePeriod") {
+		t.Errorf("expected success toast (statusNotice with ✔) in rendered view after edit:\n%s", afterView)
+	}
+	if !strings.Contains(afterView, "15000") {
+		t.Errorf("expected refreshed view to display updated value 15000:\n%s", afterView)
+	}
+
+	// Verify broker state was updated
+	refreshed, err := uc.GetBrokerStats()
+	if err != nil {
+		t.Fatalf("GetBrokerStats after edit failed: %v", err)
+	}
+	if refreshed.MessageCounterSamplePeriod == nil || *refreshed.MessageCounterSamplePeriod != 15000 {
+		t.Errorf("expected refreshed MessageCounterSamplePeriod=15000, got %v", refreshed.MessageCounterSamplePeriod)
+	}
+}
+
+// TestTier5_ZeroFake_TopologyDivertNilStartedRendersActive verifies that stateless
+// topology resources (Divert with Started == nil) render "Active" while stateful
+// resources (Bridge with Started == *true) render "Started".
+func TestTier5_ZeroFake_TopologyDivertNilStartedRendersActive(t *testing.T) {
+	broker := NewMockArtemisBroker()
+	defer broker.Close()
+
+	cfg := config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: broker.URL}
+	client := activemq.NewArtemisJolokiaClient(cfg)
+	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
+
+	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m.SetStartOnStatus()
+	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	// Toggle topology expansion and run returned fetchTopologyResources cmd
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	mod = runTeaCmd(mod, cmd)
+
+	view := mod.(*ui.ArtemisAppModel).View()
+	for _, want := range []string{"bridge-e2e", "Started", "divert-e2e", "Active"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("expected topology view to contain %q, got:\n%s", want, view)
+		}
 	}
 }

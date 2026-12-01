@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -30,6 +31,7 @@ type MockQueueState struct {
 	PurgeOnNoConsumers   bool
 	MaxConsumers         int
 	StoreMessageSize     int64
+	Paging               bool
 }
 
 // MockAddressState models in-memory state of an Artemis address.
@@ -64,35 +66,41 @@ type MockConsumerState struct {
 
 // MockArtemisBroker represents a full in-process Artemis broker mock over Jolokia JSON HTTP protocol.
 type MockArtemisBroker struct {
-	Server            *httptest.Server
-	URL               string
-	BrokerName        string
-	NodeID            string
-	Version           string
-	Active            bool
-	Queues            map[string]*MockQueueState
-	Addresses         map[string]*MockAddressState
-	Connections       map[string]*MockConnectionState
-	Consumers         map[string]*MockConsumerState
-	ExecutedOps       []string
-	SimulateForbidden bool
-	SimulateError     bool
-	SimulateStandby   bool
-	mu                sync.RWMutex
+	Server                     *httptest.Server
+	URL                        string
+	BrokerName                 string
+	NodeID                     string
+	Version                    string
+	Active                     bool
+	FailoverOnServerShutdown   bool
+	MessageCounterMaxDayCount  int64
+	MessageCounterSamplePeriod int64
+	Queues                     map[string]*MockQueueState
+	Addresses                  map[string]*MockAddressState
+	Connections                map[string]*MockConnectionState
+	Consumers                  map[string]*MockConsumerState
+	ExecutedOps                []string
+	SimulateForbidden          bool
+	SimulateError              bool
+	SimulateStandby            bool
+	mu                         sync.RWMutex
 }
 
 // NewMockArtemisBroker constructs a MockArtemisBroker preloaded with default test fixtures.
 func NewMockArtemisBroker() *MockArtemisBroker {
 	b := &MockArtemisBroker{
-		BrokerName:  "artemis-broker",
-		NodeID:      "artemis-node-01",
-		Version:     "2.33.0",
-		Active:      true,
-		Queues:      make(map[string]*MockQueueState),
-		Addresses:   make(map[string]*MockAddressState),
-		Connections: make(map[string]*MockConnectionState),
-		Consumers:   make(map[string]*MockConsumerState),
-		ExecutedOps: make([]string, 0),
+		BrokerName:                 "artemis-broker",
+		NodeID:                     "artemis-node-01",
+		Version:                    "2.33.0",
+		Active:                     true,
+		FailoverOnServerShutdown:   false,
+		MessageCounterMaxDayCount:  10,
+		MessageCounterSamplePeriod: 10000,
+		Queues:                     make(map[string]*MockQueueState),
+		Addresses:                  make(map[string]*MockAddressState),
+		Connections:                make(map[string]*MockConnectionState),
+		Consumers:                  make(map[string]*MockConsumerState),
+		ExecutedOps:                make([]string, 0),
 	}
 
 	// Default queue fixtures
@@ -266,6 +274,7 @@ func (b *MockArtemisBroker) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Type      string        `json:"type"`
 		Mbean     string        `json:"mbean"`
 		Attribute string        `json:"attribute"`
+		Value     interface{}   `json:"value"`
 		Operation string        `json:"operation"`
 		Arguments []interface{} `json:"arguments"`
 	}
@@ -285,6 +294,46 @@ func (b *MockArtemisBroker) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Type == "write" {
+		b.ExecutedOps = append(b.ExecutedOps, fmt.Sprintf("WRITE %s %s=%v", req.Mbean, req.Attribute, req.Value))
+		switch req.Attribute {
+		case "FailoverOnServerShutdown":
+			switch v := req.Value.(type) {
+			case bool:
+				b.FailoverOnServerShutdown = v
+			case string:
+				if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+					b.FailoverOnServerShutdown = parsed
+				}
+			}
+		case "MessageCounterMaxDayCount":
+			switch v := req.Value.(type) {
+			case float64:
+				b.MessageCounterMaxDayCount = int64(v)
+			case int64:
+				b.MessageCounterMaxDayCount = v
+			case string:
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+					b.MessageCounterMaxDayCount = parsed
+				}
+			}
+		case "MessageCounterSamplePeriod":
+			switch v := req.Value.(type) {
+			case float64:
+				b.MessageCounterSamplePeriod = int64(v)
+			case int64:
+				b.MessageCounterSamplePeriod = v
+			case string:
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+					b.MessageCounterSamplePeriod = parsed
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": req.Value})
+		return
+	}
+
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": map[string]interface{}{}})
 }
@@ -296,6 +345,7 @@ func (b *MockArtemisBroker) handleBatch(w http.ResponseWriter, batch []map[strin
 		switch {
 		case strings.Contains(mbean, "type=Memory"):
 			results = append(results, map[string]interface{}{
+				"status":  200,
 				"request": req,
 				"value": map[string]interface{}{
 					"HeapMemoryUsage":    map[string]interface{}{"used": 1048576, "max": 2097152},
@@ -304,6 +354,7 @@ func (b *MockArtemisBroker) handleBatch(w http.ResponseWriter, batch []map[strin
 			})
 		case strings.Contains(mbean, "type=Threading"):
 			results = append(results, map[string]interface{}{
+				"status":  200,
 				"request": req,
 				"value": map[string]interface{}{
 					"ThreadCount":     42,
@@ -312,25 +363,40 @@ func (b *MockArtemisBroker) handleBatch(w http.ResponseWriter, batch []map[strin
 			})
 		case strings.Contains(mbean, "type=OperatingSystem"):
 			results = append(results, map[string]interface{}{
+				"status":  200,
 				"request": req,
 				"value": map[string]interface{}{
+					"Arch":                    "amd64",
 					"ProcessCpuLoad":          0.12,
 					"SystemCpuLoad":           0.20,
 					"OpenFileDescriptorCount": 128,
 					"MaxFileDescriptorCount":  65536,
 					"AvailableProcessors":     8,
 					"SystemLoadAverage":       1.5,
+					"TotalPhysicalMemorySize": int64(16 * 1024 * 1024 * 1024),
+					"FreePhysicalMemorySize":  int64(8 * 1024 * 1024 * 1024),
 				},
 			})
 		case strings.Contains(mbean, "type=ClassLoading"):
 			results = append(results, map[string]interface{}{
+				"status":  200,
 				"request": req,
 				"value": map[string]interface{}{
 					"LoadedClassCount": 4200,
 				},
 			})
+		case strings.Contains(mbean, "type=Runtime"):
+			results = append(results, map[string]interface{}{
+				"status":  200,
+				"request": req,
+				"value": map[string]interface{}{
+					"StartTime": int64(1700000000000),
+					"Uptime":    int64(9000000),
+				},
+			})
 		default:
 			results = append(results, map[string]interface{}{
+				"status":  200,
 				"request": req,
 				"value":   map[string]interface{}{},
 			})
@@ -363,6 +429,10 @@ func (b *MockArtemisBroker) handleRead(w http.ResponseWriter, mbean, attribute s
 		if b.SimulateStandby {
 			activeStatus = false
 		}
+		var totalMsgCount int64
+		for _, q := range b.Queues {
+			totalMsgCount += q.MessageCount
+		}
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": 200,
@@ -372,12 +442,16 @@ func (b *MockArtemisBroker) handleRead(w http.ResponseWriter, mbean, attribute s
 					"TotalMessagesAcknowledged":    1200,
 					"TotalConsumerCount":           len(b.Consumers),
 					"TotalConnectionCount":         len(b.Connections),
+					"TotalMessageCount":            totalMsgCount,
 					"AddressMemoryUsagePercentage": 25,
 					"DiskStoreUsage":               10,
 					"Uptime":                       "2h 30m",
 					"NodeID":                       b.NodeID,
 					"Name":                         b.BrokerName,
 					"Active":                       activeStatus,
+					"FailoverOnServerShutdown":     b.FailoverOnServerShutdown,
+					"MessageCounterMaxDayCount":    b.MessageCounterMaxDayCount,
+					"MessageCounterSamplePeriod":   b.MessageCounterSamplePeriod,
 				},
 			},
 		})
@@ -417,6 +491,7 @@ func (b *MockArtemisBroker) handleRead(w http.ResponseWriter, mbean, attribute s
 					"MessagesExpired":      q.MessagesExpired,
 					"MessagesKilled":       q.MessagesKilled,
 					"Paused":               q.Paused,
+					"Paging":               q.Paging,
 					"Temporary":            q.Temporary,
 					"Filter":               q.Filter,
 					"ID":                   q.ID,
@@ -464,6 +539,49 @@ func (b *MockArtemisBroker) handleRead(w http.ResponseWriter, mbean, attribute s
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": 200,
 			"value":  matchedAddrs,
+		})
+		return
+	}
+
+	// Topology resources (bridges, cluster-connections, diverts, broadcast-groups, discovery-groups)
+	if strings.Contains(mbean, "component=bridges") {
+		key := fmt.Sprintf("org.apache.activemq.artemis:broker=%q,component=bridges,name=\"bridge-e2e\"", b.BrokerName)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": 200,
+			"value": map[string]interface{}{
+				key: map[string]interface{}{
+					"Name":              "bridge-e2e",
+					"Started":           true,
+					"QueueName":         "ORDER.QUEUE",
+					"ForwardingAddress": "REMOTE.ORDER.QUEUE",
+				},
+			},
+		})
+		return
+	}
+	if strings.Contains(mbean, "component=diverts") {
+		key := fmt.Sprintf("org.apache.activemq.artemis:broker=%q,component=diverts,name=\"divert-e2e\"", b.BrokerName)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": 200,
+			"value": map[string]interface{}{
+				key: map[string]interface{}{
+					"Name":              "divert-e2e",
+					"Address":           "ORDER.QUEUE",
+					"ForwardingAddress": "AUDIT.QUEUE",
+				},
+			},
+		})
+		return
+	}
+	if strings.Contains(mbean, "component=cluster-connections") ||
+		strings.Contains(mbean, "component=broadcast-groups") ||
+		strings.Contains(mbean, "component=discovery-groups") {
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": 200,
+			"value":  map[string]interface{}{},
 		})
 		return
 	}
@@ -546,6 +664,111 @@ func (b *MockArtemisBroker) handleExec(w http.ResponseWriter, mbean, op string, 
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": 0})
 			return
+		case "expireMessages(java.lang.String)":
+			expired := int(targetQueue.MessageCount)
+			targetQueue.MessagesExpired += targetQueue.MessageCount
+			targetQueue.MessageCount = 0
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": expired})
+			return
+		case "removeMessage(long)":
+			if targetQueue.MessageCount > 0 {
+				targetQueue.MessageCount--
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+			return
+		case "removeMessages(java.lang.String)":
+			if targetQueue.MessageCount > 0 {
+				targetQueue.MessageCount--
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": 1})
+			return
+		case "retryMessage(long)":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+			return
+		case "retryMessages(java.lang.String)":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": 1})
+			return
+		case "moveMessage(long,java.lang.String)":
+			if targetQueue.MessageCount > 0 {
+				targetQueue.MessageCount--
+			}
+			if len(args) >= 2 {
+				if destName, ok := args[1].(string); ok {
+					if destQ, exists := b.Queues[destName]; exists {
+						destQ.MessageCount++
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+			return
+		case "moveMessages(java.lang.String,java.lang.String)":
+			if targetQueue.MessageCount > 0 {
+				targetQueue.MessageCount--
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": 1})
+			return
+		case "copyMessage(long,java.lang.String)":
+			if len(args) >= 2 {
+				if destName, ok := args[1].(string); ok {
+					if destQ, exists := b.Queues[destName]; exists {
+						destQ.MessageCount++
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+			return
+		case "changeMessagePriority(long,int)", "changeMessagesPriority(java.lang.String,int)", "changeMessagePriority(java.lang.String,int)":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+			return
+		case "browse(int,int,java.lang.String)", "browse(java.lang.String)", "browse()":
+			var filter string
+			if op == "browse(int,int,java.lang.String)" && len(args) >= 3 {
+				filter, _ = args[2].(string)
+			} else if op == "browse(java.lang.String)" && len(args) >= 1 {
+				filter, _ = args[0].(string)
+			}
+			if strings.Contains(filter, "INVALID") {
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status":     400,
+					"error_type": "org.apache.activemq.artemis.api.core.ActiveMQInvalidFilterExpressionException",
+					"error":      "Invalid filter expression",
+				})
+				return
+			}
+			if strings.Contains(filter, "no_match") {
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": []map[string]interface{}{}})
+				return
+			}
+			msgs := []map[string]interface{}{
+				{
+					"messageID": "9001",
+					"address":   targetQueue.Address,
+					"priority":  4,
+					"type":      "text",
+					"text":      "e2e-jolokia-fallback-body",
+					"timestamp": int64(1700000000000),
+				},
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": msgs})
+			return
+		case "sendMessage(java.util.Map,int,java.lang.String,boolean,java.lang.String,java.lang.String)":
+			targetQueue.MessageCount++
+			targetQueue.MessagesAdded++
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": "msg-sent-e2e"})
+			return
 		}
 	}
 
@@ -580,6 +803,53 @@ func (b *MockArtemisBroker) handleExec(w http.ResponseWriter, mbean, op string, 
 	}
 
 	// 5. ActiveMQServerControl operations
+	if op == "createAddress(java.lang.String,java.lang.String)" && len(args) == 2 {
+		name, _ := args[0].(string)
+		rtStr, _ := args[1].(string)
+		b.Addresses[name] = &MockAddressState{
+			Name:         name,
+			RoutingTypes: strings.Split(rtStr, ","),
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": name})
+		return
+	}
+
+	if (op == "deleteAddress(java.lang.String,boolean)" || op == "deleteAddress(java.lang.String)") && len(args) >= 1 {
+		name, _ := args[0].(string)
+		delete(b.Addresses, name)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": nil})
+		return
+	}
+
+	if op == "createQueue(java.lang.String)" && len(args) == 1 {
+		cfgJSON, _ := args[0].(string)
+		var qCfg map[string]interface{}
+		if err := json.Unmarshal([]byte(cfgJSON), &qCfg); err == nil {
+			qName, _ := qCfg["name"].(string)
+			qAddr, _ := qCfg["address"].(string)
+			qRT, _ := qCfg["routing-type"].(string)
+			qFilter, _ := qCfg["filter-string"].(string)
+			b.Queues[qName] = &MockQueueState{
+				Name:        qName,
+				Address:     qAddr,
+				RoutingType: qRT,
+				Filter:      qFilter,
+				Durable:     true,
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": nil})
+		return
+	}
+
+	if strings.HasPrefix(op, "closeSessionWithID(") {
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "value": true})
+		return
+	}
+
 	if strings.HasPrefix(op, "closeConnectionWithID(") {
 		if len(args) > 0 {
 			connID, _ := args[0].(string)
