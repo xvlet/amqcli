@@ -623,6 +623,14 @@ func (a *ArtemisJolokiaClient) toDomainConsumer(rc artemisConsumerJSON) domain.C
 			c.Uptime = formatDuration(dur)
 		}
 	}
+	if pid, parsedUptime := parseClientIDMetrics(c.ClientID, "", false); pid != "" || parsedUptime != "" {
+		if c.PID == "" {
+			c.PID = pid
+		}
+		if c.Uptime == "" {
+			c.Uptime = parsedUptime
+		}
+	}
 	return c
 }
 
@@ -755,6 +763,14 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumersFromMBeans() ([]domain.Consu
 				if dur := time.Since(time.UnixMilli(ct)); dur > 0 {
 					c.Uptime = formatDuration(dur)
 				}
+			}
+		}
+		if pid, parsedUptime := parseClientIDMetrics(c.ClientID, "", false); pid != "" || parsedUptime != "" {
+			if c.PID == "" {
+				c.PID = pid
+			}
+			if c.Uptime == "" {
+				c.Uptime = parsedUptime
 			}
 		}
 

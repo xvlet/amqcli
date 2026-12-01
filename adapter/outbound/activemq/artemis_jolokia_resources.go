@@ -507,6 +507,10 @@ func (a *ArtemisJolokiaClient) populateQueueDetailConsumers(name, specificMBean 
 								uptime = formatDuration(dur)
 							}
 						}
+						pid, parsedUptime := parseClientIDMetrics(rc.ClientID, "", false)
+						if uptime == "" {
+							uptime = parsedUptime
+						}
 
 						qd.Consumers = append(qd.Consumers, domain.Consumer{
 							ConsumerID:      cID,
@@ -517,6 +521,7 @@ func (a *ArtemisJolokiaClient) populateQueueDetailConsumers(name, specificMBean 
 							RemoteAddress:   remoteAddr,
 							Dequeues:        rc.MessagesAcknowledged,
 							CreationTime:    rc.CreationTime,
+							PID:             pid,
 							Uptime:          uptime,
 						})
 					}

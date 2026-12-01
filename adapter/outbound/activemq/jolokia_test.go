@@ -385,7 +385,7 @@ func TestJolokiaClient_ZeroFake_UnsupportedOpsReturnErrUnsupported(t *testing.T)
 	}
 }
 
-func TestJolokiaClient_ZeroFake_NoRegexPIDOrUptimeFabrication(t *testing.T) {
+func TestJolokiaClient_ParseClientIDMetrics(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req JolokiaRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -395,12 +395,26 @@ func TestJolokiaClient_ZeroFake_NoRegexPIDOrUptimeFabrication(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"status": 200,
 				"value": {
-					"org.apache.activemq:type=Broker,brokerName=b1,destinationType=Queue,destinationName=ORDERS,endpoint=Consumer,clientId=ID_app-45678-1700000000000-1_1,consumerId=ID_app-45678-1700000000000-1_1_1_1": {
-						"ClientId": "ID:app-45678-1700000000000-1:1",
-						"ConnectionId": "ID:app-45678-1700000000000-1:1",
+					"org.apache.activemq:type=Broker,brokerName=b1,destinationType=Queue,destinationName=ORDERS,endpoint=Consumer,clientId=ID_app-45678-1700000000000-1_1,consumerId=c1": {
+						"ClientId": "ID:DIR-N-0200-41131-1700000000000-3:1",
+						"ConnectionId": "ID:DIR-N-0200-41131-1700000000000-3:1",
 						"EnqueueCounter": 10,
 						"DequeueCounter": 7,
 						"PendingQueueSize": 3
+					},
+					"org.apache.activemq:type=Broker,brokerName=b1,destinationType=Queue,destinationName=ORDERS,endpoint=Consumer,clientId=radt-2098605-1700000000000-435,consumerId=c2": {
+						"ClientId": "radt-2098605-1700000000000-435",
+						"ConnectionId": "ID:DIR-N-0200-52004-1700000000000-1:1",
+						"EnqueueCounter": 5,
+						"DequeueCounter": 5,
+						"PendingQueueSize": 0
+					},
+					"org.apache.activemq:type=Broker,brokerName=b1,destinationType=Queue,destinationName=ORDERS,endpoint=Consumer,clientId=simple-client,consumerId=c3": {
+						"ClientId": "simple-client",
+						"ConnectionId": "ID:DIR-N-0200-52005-1700000000000-2:1",
+						"EnqueueCounter": 1,
+						"DequeueCounter": 1,
+						"PendingQueueSize": 0
 					}
 				}
 			}`))
@@ -415,14 +429,37 @@ func TestJolokiaClient_ZeroFake_NoRegexPIDOrUptimeFabrication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAllConsumers failed: %v", err)
 	}
-	if len(consumers) != 1 {
-		t.Fatalf("expected 1 consumer, got %d", len(consumers))
+	if len(consumers) != 3 {
+		t.Fatalf("expected 3 consumers, got %d", len(consumers))
 	}
-	if consumers[0].PID != "" {
-		t.Errorf("Zero-Fake violation: PID must not be regex-fabricated from ClientId, got %q", consumers[0].PID)
+
+	byClient := make(map[string]domain.Consumer, len(consumers))
+	for _, c := range consumers {
+		byClient[c.ClientID] = c
 	}
-	if consumers[0].Uptime != "" {
-		t.Errorf("Zero-Fake violation: Uptime must not be regex-fabricated from ClientId timestamp, got %q", consumers[0].Uptime)
+
+	// 1. Default ActiveMQ ID: prefix -> must NOT extract port 41131 as PID, but Uptime parses timestamp
+	def := byClient["ID:DIR-N-0200-41131-1700000000000-3:1"]
+	if def.PID != "" {
+		t.Errorf("default ID: ClientId must not extract port as PID, got %q", def.PID)
+	}
+	if def.Uptime == "" {
+		t.Errorf("default ID: ClientId with embedded timestamp should populate Uptime, got empty")
+	}
+
+	// 2. Documented [App]-[PID]-[UnixTimestamp]-[Worker] format -> PID & Uptime extracted
+	radt := byClient["radt-2098605-1700000000000-435"]
+	if radt.PID != "2098605" {
+		t.Errorf("custom ClientId PID = %q, want %q", radt.PID, "2098605")
+	}
+	if radt.Uptime == "" {
+		t.Errorf("custom ClientId Uptime should be populated, got empty")
+	}
+
+	// 3. Plain ClientId without PID/timestamp -> both empty (UI renders "-")
+	plain := byClient["simple-client"]
+	if plain.PID != "" || plain.Uptime != "" {
+		t.Errorf("plain ClientId expected empty PID/Uptime, got PID=%q Uptime=%q", plain.PID, plain.Uptime)
 	}
 }
 
@@ -454,5 +491,81 @@ func TestJolokiaClient_ZeroFake_HTTPErrorPropagation(t *testing.T) {
 				t.Errorf("GetAcceptors swallowed HTTP %d", code)
 			}
 		})
+	}
+}
+
+func TestJolokiaClient_GetAllProducers_DynamicAndStatic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case strings.Contains(req.Mbean, "endpoint=Producer,"):
+			_, _ = w.Write([]byte(`{"status":404,"error":"javax.management.InstanceNotFoundException"}`))
+		case strings.Contains(req.Mbean, "endpoint=dynamicProducer,"):
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq:brokerName=b1,clientId=ID_DIR-N-0200-41131-1700000000000-3_312,endpoint=dynamicProducer,producerId=ID_DIR-N-0200-41131-1700000000000-3_312_-1_1,type=Broker": {
+						"ProducerId": "ID:DIR-N-0200-41131-1700000000000-3:312:-1:1",
+						"ClientId": "ID:DIR-N-0200-41131-1700000000000-3:312",
+						"ConnectionId": "ID:DIR-N-0200-41131-1700000000000-3:312",
+						"DestinationName": "APIRCV.RTN.A.LQ",
+						"DestinationQueue": true,
+						"DestinationTopic": false,
+						"SentCount": 59,
+						"TotalTimeBlocked": 12
+					},
+					"org.apache.activemq:brokerName=b1,clientId=radt-2098605-1700000000000-456,endpoint=dynamicProducer,producerId=ID_DIR-N-0200-41131-1700000000000-3_124_-1_1,type=Broker": {
+						"ProducerId": "ID:DIR-N-0200-41131-1700000000000-3:124:-1:1",
+						"ClientId": "radt-2098605-1700000000000-456",
+						"ConnectionId": "ID:DIR-N-0200-41131-1700000000000-3:124",
+						"DestinationName": "NOTSET",
+						"DestinationQueue": false,
+						"SentCount": 0
+					}
+				}
+			}`))
+		case strings.Contains(req.Mbean, "connectionViewType=clientId"):
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq:brokerName=b1,connectionName=ID_312,connectionViewType=clientId,connector=clientConnectors,connectorName=stomp,type=Broker": {
+						"ClientId": "ID:DIR-N-0200-41131-1700000000000-3:312",
+						"RemoteAddress": "tcp://127.0.0.1:45640"
+					}
+				}
+			}`))
+		case strings.Contains(req.Mbean, "destinationName=APIRCV.RTN.A.LQ") && !strings.Contains(req.Mbean, "endpoint=Consumer"):
+			_, _ = w.Write([]byte(`{"status":200,"value":{"QueueSize":0,"ConsumerCount":30,"ProducerCount":0,"EnqueueCount":6000,"DequeueCount":6000}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":404,"error":"javax.management.InstanceNotFoundException"}`))
+		}
+	}))
+	defer server.Close()
+
+	client := NewJolokiaClient(config.ActiveMQConfig{JolokiaURL: server.URL})
+	client.setBrokerName("b1")
+
+	qd, err := client.GetQueueDetail("APIRCV.RTN.A.LQ")
+	if err != nil {
+		t.Fatalf("GetQueueDetail failed: %v", err)
+	}
+	if len(qd.Producers) != 1 {
+		t.Fatalf("expected 1 matched producer (NOTSET excluded), got %d: %+v", len(qd.Producers), qd.Producers)
+	}
+	p := qd.Producers[0]
+	if p.ProducerID != "ID:DIR-N-0200-41131-1700000000000-3:312:-1:1" {
+		t.Errorf("ProducerID = %q, want clean unescaped ProducerId attribute", p.ProducerID)
+	}
+	if p.DestinationType != "Queue" || p.SentCount != 59 || p.BlockedTime != 12 {
+		t.Errorf("unexpected producer fields: %+v", p)
+	}
+	if p.RemoteAddress != "127.0.0.1:45640" {
+		t.Errorf("RemoteAddress = %q, want 127.0.0.1:45640", p.RemoteAddress)
+	}
+	if qd.ProducerCount != 1 {
+		t.Errorf("ProducerCount = %d, want 1 (synced from matched dynamic producers)", qd.ProducerCount)
 	}
 }

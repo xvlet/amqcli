@@ -792,6 +792,7 @@ func parseClassicSubscriptionAttr(id string, props map[string]interface{}) (doma
 	if v, ok := props["Selector"].(string); ok {
 		c.Filter = v
 	}
+	c.PID, c.Uptime = parseClientIDMetrics(c.ClientID, c.ConnectionID, true)
 
 	return c, connObjName
 }
@@ -1027,6 +1028,9 @@ func (j *JolokiaClient) readClassicQueueProducers(name string, qd *domain.QueueD
 			qd.Producers = append(qd.Producers, p)
 		}
 	}
+	if qd.ProducerCount == 0 && len(qd.Producers) > 0 {
+		qd.ProducerCount = int64(len(qd.Producers))
+	}
 	return nil
 }
 
@@ -1064,72 +1068,132 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm", m)
 }
 
+func parseClassicProducerMBean(id string, props map[string]interface{}) domain.Producer {
+	p := domain.Producer{
+		ProducerID: id,
+	}
+	if v, ok := props["ProducerId"].(string); ok && v != "" {
+		p.ProducerID = v
+	} else if pid := extractMBeanProperty(id, "producerId"); pid != "" {
+		p.ProducerID = pid
+	}
+	if v, ok := props["ClientId"].(string); ok {
+		p.ClientID = v
+	}
+	if v, ok := props["ConnectionId"].(string); ok {
+		p.ConnectionID = v
+	}
+	if v, ok := props["DestinationName"].(string); ok && v != "NOTSET" {
+		p.DestinationName = v
+	}
+	if v, ok := props["DestinationType"].(string); ok && v != "" {
+		p.DestinationType = v
+	} else if isQ, ok := props["DestinationQueue"].(bool); ok && isQ {
+		p.DestinationType = "Queue"
+	} else if isT, ok := props["DestinationTopic"].(bool); ok && isT {
+		p.DestinationType = "Topic"
+	}
+	if v, ok := props["SentCount"].(float64); ok {
+		p.SentCount = int64(v)
+	}
+	if v, ok := props["TotalTimeBlocked"].(float64); ok {
+		p.BlockedTime = int64(v)
+	} else if v, ok := props["BlockedTime"].(float64); ok {
+		p.BlockedTime = int64(v)
+	}
+	if v, ok := props["UserName"].(string); ok {
+		p.User = v
+	} else if v, ok := props["User"].(string); ok {
+		p.User = v
+	}
+	if p.DestinationName == "" {
+		if dn := extractMBeanProperty(id, "destinationName"); dn != "" && dn != "NOTSET" {
+			p.DestinationName = dn
+		}
+	}
+	if p.DestinationType == "" {
+		p.DestinationType = extractMBeanProperty(id, "destinationType")
+	}
+	return p
+}
+
+func (j *JolokiaClient) fetchClassicClientRemoteAddrs(bn string) map[string]string {
+	reqData := JolokiaRequest{
+		Type:      "read",
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=clientId,connectionName=*", bn),
+		Attribute: "ClientId,RemoteAddress",
+	}
+	respBytes, err := j.doRequest(reqData)
+	if err != nil {
+		return nil
+	}
+	var result struct {
+		Value map[string]struct {
+			ClientID      string `json:"ClientId"`
+			RemoteAddress string `json:"RemoteAddress"`
+		} `json:"value"`
+	}
+	if err := json.Unmarshal(respBytes, &result); err != nil {
+		return nil
+	}
+	addrMap := make(map[string]string, len(result.Value))
+	for _, v := range result.Value {
+		if v.ClientID != "" && v.RemoteAddress != "" {
+			addrMap[v.ClientID] = strings.TrimPrefix(v.RemoteAddress, "tcp://")
+		}
+	}
+	return addrMap
+}
+
 func (j *JolokiaClient) GetAllProducers() ([]domain.Producer, error) {
 	bn, err := j.resolveBrokerName()
 	if err != nil {
 		return nil, err
 	}
 
-	reqData := JolokiaRequest{
-		Type:  "read",
-		Mbean: fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Producer,*", bn),
+	patterns := []string{
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Producer,*", bn),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=dynamicProducer,*", bn),
 	}
 
-	respBytes, err := j.doRequest(reqData)
-	if err != nil {
-		if isClassicMBeanNotFound(err) {
-			return []domain.Producer{}, nil
+	mergedValues := make(map[string]map[string]interface{})
+	for _, pattern := range patterns {
+		respBytes, reqErr := j.doRequest(JolokiaRequest{
+			Type:  "read",
+			Mbean: pattern,
+		})
+		if reqErr != nil {
+			if isClassicMBeanNotFound(reqErr) {
+				continue
+			}
+			return nil, reqErr
 		}
-		return nil, err
+		var result struct {
+			Value map[string]map[string]interface{} `json:"value"`
+		}
+		if err := json.Unmarshal(respBytes, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse Classic producers: %w", err)
+		}
+		for id, props := range result.Value {
+			mergedValues[id] = props
+		}
 	}
 
-	var result struct {
-		Value map[string]map[string]interface{} `json:"value"`
+	if len(mergedValues) == 0 {
+		return []domain.Producer{}, nil
 	}
 
-	if err := json.Unmarshal(respBytes, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse Classic producers: %w", err)
-	}
-
-	var producers []domain.Producer
-	for id, props := range result.Value {
-		p := domain.Producer{
-			ProducerID: id,
+	addrMap := j.fetchClassicClientRemoteAddrs(bn)
+	producers := make([]domain.Producer, 0, len(mergedValues))
+	for id, props := range mergedValues {
+		p := parseClassicProducerMBean(id, props)
+		if addrMap != nil {
+			if addr, ok := addrMap[p.ClientID]; ok {
+				p.RemoteAddress = addr
+			} else if addr, ok := addrMap[p.ConnectionID]; ok {
+				p.RemoteAddress = addr
+			}
 		}
-		if v, ok := props["ClientId"].(string); ok {
-			p.ClientID = v
-		}
-		if v, ok := props["ConnectionId"].(string); ok {
-			p.ConnectionID = v
-		}
-		if v, ok := props["DestinationName"].(string); ok {
-			p.DestinationName = v
-		}
-		if v, ok := props["DestinationType"].(string); ok {
-			p.DestinationType = v
-		}
-		if v, ok := props["SentCount"].(float64); ok {
-			p.SentCount = int64(v)
-		}
-		if v, ok := props["BlockedTime"].(float64); ok {
-			p.BlockedTime = int64(v)
-		}
-		if v, ok := props["UserName"].(string); ok {
-			p.User = v
-		} else if v, ok := props["User"].(string); ok {
-			p.User = v
-		}
-
-		if p.DestinationName == "" {
-			p.DestinationName = extractMBeanProperty(id, "destinationName")
-		}
-		if p.DestinationType == "" {
-			p.DestinationType = extractMBeanProperty(id, "destinationType")
-		}
-		if pid := extractMBeanProperty(id, "producerId"); pid != "" {
-			p.ProducerID = pid
-		}
-
 		producers = append(producers, p)
 	}
 
@@ -1224,6 +1288,7 @@ func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error)
 			if v, ok := props["Selector"].(string); ok {
 				c.Filter = v
 			}
+			c.PID, c.Uptime = parseClientIDMetrics(c.ClientID, c.ConnectionID, true)
 			td.Subscribers = append(td.Subscribers, c)
 		}
 	}
