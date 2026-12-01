@@ -152,10 +152,15 @@ func TestDedicated_ClassicModel_MessageDeletion(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("Expected cmd returned on 'd' in message detail")
 	}
-	// Execute cmd
-	_ = cmd()
+	// Execute cmd and feed result back through Update
+	msg := cmd()
+	m, _ = classicModel.Update(msg)
+	classicModel = m.(*ClassicAppModel)
 	if classicModel.currentState != classicStateMessageList {
 		t.Fatalf("Expected return to classicStateMessageList after detail delete, got %v", classicModel.currentState)
+	}
+	if classicModel.err != nil || !strings.Contains(classicModel.statusNotice, "deleted") {
+		t.Errorf("Expected delete notice in statusNotice with err==nil, got err=%v notice=%q", classicModel.err, classicModel.statusNotice)
 	}
 }
 
@@ -256,8 +261,8 @@ func TestDedicated_ArtemisModel_MessageDetail_CopyAndDelete(t *testing.T) {
 	// Test copy [c]
 	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	artemisModel = m.(*ArtemisAppModel)
-	if artemisModel.err == nil || !strings.Contains(artemisModel.err.Error(), "copied") {
-		t.Errorf("expected copied notice, got %v", artemisModel.err)
+	if artemisModel.err != nil || !strings.Contains(artemisModel.statusNotice, "copied") {
+		t.Errorf("expected copied notice in statusNotice with err==nil, got err=%v notice=%q", artemisModel.err, artemisModel.statusNotice)
 	}
 
 	// Test delete [d]
@@ -536,6 +541,11 @@ type mockParityUseCase struct {
 
 func (m *mockParityUseCase) CreateQueue(name string) error {
 	m.createQueueCalls = append(m.createQueueCalls, name)
+	return m.createQueueErr
+}
+
+func (m *mockParityUseCase) CreateQueueWithOptions(opts domain.CreateQueueOptions) error {
+	m.createQueueCalls = append(m.createQueueCalls, opts.Name)
 	return m.createQueueErr
 }
 
@@ -1156,8 +1166,8 @@ func TestDedicated_ArtemisModel_ModalKeyGuarding(t *testing.T) {
 	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	artemisModel = m.(*ArtemisAppModel)
 
-	// 4. Guard in Send To modal
-	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// 4. Guard in Send To modal ('S' uppercase; 's' lowercase is column sort)
+	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	artemisModel = m.(*ArtemisAppModel)
 	if artemisModel.currentState != artemisStateSendTo {
 		t.Fatalf("expected artemisStateSendTo, got %v", artemisModel.currentState)
@@ -1302,8 +1312,8 @@ func TestDedicated_ArtemisModel_QueueList_Popups(t *testing.T) {
 		t.Fatalf("expected PurgeQueue call for 'ORDERS.IN', got %v", uc.purgeQueueCalls)
 	}
 
-	// 4. Send Message ('s')
-	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// 4. Send Message ('S' uppercase; 's' lowercase is column sort)
+	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	artemisModel = m.(*ArtemisAppModel)
 	if artemisModel.currentState != artemisStateSendTo {
 		t.Fatalf("expected artemisStateSendTo, got %v", artemisModel.currentState)
@@ -1534,8 +1544,8 @@ func TestDedicated_ArtemisModel_ReadOnlyGuards(t *testing.T) {
 	m, _ = m.Update(uc.queues)
 	artemisModel := m.(*ArtemisAppModel)
 
-	// In queue list: 'c', 'd', 'p', 's' must be rejected
-	for _, key := range []string{"c", "d", "p", "s"} {
+	// In queue list: 'c', 'd', 'p', 'S' must be rejected ('s' lowercase is column sort)
+	for _, key := range []string{"c", "d", "p", "S"} {
 		artemisModel.err = nil
 		m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 		artemisModel = m.(*ArtemisAppModel)

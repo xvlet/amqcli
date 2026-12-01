@@ -2,6 +2,7 @@ package activemq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -49,7 +50,11 @@ func (a *AmqpClient) connect(ctx context.Context) (*amqp.Conn, error) {
 	opts := &amqp.ConnOptions{
 		SASLType: amqp.SASLTypePlain(a.username, a.password),
 	}
-	return amqp.Dial(ctx, a.url, opts)
+	conn, err := amqp.Dial(ctx, a.url, opts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
+	}
+	return conn, nil
 }
 
 func (a *AmqpClient) SendMessage(queueName string, correlationID string, ttl time.Duration, body string) error {
@@ -79,12 +84,14 @@ func (a *AmqpClient) SendMessageWithHeaders(queueName string, correlationID stri
 	defer func() { _ = sender.Close(ctx) }()
 
 	msg := amqp.NewMessage([]byte(body))
-	msg.Properties = &amqp.MessageProperties{
-		CorrelationID: correlationID,
+	if correlationID != "" {
+		msg.Properties = &amqp.MessageProperties{
+			CorrelationID: correlationID,
+		}
 	}
 	if ttl > 0 {
 		msg.Header = &amqp.MessageHeader{
-			TTL: time.Duration(ttl),
+			TTL: ttl,
 		}
 	}
 	if len(headers) > 0 {
@@ -129,12 +136,14 @@ func (a *AmqpClient) SendTopicMessageWithHeaders(topicName string, correlationID
 	defer func() { _ = sender.Close(ctx) }()
 
 	msg := amqp.NewMessage([]byte(body))
-	msg.Properties = &amqp.MessageProperties{
-		CorrelationID: correlationID,
+	if correlationID != "" {
+		msg.Properties = &amqp.MessageProperties{
+			CorrelationID: correlationID,
+		}
 	}
 	if ttl > 0 {
 		msg.Header = &amqp.MessageHeader{
-			TTL: time.Duration(ttl),
+			TTL: ttl,
 		}
 	}
 	if len(headers) > 0 {
@@ -153,9 +162,6 @@ func (a *AmqpClient) BrowseQueue(queueName string) ([]domain.Message, error) {
 }
 
 func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, selector string) ([]domain.Message, error) {
-	// Note: AMQP 1.0 browsing without consumption requires specific node properties
-	// (e.g. distribution-mode = copy). For basic ActiveMQ, this might consume or fail
-	// if not properly configured. This is a basic consumer implementation.
 	ctx, cancel := context.WithTimeout(context.Background(), a.sessionTimeout)
 	defer cancel()
 
@@ -171,13 +177,18 @@ func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, sele
 	}
 	defer func() { _ = session.Close(ctx) }()
 
-	// In AMQP 1.0, filtering by selector is complex (requires source filter).
-	// This is a simplified receiver.
-	receiver, err := session.NewReceiver(ctx, queueName, &amqp.ReceiverOptions{
-		// SettleMode: amqp.ReceiverSettleModeFirst,
-	})
+	recvOpts := &amqp.ReceiverOptions{
+		SourceDistributionMode: amqp.SourceDistributionModeCopy,
+	}
+	if selector != "" {
+		recvOpts.Filters = []amqp.LinkFilter{
+			amqp.NewLinkFilter("apache.org:selector-filter:string", 0x0000468C00000004, selector),
+		}
+	}
+
+	receiver, err := session.NewReceiver(ctx, queueName, recvOpts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to attach AMQP browse receiver: %w", err)
 	}
 	defer func() { _ = receiver.Close(ctx) }()
 
@@ -190,22 +201,58 @@ func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, sele
 		msgCancel()
 
 		if err != nil {
-			break // Timeout or error
+			if errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			return nil, fmt.Errorf("amqp browse receive error: %w", err)
 		}
-
-		// Don't accept() if we are just browsing (ActiveMQ might still lock it though)
-		// To properly browse in AMQP 1.0, Source properties need careful configuration.
 
 		m := domain.Message{
 			Body:       string(msg.GetData()),
 			Properties: make(map[string]string),
 		}
-		if msg.Properties != nil {
-			if id, ok := msg.Properties.MessageID.(string); ok {
-				m.MessageID = id
+
+		if msg.Header != nil {
+			m.Priority = int(msg.Header.Priority)
+			if msg.Header.Durable {
+				m.Persistence = "Persistent"
+			} else {
+				m.Persistence = "Non-Persistent"
 			}
-			if cid, ok := msg.Properties.CorrelationID.(string); ok {
-				m.CorrelationID = cid
+			m.Redelivered = msg.Header.DeliveryCount > 0
+		}
+
+		if msg.Properties != nil {
+			if msg.Properties.MessageID != nil {
+				if id, ok := msg.Properties.MessageID.(string); ok {
+					m.MessageID = id
+				} else {
+					m.MessageID = fmt.Sprintf("%v", msg.Properties.MessageID)
+				}
+			}
+			if msg.Properties.CorrelationID != nil {
+				if cid, ok := msg.Properties.CorrelationID.(string); ok {
+					m.CorrelationID = cid
+				} else {
+					m.CorrelationID = fmt.Sprintf("%v", msg.Properties.CorrelationID)
+				}
+			}
+			if msg.Properties.CreationTime != nil {
+				m.Timestamp = *msg.Properties.CreationTime
+			}
+			if msg.Properties.ReplyTo != nil {
+				m.ReplyTo = *msg.Properties.ReplyTo
+			}
+			if msg.Properties.Subject != nil {
+				m.Type = *msg.Properties.Subject
+			}
+		}
+
+		for k, v := range msg.ApplicationProperties {
+			if v == nil {
+				m.Properties[k] = ""
+			} else {
+				m.Properties[k] = fmt.Sprintf("%v", v)
 			}
 		}
 
@@ -259,7 +306,10 @@ func (a *AmqpClient) DeleteMessagesBySelector(queueName string, selector string)
 		msgCancel()
 
 		if rErr != nil {
-			break // Timeout reached or link closed
+			if errors.Is(rErr, context.DeadlineExceeded) {
+				break
+			}
+			return fmt.Errorf("amqp delete receive error: %w", rErr)
 		}
 
 		if err := receiver.AcceptMessage(context.Background(), msg); err != nil {

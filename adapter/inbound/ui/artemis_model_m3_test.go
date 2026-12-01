@@ -98,8 +98,8 @@ func TestArtemisModel_M3_ConsumersNavigationAndTeardown(t *testing.T) {
 	m, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	app := m.(*ArtemisAppModel)
 
-	// 1. Navigate to Consumers view via 'k'
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	// 1. Navigate to Consumers view via 'u'
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
 	app = m.(*ArtemisAppModel)
 	if app.currentState != artemisStateConsumers {
 		t.Fatalf("expected artemisStateConsumers, got %v", app.currentState)
@@ -186,7 +186,7 @@ func TestArtemisModel_M3_SubHeaderAndBodyRender(t *testing.T) {
 	// Consumers view rendering
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
 	app = m.(*ArtemisAppModel)
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
 	app = m.(*ArtemisAppModel)
 	m, _ = app.Update(uc.consumers)
 	app = m.(*ArtemisAppModel)
@@ -231,21 +231,27 @@ func TestArtemisModel_M3_AttributeBindingAndNeutralDefaults(t *testing.T) {
 	if len(connRows) != 1 {
 		t.Fatalf("expected 1 connection row, got %d", len(connRows))
 	}
-	// Columns: Connection ID | Remote Address | Creation Time | Protocol | Client ID | Session Count
+	// Columns: Client ID | Users | Protocol | Session Count | Remote Address | Local Address | Session ID | Creation Time
 	if connRows[0][0] != "conn-sparse" {
-		t.Errorf("expected conn-sparse, got %s", connRows[0][0])
+		t.Errorf("expected conn-sparse fallback for empty ClientID, got %s", connRows[0][0])
 	}
-	if connRows[0][1] != "10.0.0.1:44000" {
-		t.Errorf("expected stripped remote address 10.0.0.1:44000, got %s", connRows[0][1])
+	if connRows[0][1] != "-" {
+		t.Errorf("expected neutral '-' for empty Users, got %s", connRows[0][1])
 	}
-	if connRows[0][3] != "-" {
-		t.Errorf("expected neutral '-' for empty Protocol, got %s", connRows[0][3])
+	if connRows[0][2] != "-" {
+		t.Errorf("expected neutral '-' for empty Protocol, got %s", connRows[0][2])
 	}
-	if connRows[0][4] != "-" {
-		t.Errorf("expected neutral '-' for empty ClientID, got %s", connRows[0][4])
+	if connRows[0][3] != "0" {
+		t.Errorf("expected '0' for SessionCount, got %s", connRows[0][3])
 	}
-	if connRows[0][5] != "0" {
-		t.Errorf("expected '0' for SessionCount, got %s", connRows[0][5])
+	if connRows[0][4] != "10.0.0.1:44000" {
+		t.Errorf("expected stripped remote address 10.0.0.1:44000, got %s", connRows[0][4])
+	}
+	if connRows[0][5] != "-" {
+		t.Errorf("expected neutral '-' for empty LocalAddress, got %s", connRows[0][5])
+	}
+	if connRows[0][6] != "-" {
+		t.Errorf("expected neutral '-' for empty SessionID, got %s", connRows[0][6])
 	}
 
 	// Check consumer row building
@@ -295,7 +301,7 @@ func TestArtemisModel_M3_EmptyTableActionGuard(t *testing.T) {
 	// Go to empty consumers view and press 'x'
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
 	app = m.(*ArtemisAppModel)
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
 	app = m.(*ArtemisAppModel)
 	m, _ = app.Update(uc.consumers)
 	app = m.(*ArtemisAppModel)
@@ -333,7 +339,7 @@ func TestArtemisModel_M3_ErrorPropagationOnFailure(t *testing.T) {
 	// 2. Consumer close failure propagation
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEscape})
 	app = m.(*ArtemisAppModel)
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
 	app = m.(*ArtemisAppModel)
 	m, _ = app.Update(uc.consumers)
 	app = m.(*ArtemisAppModel)

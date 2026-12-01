@@ -110,8 +110,8 @@ func TestAdversarial_RowUnprefixing_ComprehensiveActions(t *testing.T) {
 	m.currentState = artemisStateList
 	m.selectedQueue = ""
 
-	// 3. Action 's' (Send message) on paused queue
-	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	// 3. Action 'S' (Send message) on paused queue ('s' lowercase is column sort)
+	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
 	mS := mod.(*ArtemisAppModel)
 	if mS.selectedQueue != "ORDERS.QUEUE" {
 		t.Errorf("Expected selectedQueue 'ORDERS.QUEUE' on 's', got %q", mS.selectedQueue)
@@ -229,7 +229,7 @@ func TestAdversarial_ReadOnlyMode_ExhaustiveMutationBlocking(t *testing.T) {
 	m.queueTable.SetRows(m.buildQueueRows(m.queues))
 	m.queueTable.SetCursor(0)
 
-	mutatingKeys := []string{"P", "R", "c", "C", "s", "S", "p", "d", "D"}
+	mutatingKeys := []string{"P", "R", "c", "C", "S", "p", "d", "D", "E"}
 
 	for _, key := range mutatingKeys {
 		t.Run("Key_"+key, func(t *testing.T) {

@@ -207,8 +207,11 @@ func TestArtemisJolokiaClient_GetAllConsumers_Attributes(t *testing.T) {
 	if c.DestinationName != "ORDER.QUEUE" {
 		t.Errorf("expected DestinationName ORDER.QUEUE, got %s", c.DestinationName)
 	}
-	if c.ClientID != "sess-beta" {
-		t.Errorf("expected ClientID (SessionID) sess-beta, got %s", c.ClientID)
+	if c.SessionID != "sess-beta" {
+		t.Errorf("expected SessionID sess-beta, got %q", c.SessionID)
+	}
+	if c.ClientID != "" {
+		t.Errorf("Zero-Fake violation: ClientID must not alias SessionID when absent, got %q", c.ClientID)
 	}
 	if c.Filter != "color = 'blue'" {
 		t.Errorf("expected Filter 'color = 'blue'', got %s", c.Filter)
@@ -216,7 +219,10 @@ func TestArtemisJolokiaClient_GetAllConsumers_Attributes(t *testing.T) {
 	if c.Dequeues != 42 {
 		t.Errorf("expected Dequeues 42, got %d", c.Dequeues)
 	}
-	if c.PendingQueueSize != 5 {
-		t.Errorf("expected PendingQueueSize 5, got %d", c.PendingQueueSize)
+	if c.PendingQueueSize != 0 {
+		t.Errorf("Zero-Fake violation: PendingQueueSize must not copy deliveringCount, got %d", c.PendingQueueSize)
+	}
+	if c.CreationTime != 1700000000000 {
+		t.Errorf("expected CreationTime 1700000000000, got %d", c.CreationTime)
 	}
 }

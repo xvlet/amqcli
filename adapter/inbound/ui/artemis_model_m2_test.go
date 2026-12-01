@@ -268,8 +268,8 @@ func TestArtemisModel_RowSelection_UnprefixesPausedQueueName(t *testing.T) {
 		t.Fatalf("Expected table row to have [PAUSED] prefix, got %q", row[0])
 	}
 
-	// Test Send 's' strips prefix
-	modSend, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	// Test Send 'S' strips prefix ('s' lowercase is column sort)
+	modSend, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
 	mSend := modSend.(*ArtemisAppModel)
 	if mSend.selectedQueue != "TARGET.QUEUE" {
 		t.Errorf("Expected selectedQueue 'TARGET.QUEUE' on 's', got %q", mSend.selectedQueue)
@@ -300,7 +300,7 @@ func TestArtemisModel_Modal_ErrorPropagation(t *testing.T) {
 	uc := newMockM2UseCase()
 	uc.pauseQueueErr = fmt.Errorf("JMX error: broker paused timeout")
 	m := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
-	m.queues = []domain.Queue{{Name: "ERR.QUEUE", Paused: false}}
+	m.queues = []domain.Queue{{Name: "ERR.QUEUE", RoutingType: "ANYCAST", Paused: false}}
 	m.queueTable.SetRows(m.buildQueueRows(m.queues))
 	m.queueTable.SetCursor(0)
 
@@ -353,8 +353,8 @@ func TestArtemisModel_Address_PauseModal_WhenUnpaused(t *testing.T) {
 	if confirmedModel.currentState != artemisStateAddresses {
 		t.Errorf("Expected return to artemisStateAddresses, got %v", confirmedModel.currentState)
 	}
-	if confirmedModel.err == nil || !strings.Contains(confirmedModel.err.Error(), "paused successfully") {
-		t.Errorf("Expected success notification, got %v", confirmedModel.err)
+	if confirmedModel.err != nil || !strings.Contains(confirmedModel.statusNotice, "paused successfully") {
+		t.Errorf("Expected success notification in statusNotice with err==nil, got err=%v notice=%q", confirmedModel.err, confirmedModel.statusNotice)
 	}
 }
 

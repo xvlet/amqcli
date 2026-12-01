@@ -129,3 +129,30 @@ func (m *mockAdaptiveE2EUseCase) ListJMXOperations(targetType, queueName, routin
 func (m *mockAdaptiveE2EUseCase) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
 	return m.jmxExecRes, m.err
 }
+func (m *mockAdaptiveE2EUseCase) GetConnectionsMeta() (total int, truncated bool, warning string, known bool) {
+	return 0, false, "", false
+}
+func (m *mockAdaptiveE2EUseCase) CreateQueueWithOptions(opts domain.CreateQueueOptions) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) CreateAddress(name, routingTypes string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) DeleteAddress(name string, force bool) error   { return m.err }
+func (m *mockAdaptiveE2EUseCase) SendToAddress(addressName, routingType, body string, headers map[string]string) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) CloseSession(connectionID, sessionID string) error { return m.err }
+func (m *mockAdaptiveE2EUseCase) ExpireMessages(queueName, routingType, filter string) (int, error) {
+	return 0, m.err
+}
+func (m *mockAdaptiveE2EUseCase) ChangeMessagePriority(queueName, routingType, messageID string, newPriority int) error {
+	return m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetTopologyResources() ([]domain.TopologyResource, error) {
+	return nil, m.err
+}
+func (m *mockAdaptiveE2EUseCase) GetJMXAttributes(targetType, name, routingType string) ([]domain.JMXAttribute, error) {
+	return nil, m.err
+}
+func (m *mockAdaptiveE2EUseCase) WriteJMXAttribute(targetType, queueName, routingType, attribute string, value interface{}) error {
+	return m.err
+}

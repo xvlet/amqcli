@@ -327,8 +327,8 @@ func TestSemanticStylers(t *testing.T) {
 			"ARTEMIS": colorProtoCore,
 		}
 		for proto, want := range protos {
-			row := table.Row{"conn-1", "127.0.0.1:5672", "2026-01-01", proto, "client-1", "2"}
-			if fg, _, _ := styleArtemisConnectionCell(row, 3, proto); fg != want {
+			row := table.Row{"client-1", "admin", proto, "2", "127.0.0.1:5672", "127.0.0.1:6161", "-", "Fri Nov 27 13:50:02 KST 2026"}
+			if fg, _, _ := styleArtemisConnectionCell(row, 2, proto); fg != want {
 				t.Errorf("protocol %s: got %q, want %q", proto, fg, want)
 			}
 		}

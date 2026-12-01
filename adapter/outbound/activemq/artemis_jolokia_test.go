@@ -2,13 +2,17 @@ package activemq
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/xvlet/amqcli/config"
+	"github.com/xvlet/amqcli/domain"
 )
 
 func TestArtemisJolokiaClient_AllOperations(t *testing.T) {
@@ -288,7 +292,10 @@ func TestFactory_DetectQueueRepository(t *testing.T) {
 		JolokiaURL: artemisServer.URL,
 	}
 
-	repo, detected := DetectQueueRepository(cfg)
+	repo, detected, err := DetectQueueRepository(cfg)
+	if err != nil {
+		t.Fatalf("DetectQueueRepository returned unexpected error: %v", err)
+	}
 	if detected != "artemis" {
 		t.Errorf("Expected detected broker to be artemis, got %s", detected)
 	}
@@ -1110,6 +1117,8 @@ func TestClassicJolokiaClient_JVMAndJMXOperations(t *testing.T) {
 					{"threadId": 2, "threadName": "GC", "threadState": "WAITING", "blockedCount": 0, "waitedCount": 5, "inNative": false, "suspended": false, "stackTrace": []}
 				]
 			}`))
+		case req.Type == "read" && req.Mbean == "org.apache.activemq:type=Broker,brokerName=*" && req.Attribute == "BrokerName":
+			_, _ = w.Write([]byte(`{"status": 200, "value": {"org.apache.activemq:type=Broker,brokerName=localhost": {"BrokerName": "localhost"}}}`))
 		case req.Type == "list" && req.Path == "org.apache.activemq/type=Broker,brokerName=localhost":
 			_, _ = w.Write([]byte(`{
 				"status": 200,
@@ -1421,8 +1430,8 @@ func TestArtemisJolokiaClient_GetBrokerStatus(t *testing.T) {
 		if status.Version != "2.40.0" || !status.Started || !status.Backup || status.Clustered {
 			t.Errorf("unexpected status flags/version: %+v", status)
 		}
-		if status.HAPolicy != "-" {
-			t.Errorf("HAPolicy = %q, want %q", status.HAPolicy, "-")
+		if status.HAPolicy != "" {
+			t.Errorf("HAPolicy = %q, want empty string when absent", status.HAPolicy)
 		}
 		if status.DiskStoreUsagePercent != 45.5 {
 			t.Errorf("DiskStoreUsagePercent = %v, want 45.5", status.DiskStoreUsagePercent)
@@ -1619,7 +1628,11 @@ func TestClassicJolokiaClient_GetBrokerStatusAndAcceptors(t *testing.T) {
 			return
 		}
 		if req.Type == "read" && req.Mbean == "org.apache.activemq:type=Broker,brokerName=*" {
-			_, _ = w.Write([]byte(`{"status": 200, "value": {"org.apache.activemq:type=Broker,brokerName=localhost": {"MemoryPercentUsage": 18, "StorePercentUsage": 32, "Uptime": "5 hours"}}}`))
+			_, _ = w.Write([]byte(`{"status": 200, "value": {"org.apache.activemq:type=Broker,brokerName=localhost": {"BrokerName": "localhost", "BrokerVersion": "5.18.3", "MemoryPercentUsage": 18, "StorePercentUsage": 32, "Uptime": "5 hours", "CurrentConnectionsCount": 4, "MemoryLimit": 67108864}}}`))
+			return
+		}
+		if req.Type == "read" && strings.Contains(req.Mbean, "connector=clientConnectors") {
+			_, _ = w.Write([]byte(`{"status": 200, "value": {"org.apache.activemq:type=Broker,brokerName=localhost,connector=clientConnectors,connectorName=openwire": {"ConnectUri": "tcp://0.0.0.0:61616?maximumConnections=1000", "StatisticsEnabled": true}}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"status": 200, "value": {}}`))
@@ -1636,12 +1649,1382 @@ func TestClassicJolokiaClient_GetBrokerStatusAndAcceptors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Classic GetBrokerStatus failed: %v", err)
 	}
-	if status.Version != "Apache ActiveMQ 5.18.3" || status.Uptime != "5 hours" || !status.Started || status.AddressMemoryUsagePercent != 18 || status.DiskStoreUsagePercent != 32 {
+	if status.Version != "5.18.3" || status.Uptime != "5 hours" || !status.Started || status.AddressMemoryUsagePercent != 18 || status.DiskStoreUsagePercent != 32 || status.ConnectionCount != 4 || status.GlobalMaxSizeBytes != 67108864 || status.HAPolicy != "" {
 		t.Errorf("unexpected classic BrokerStatus: %+v", status)
 	}
 
 	acceptors, err := client.GetAcceptors()
-	if err != nil || len(acceptors) != 0 {
-		t.Errorf("Classic GetAcceptors = (%+v, %v), want ([], nil)", acceptors, err)
+	if err != nil || len(acceptors) != 1 || acceptors[0].Name != "openwire" || acceptors[0].Scheme != "tcp" || acceptors[0].Port != "61616" {
+		t.Errorf("Classic GetAcceptors = (%+v, %v), want 1 openwire acceptor", acceptors, err)
+	}
+}
+
+func TestArtemisJolokiaClient_GetConnections_ListConnectionsWebConsoleParity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("failed to decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "exec" && req.Operation == "listConnections(java.lang.String,int,int)" {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"0.0.0.0\"": "{\"count\":2,\"data\":[{\"connectionID\":\"conn-2\",\"clientID\":\"sadt-2\",\"users\":\"admin\",\"protocol\":\"STOMP\",\"sessionCount\":1,\"remoteAddress\":\"/127.0.0.1:46386\",\"localAddress\":\"/127.0.0.1:6161\",\"sessionID\":\"\",\"creationTime\":\"Fri Nov 27 13:50:02 KST 2026\"},{\"connectionID\":\"conn-1\",\"clientID\":\"sadt-1\",\"users\":\"admin\",\"protocol\":\"STOMP\",\"sessionCount\":1,\"remoteAddress\":\"/127.0.0.1:46374\",\"localAddress\":\"/127.0.0.1:6161\",\"sessionID\":\"sess-9\",\"creationTime\":\"Fri Nov 27 13:50:01 KST 2026\"}]}"
+				}
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status": 404, "error": "unexpected operation"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+
+	conns, err := client.GetConnections()
+	if err != nil {
+		t.Fatalf("GetConnections failed: %v", err)
+	}
+	if len(conns) != 2 {
+		t.Fatalf("expected 2 connections, got %d", len(conns))
+	}
+	if conns[0].ClientID != "sadt-1" || conns[0].Name != "conn-1" || conns[0].Users != "admin" ||
+		conns[0].Protocol != "STOMP" || conns[0].SessionCount != 1 ||
+		conns[0].RemoteAddress != "127.0.0.1:46374" || conns[0].LocalAddress != "127.0.0.1:6161" ||
+		conns[0].SessionID != "sess-9" || conns[0].CreationTimeStr != "Fri Nov 27 13:50:01 KST 2026" {
+		t.Errorf("unexpected parsed connection[0]: %+v", conns[0])
+	}
+}
+
+func TestArtemisJolokiaClient_GetConnections_MultiPagePagination(t *testing.T) {
+	var pagesRequested []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("failed to decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "exec" && req.Operation == "listConnections(java.lang.String,int,int)" && len(req.Arguments) == 3 {
+			page := int(parseValInt64(req.Arguments[1]))
+			pagesRequested = append(pagesRequested, page)
+			switch page {
+			case 1:
+				_, _ = w.Write([]byte(`{"status":200,"value":"{\"count\":3,\"data\":[{\"connectionID\":\"c1\",\"clientID\":\"client-1\",\"protocol\":\"STOMP\"},{\"connectionID\":\"c2\",\"clientID\":\"client-2\",\"protocol\":\"STOMP\"}]}"}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"status":200,"value":"{\"count\":3,\"data\":[{\"connectionID\":\"c3\",\"clientID\":\"client-3\",\"protocol\":\"AMQP\"}]}"}`))
+			default:
+				_, _ = w.Write([]byte(`{"status":200,"value":"{\"count\":3,\"data\":[]}"}`))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":404,"error":"unexpected"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+
+	conns, err := client.GetConnections()
+	if err != nil {
+		t.Fatalf("GetConnections multi-page failed: %v", err)
+	}
+	if len(conns) != 3 {
+		t.Fatalf("expected 3 merged connections across 2 pages, got %d", len(conns))
+	}
+	if len(pagesRequested) != 2 || pagesRequested[0] != 1 || pagesRequested[1] != 2 {
+		t.Errorf("expected pages [1 2], got %v", pagesRequested)
+	}
+}
+
+func TestExtractJolokiaStringValue_DeterministicMultiKeyMap(t *testing.T) {
+	payload := []byte(`{
+		"status": 200,
+		"value": {
+			"org.apache.activemq.artemis:broker=\"z-broker\"": "val-z",
+			"org.apache.activemq.artemis:broker=\"a-broker\"": "val-a",
+			"org.apache.activemq.artemis:broker=\"m-broker\"": "val-m"
+		}
+	}`)
+	wantVal := "val-a"
+	wantKey := `org.apache.activemq.artemis:broker="a-broker"`
+
+	for i := 0; i < 20; i++ {
+		val, key := extractJolokiaStringValue(payload)
+		if val != wantVal || key != wantKey {
+			t.Fatalf("iteration %d: got (%q, %q), want (%q, %q)", i, val, key, wantVal, wantKey)
+		}
+	}
+
+	// Verify caller (GetConnections) extracts broker name from the deterministically chosen key.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"status": 200,
+			"value": {
+				"org.apache.activemq.artemis:type=Broker,broker=\"z-broker\"": "{\"count\":1,\"data\":[{\"connectionID\":\"z1\"}]}",
+				"org.apache.activemq.artemis:type=Broker,broker=\"a-broker\"": "{\"count\":1,\"data\":[{\"connectionID\":\"a1\",\"clientID\":\"cid-a\"}]}"
+			}
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+	conns, err := client.GetConnections()
+	if err != nil {
+		t.Fatalf("GetConnections failed: %v", err)
+	}
+	if len(conns) != 1 || conns[0].Name != "a1" {
+		t.Fatalf("expected deterministic a-broker connection a1, got %+v", conns)
+	}
+	if got := client.getBrokerName(); got != "a-broker" {
+		t.Errorf("expected brokerName = %q, got %q", "a-broker", got)
+	}
+}
+
+func TestArtemisJolokiaClient_GetConnections_PartialPageErrorAndMaxPagesCap(t *testing.T) {
+	t.Run("page 2 error returns page 1 partial results", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req JolokiaRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("failed to decode request: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if req.Operation == "listConnections(java.lang.String,int,int)" && len(req.Arguments) == 3 {
+				page := int(parseValInt64(req.Arguments[1]))
+				if page == 1 {
+					_, _ = w.Write([]byte(`{"status":200,"value":"{\"count\":5,\"data\":[{\"connectionID\":\"c1\",\"clientID\":\"client-1\"},{\"connectionID\":\"c2\",\"clientID\":\"client-2\"}]}"}`))
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"status":500,"error":"transient page 2 failure"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":404,"error":"unexpected"}`))
+		}))
+		defer server.Close()
+
+		client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+			Host:       "127.0.0.1",
+			BrokerType: "artemis",
+			JolokiaURL: server.URL,
+		})
+		conns, err := client.GetConnections()
+		if err != nil {
+			t.Fatalf("expected partial results without error, got err: %v", err)
+		}
+		if len(conns) != 2 {
+			t.Fatalf("expected 2 connections from page 1, got %d", len(conns))
+		}
+	})
+
+	t.Run("caps pagination at artemisConnMaxPages", func(t *testing.T) {
+		var pagesRequested []int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req JolokiaRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("failed to decode request: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if req.Operation == "listConnections(java.lang.String,int,int)" && len(req.Arguments) == 3 {
+				page := int(parseValInt64(req.Arguments[1]))
+				pagesRequested = append(pagesRequested, page)
+				body := fmt.Sprintf(`{"status":200,"value":"{\"count\":9999,\"data\":[{\"connectionID\":\"c-%d\",\"clientID\":\"client-%d\"}]}"}`, page, page)
+				_, _ = w.Write([]byte(body))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":404,"error":"unexpected"}`))
+		}))
+		defer server.Close()
+
+		client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+			Host:       "127.0.0.1",
+			BrokerType: "artemis",
+			JolokiaURL: server.URL,
+		})
+		conns, err := client.GetConnections()
+		if err != nil {
+			t.Fatalf("GetConnections failed: %v", err)
+		}
+		if len(pagesRequested) != artemisConnMaxPages {
+			t.Fatalf("expected exactly %d pages requested, got %d (%v)", artemisConnMaxPages, len(pagesRequested), pagesRequested)
+		}
+		if len(conns) != artemisConnMaxPages {
+			t.Fatalf("expected %d connections (capped), got %d", artemisConnMaxPages, len(conns))
+		}
+	})
+}
+
+func TestArtemisJolokiaClient_GetConnections_PagedAndFallbackParity(t *testing.T) {
+	const rawItems = `[{"connectionID":"conn-1","clientID":"cid-1","users":"admin","protocol":"STOMP","sessionCount":2,"remoteAddress":"/10.0.0.1:50000","localAddress":"tcp://10.0.0.2:61613","sessionID":"sess-1","creationTime":"Fri Nov 27 13:50:01 KST 2026"},{"connectionID":"conn-2","clientID":"cid-2","users":"guest","protocol":"AMQP","sessionCount":1,"clientAddress":"/10.0.0.3:50001","localAddress":"/10.0.0.2:5672","sessionID":"sess-2","creationTime":1700000000000}]`
+
+	newServer := func(usePaged bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req JolokiaRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("failed to decode request: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if usePaged && req.Operation == "listConnections(java.lang.String,int,int)" {
+				payload, _ := json.Marshal(fmt.Sprintf(`{"count":2,"data":%s}`, rawItems))
+				_, _ = w.Write([]byte(`{"status":200,"value":` + string(payload) + `}`))
+				return
+			}
+			if !usePaged && req.Operation == "listConnectionsAsJSON()" {
+				payload, _ := json.Marshal(rawItems)
+				_, _ = w.Write([]byte(`{"status":200,"value":` + string(payload) + `}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":404,"error":"unsupported"}`))
+		}))
+	}
+
+	pagedSrv := newServer(true)
+	defer pagedSrv.Close()
+	fallbackSrv := newServer(false)
+	defer fallbackSrv.Close()
+
+	pagedClient := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: pagedSrv.URL})
+	fallbackClient := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: fallbackSrv.URL})
+
+	pagedConns, err := pagedClient.GetConnections()
+	if err != nil {
+		t.Fatalf("paged GetConnections failed: %v", err)
+	}
+	fallbackConns, err := fallbackClient.GetConnections()
+	if err != nil {
+		t.Fatalf("fallback GetConnections failed: %v", err)
+	}
+
+	if len(pagedConns) != len(fallbackConns) || len(pagedConns) != 2 {
+		t.Fatalf("length mismatch: paged=%d, fallback=%d", len(pagedConns), len(fallbackConns))
+	}
+	for i := range pagedConns {
+		if pagedConns[i] != fallbackConns[i] {
+			t.Errorf("connection[%d] mismatch:\n  paged:    %+v\n  fallback: %+v", i, pagedConns[i], fallbackConns[i])
+		}
+	}
+}
+
+// --- Parity Gap #10: extractProperty domain prefix boundary fix ---
+
+func TestArtemisJolokiaClient_ExtractPropertyDomainPrefix(t *testing.T) {
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis"})
+
+	tests := []struct {
+		mbean string
+		prop  string
+		want  string
+	}{
+		{
+			mbean: `org.apache.activemq.artemis:broker="0.0.0.0"`,
+			prop:  "broker",
+			want:  "0.0.0.0",
+		},
+		{
+			mbean: `org.apache.activemq.artemis:broker="artemis-prod",component=addresses,address="ORDERS"`,
+			prop:  "broker",
+			want:  "artemis-prod",
+		},
+		{
+			mbean: `org.apache.activemq.artemis:broker="artemis-prod",component=addresses,address="ORDERS"`,
+			prop:  "address",
+			want:  "ORDERS",
+		},
+		{
+			mbean: `broker="host:8161",queue="Q1"`,
+			prop:  "broker",
+			want:  "host:8161",
+		},
+	}
+
+	for _, tc := range tests {
+		got := client.extractProperty(tc.mbean, tc.prop)
+		if got != tc.want {
+			t.Errorf("extractProperty(%q, %q) = %q, want %q", tc.mbean, tc.prop, got, tc.want)
+		}
+	}
+
+	client.extractBrokerName(`org.apache.activemq.artemis:broker="0.0.0.0"`)
+	if bn := client.getBrokerName(); bn != "0.0.0.0" {
+		t.Errorf("expected cached brokerName '0.0.0.0', got %q", bn)
+	}
+}
+
+// --- Parity Gap #9: GetConnectionsMeta & Race Safety ---
+
+func TestArtemisJolokiaClient_GetConnectionsMeta_CappedPartialAndClear(t *testing.T) {
+	var modeMu sync.Mutex
+	mode := "capped" // "capped" | "partial_err" | "full"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		modeMu.Lock()
+		curMode := mode
+		modeMu.Unlock()
+
+		if req.Operation == "listConnections(java.lang.String,int,int)" && len(req.Arguments) == 3 {
+			page := int(parseValInt64(req.Arguments[1]))
+			switch curMode {
+			case "capped":
+				// 4 pages x 500 = 2000 shown, total 2500 -> capped warning
+				items := make([]map[string]interface{}, 0, 500)
+				for i := 0; i < 500; i++ {
+					items = append(items, map[string]interface{}{
+						"connectionID": fmt.Sprintf("c-%d-%d", page, i),
+					})
+				}
+				inner, _ := json.Marshal(map[string]interface{}{"count": 2500, "data": items})
+				valJSON, _ := json.Marshal(string(inner))
+				_, _ = w.Write([]byte(`{"status":200,"value":` + string(valJSON) + `}`))
+				return
+			case "partial_err":
+				if page == 1 {
+					inner := `{"count":1000,"data":[{"connectionID":"c-1"},{"connectionID":"c-2"}]}`
+					valJSON, _ := json.Marshal(inner)
+					_, _ = w.Write([]byte(`{"status":200,"value":` + string(valJSON) + `}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":500,"error":"page 2 boom"}`))
+				return
+			case "full":
+				inner := `{"count":2,"data":[{"connectionID":"c-1"},{"connectionID":"c-2"}]}`
+				valJSON, _ := json.Marshal(inner)
+				_, _ = w.Write([]byte(`{"status":200,"value":` + string(valJSON) + `}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":404,"error":"not found"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	// 1. Capped at 4 pages (2000 / 2500)
+	conns, err := client.GetConnections()
+	if err != nil || len(conns) != 2000 {
+		t.Fatalf("expected 2000 capped connections, got len=%d err=%v", len(conns), err)
+	}
+	total, truncated, warning, known := client.GetConnectionsMeta()
+	if !known || total != 2500 || !truncated || !strings.Contains(warning, "2000") || !strings.Contains(warning, "2500") {
+		t.Errorf("unexpected capped meta: total=%d truncated=%v warning=%q known=%v", total, truncated, warning, known)
+	}
+
+	// 2. Partial page failure
+	modeMu.Lock()
+	mode = "partial_err"
+	modeMu.Unlock()
+	conns, err = client.GetConnections()
+	if err != nil || len(conns) != 2 {
+		t.Fatalf("expected 2 partial connections, got len=%d err=%v", len(conns), err)
+	}
+	total, truncated, warning, known = client.GetConnectionsMeta()
+	if !known || total != 1000 || !truncated || warning == "" {
+		t.Errorf("unexpected partial_err meta: total=%d truncated=%v warning=%q known=%v", total, truncated, warning, known)
+	}
+
+	// 3. Full non-truncated clears warning
+	modeMu.Lock()
+	mode = "full"
+	modeMu.Unlock()
+	conns, err = client.GetConnections()
+	if err != nil || len(conns) != 2 {
+		t.Fatalf("expected 2 full connections, got len=%d err=%v", len(conns), err)
+	}
+	total, truncated, warning, known = client.GetConnectionsMeta()
+	if !known || total != 2 || truncated || warning != "" {
+		t.Errorf("expected cleared meta, got total=%d truncated=%v warning=%q known=%v", total, truncated, warning, known)
+	}
+
+	// 4. Concurrent reads/writes for -race safety
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = client.GetConnections()
+		}()
+		go func() {
+			defer wg.Done()
+			_, _, _, _ = client.GetConnectionsMeta()
+		}()
+	}
+	wg.Wait()
+}
+
+// --- Parity Gap #1: CreateAddress & DeleteAddress ---
+
+func TestArtemisJolokiaClient_CreateAndDeleteAddress(t *testing.T) {
+	var seenOps []string
+	var seenArgs [][]interface{}
+	var rejectTwoArgDelete bool
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		seenOps = append(seenOps, req.Operation)
+		seenArgs = append(seenArgs, req.Arguments)
+
+		if rejectTwoArgDelete && req.Operation == "deleteAddress(java.lang.String,boolean)" {
+			_, _ = w.Write([]byte(`{"status":400,"error":"no such overload"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":null}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	// Validation
+	if err := client.CreateAddress("   ", "ANYCAST"); err == nil {
+		t.Errorf("expected error for blank address name")
+	}
+	if err := client.CreateAddress("ADDR.BAD", "INVALID"); err == nil {
+		t.Errorf("expected error for invalid routing type")
+	}
+	if err := client.DeleteAddress("  ", true); err == nil {
+		t.Errorf("expected error for blank delete address name")
+	}
+
+	// Default routing type -> ANYCAST
+	if err := client.CreateAddress("ADDR.DEFAULT", ""); err != nil {
+		t.Fatalf("CreateAddress default failed: %v", err)
+	}
+	if got := seenArgs[len(seenArgs)-1]; len(got) != 2 || got[0] != "ADDR.DEFAULT" || got[1] != "ANYCAST" {
+		t.Errorf("unexpected default CreateAddress args: %+v", got)
+	}
+
+	// Combined routing types
+	if err := client.CreateAddress("ADDR.BOTH", "anycast, multicast"); err != nil {
+		t.Fatalf("CreateAddress both failed: %v", err)
+	}
+	if got := seenArgs[len(seenArgs)-1]; len(got) != 2 || got[1] != "ANYCAST,MULTICAST" {
+		t.Errorf("unexpected combined CreateAddress args: %+v", got)
+	}
+
+	// DeleteAddress 2-arg happy path
+	if err := client.DeleteAddress("ADDR.BOTH", true); err != nil {
+		t.Fatalf("DeleteAddress 2-arg failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "deleteAddress(java.lang.String,boolean)" {
+		t.Errorf("expected 2-arg deleteAddress, got %s", seenOps[len(seenOps)-1])
+	}
+
+	// DeleteAddress fallback to 1-arg
+	rejectTwoArgDelete = true
+	if err := client.DeleteAddress("ADDR.LEGACY", false); err != nil {
+		t.Fatalf("DeleteAddress 1-arg fallback failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "deleteAddress(java.lang.String)" {
+		t.Errorf("expected 1-arg deleteAddress fallback, got %s", seenOps[len(seenOps)-1])
+	}
+}
+
+// --- Parity Gap #2: CreateQueueWithOptions ---
+
+func TestArtemisJolokiaClient_CreateQueueWithOptions_Tiers(t *testing.T) {
+	t.Run("empty name rejected", func(t *testing.T) {
+		client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: "http://127.0.0.1:1"})
+		if err := client.CreateQueueWithOptions(domain.CreateQueueOptions{}); err == nil {
+			t.Fatalf("expected error for empty queue name")
+		}
+	})
+
+	t.Run("tier 1 JSON config", func(t *testing.T) {
+		var capturedJSON map[string]interface{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req JolokiaRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Operation == "createQueue(java.lang.String)" && len(req.Arguments) == 1 {
+				_ = json.Unmarshal([]byte(req.Arguments[0].(string)), &capturedJSON)
+				_, _ = w.Write([]byte(`{"status":200,"value":null}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":400,"error":"unexpected op"}`))
+		}))
+		defer server.Close()
+
+		client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+		err := client.CreateQueueWithOptions(domain.CreateQueueOptions{
+			Name:               "Q.OPT",
+			Filter:             "tier='gold'",
+			Durable:            true,
+			PurgeOnNoConsumers: true,
+			AutoCreateAddress:  true,
+		})
+		if err != nil {
+			t.Fatalf("CreateQueueWithOptions tier 1 failed: %v", err)
+		}
+		if capturedJSON["name"] != "Q.OPT" || capturedJSON["address"] != "Q.OPT" || capturedJSON["routing-type"] != "ANYCAST" || parseValInt64(capturedJSON["max-consumers"]) != -1 {
+			t.Errorf("unexpected JSON payload: %+v", capturedJSON)
+		}
+	})
+
+	t.Run("fallback to tier 2 8-arg and tier 3 3-arg", func(t *testing.T) {
+		allowOp := "createQueue(java.lang.String,java.lang.String,java.lang.String,java.lang.String,boolean,int,boolean,boolean)"
+		var matchedOp string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req JolokiaRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Operation == allowOp {
+				matchedOp = req.Operation
+				_, _ = w.Write([]byte(`{"status":200,"value":null}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":400,"error":"unsupported"}`))
+		}))
+		defer server.Close()
+
+		client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+		if err := client.CreateQueueWithOptions(domain.CreateQueueOptions{Address: "ADDR.A", Name: "Q.A", RoutingType: "multicast", MaxConsumers: 5}); err != nil {
+			t.Fatalf("tier 2 fallback failed: %v", err)
+		}
+		if matchedOp != allowOp {
+			t.Errorf("expected tier 2 op %q, got %q", allowOp, matchedOp)
+		}
+
+		allowOp = "createQueue(java.lang.String,java.lang.String,java.lang.String)"
+		matchedOp = ""
+		if err := client.CreateQueue("Q.LEGACY3"); err != nil {
+			t.Fatalf("tier 3 fallback via CreateQueue failed: %v", err)
+		}
+		if matchedOp != allowOp {
+			t.Errorf("expected tier 3 op %q, got %q", allowOp, matchedOp)
+		}
+	})
+}
+
+// --- Parity Gap #3: CloseSession + SessionID mapping ---
+
+func TestArtemisJolokiaClient_CloseSession(t *testing.T) {
+	var seenOps []string
+	var rejectTwoArg bool
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		seenOps = append(seenOps, req.Operation)
+
+		if rejectTwoArg && req.Operation == "closeSessionWithID(java.lang.String,java.lang.String)" {
+			_, _ = w.Write([]byte(`{"status":400,"error":"not supported"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":true}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	if err := client.CloseSession("conn-1", ""); err == nil {
+		t.Errorf("expected error for empty sessionID")
+	}
+
+	if err := client.CloseSession("conn-1", "sess-1"); err != nil {
+		t.Fatalf("CloseSession 2-arg failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "closeSessionWithID(java.lang.String,java.lang.String)" {
+		t.Errorf("expected 2-arg closeSessionWithID, got %s", seenOps[len(seenOps)-1])
+	}
+
+	rejectTwoArg = true
+	if err := client.CloseSession("conn-1", "sess-2"); err != nil {
+		t.Fatalf("CloseSession 1-arg fallback failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "closeSessionWithID(java.lang.String)" {
+		t.Errorf("expected 1-arg closeSessionWithID fallback, got %s", seenOps[len(seenOps)-1])
+	}
+
+	if err := client.CloseSession("", "sess-3"); err != nil {
+		t.Fatalf("CloseSession empty connID failed: %v", err)
+	}
+}
+
+// --- Parity Gap #4: Multi-page listSessions / listConsumers / listProducers + SessionID ---
+
+func TestArtemisJolokiaClient_MultiPageSessionsConsumersProducers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		page := 1
+		if len(req.Arguments) == 3 {
+			page = int(parseValInt64(req.Arguments[1]))
+		}
+
+		switch req.Operation {
+		case "listSessions(java.lang.String,int,int)":
+			var inner string
+			if page == 1 {
+				inner = `{"count":2,"data":[{"id":"sess-b","connectionID":"conn-1","user":"alice","consumerCount":1,"producerCount":2}]}`
+			} else {
+				inner = `{"count":2,"data":[{"sessionID":"sess-a","connectionID":"conn-2","user":"bob","consumerCount":0,"producerCount":1}]}`
+			}
+			v, _ := json.Marshal(inner)
+			_, _ = w.Write([]byte(`{"status":200,"value":` + string(v) + `}`))
+			return
+		case "listConsumers(java.lang.String,int,int)":
+			var inner string
+			if page == 1 {
+				inner = `{"count":2,"data":[{"consumerID":"c-1","connectionID":"conn-1","session":"sess-alt-1","queueName":"Q.B"}]}`
+			} else {
+				inner = `{"count":2,"data":[{"consumerID":"c-2","connectionID":"conn-2","sessionID":"sess-2","queueName":"Q.A"}]}`
+			}
+			v, _ := json.Marshal(inner)
+			_, _ = w.Write([]byte(`{"status":200,"value":` + string(v) + `}`))
+			return
+		case "listProducers(java.lang.String,int,int)":
+			var inner string
+			if page == 1 {
+				inner = `{"count":2,"data":[{"producerID":"p-1","connectionID":"conn-1","session":"sess-p1","address":"ADDR.B","msgSent":10}]}`
+			} else {
+				inner = `{"count":2,"data":[{"id":"p-2","connectionID":"conn-2","sessionID":"sess-p2","address":"ADDR.A","messagesSent":20}]}`
+			}
+			v, _ := json.Marshal(inner)
+			_, _ = w.Write([]byte(`{"status":200,"value":` + string(v) + `}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":404,"error":"not found"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	sessions, err := client.GetSessions()
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("GetSessions paged failed: len=%d err=%v", len(sessions), err)
+	}
+	if sessions[0].ID != "sess-a" || sessions[1].ID != "sess-b" {
+		t.Errorf("unexpected sorted sessions: %+v", sessions)
+	}
+
+	consumers, err := client.GetAllConsumers()
+	if err != nil || len(consumers) != 2 {
+		t.Fatalf("GetAllConsumers paged failed: len=%d err=%v", len(consumers), err)
+	}
+	if consumers[0].SessionID != "sess-2" || consumers[1].SessionID != "sess-alt-1" {
+		t.Errorf("expected SessionID populated on consumers, got %+v", consumers)
+	}
+
+	producers, err := client.GetAllProducers()
+	if err != nil || len(producers) != 2 {
+		t.Fatalf("GetAllProducers paged failed: len=%d err=%v", len(producers), err)
+	}
+	if producers[0].SessionID != "sess-p2" || producers[0].SentCount != 20 || producers[1].SessionID != "sess-p1" || producers[1].SentCount != 10 {
+		t.Errorf("unexpected paged producers: %+v", producers)
+	}
+}
+
+// --- Parity Gap #5: ExpireMessages, ChangeMessagePriority, QueueDetail counters ---
+
+func TestArtemisJolokiaClient_ExpireAndChangePriorityAndQueueCounters(t *testing.T) {
+	var seenOps []string
+	var rejectLongPriority bool
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		if req.Type == "read" && strings.Contains(req.Mbean, "subcomponent=queues") {
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq.artemis:broker=\"b1\",component=addresses,address=\"Q.EXP\",subcomponent=queues,routing-type=\"anycast\",queue=\"Q.EXP\"": {
+						"MessageCount": 12,
+						"MessagesAdded": 100,
+						"MessagesAcknowledged": 80,
+						"MessagesExpired": 5,
+						"MessagesKilled": 3
+					}
+				}
+			}`))
+			return
+		}
+
+		if req.Type == "exec" {
+			seenOps = append(seenOps, req.Operation)
+			switch req.Operation {
+			case "expireMessages(java.lang.String)":
+				_, _ = w.Write([]byte(`{"status":200,"value":7}`))
+				return
+			case "changeMessagePriority(long,int)":
+				if rejectLongPriority {
+					_, _ = w.Write([]byte(`{"status":400,"error":"not found"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":200,"value":true}`))
+				return
+			case "changeMessagesPriority(java.lang.String,int)":
+				_, _ = w.Write([]byte(`{"status":200,"value":1}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":{}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	// QueueDetail extended counters
+	qd, err := client.GetQueueDetail("Q.EXP")
+	if err != nil {
+		t.Fatalf("GetQueueDetail failed: %v", err)
+	}
+	if qd.MessagesAdded != 100 || qd.MessagesAcknowledged != 80 || qd.MessagesExpired != 5 || qd.MessagesKilled != 3 {
+		t.Errorf("unexpected extended counters: added=%d acked=%d expired=%d killed=%d",
+			qd.MessagesAdded, qd.MessagesAcknowledged, qd.MessagesExpired, qd.MessagesKilled)
+	}
+
+	// ExpireMessages
+	expired, err := client.ExpireMessages("Q.EXP", "ANYCAST", "priority < 4")
+	if err != nil || expired != 7 {
+		t.Fatalf("ExpireMessages expected (7, nil), got (%d, %v)", expired, err)
+	}
+
+	// ChangeMessagePriority numeric ID -> long overload
+	if err := client.ChangeMessagePriority("Q.EXP", "ANYCAST", "42", 8); err != nil {
+		t.Fatalf("ChangeMessagePriority long failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "changeMessagePriority(long,int)" {
+		t.Errorf("expected changeMessagePriority(long,int), got %s", seenOps[len(seenOps)-1])
+	}
+
+	// ChangeMessagePriority fallback to filter
+	rejectLongPriority = true
+	if err := client.ChangeMessagePriority("Q.EXP", "ANYCAST", "ID:abc-123", 9); err != nil {
+		t.Fatalf("ChangeMessagePriority filter fallback failed: %v", err)
+	}
+	if seenOps[len(seenOps)-1] != "changeMessagesPriority(java.lang.String,int)" {
+		t.Errorf("expected changeMessagesPriority(java.lang.String,int), got %s", seenOps[len(seenOps)-1])
+	}
+
+	// Validation
+	if err := client.ChangeMessagePriority("Q.EXP", "ANYCAST", "", 5); err == nil {
+		t.Errorf("expected error for empty messageID")
+	}
+	if err := client.ChangeMessagePriority("Q.EXP", "ANYCAST", "42", 10); err == nil {
+		t.Errorf("expected error for out-of-range priority")
+	}
+}
+
+// --- Parity Gap #6: BrowseQueueViaJolokia & SendMessageViaJolokia ---
+
+func TestArtemisJolokiaClient_BrowseAndSendViaJolokia(t *testing.T) {
+	var failQueueSend bool
+	var lastSendMBean string
+	var browseTier int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		if req.Type == "read" && strings.Contains(req.Mbean, "subcomponent=queues") {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=addresses,address=\"Q.MSG\",subcomponent=queues,routing-type=\"anycast\",queue=\"Q.MSG\"":{}}}`))
+			return
+		}
+		if req.Type == "read" && strings.Contains(req.Mbean, "component=addresses,address=") {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=addresses,address=\"Q.MSG\"":{}}}`))
+			return
+		}
+
+		if req.Type == "exec" && strings.HasPrefix(req.Operation, "browse") {
+			if browseTier == 2 && req.Operation == "browse(int,int,java.lang.String)" {
+				_, _ = w.Write([]byte(`{"status":400,"error":"unsupported"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": [
+					{
+						"messageID": 1001,
+						"address": "Q.MSG",
+						"timestamp": 1700000000000,
+						"expiration": 1700003600000,
+						"priority": 7,
+						"type": 3,
+						"text": "hello jolokia",
+						"correlationID": "corr-99",
+						"durable": true,
+						"redelivered": true,
+						"StringProperties": {"env": "prod"},
+						"Headers": {"custom": "val"}
+					},
+					{
+						"messageID": 1002,
+						"body": "second msg",
+						"durable": false
+					}
+				]
+			}`))
+			return
+		}
+
+		if req.Type == "exec" && req.Operation == "sendMessage(java.util.Map,int,java.lang.String,boolean,java.lang.String,java.lang.String)" {
+			if failQueueSend && strings.Contains(req.Mbean, "subcomponent=queues") {
+				_, _ = w.Write([]byte(`{"status":500,"error":"queue send denied"}`))
+				return
+			}
+			lastSendMBean = req.Mbean
+			_, _ = w.Write([]byte(`{"status":200,"value":"ID:sent-1"}`))
+			return
+		}
+
+		_, _ = w.Write([]byte(`{"status":200,"value":{}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		Username:   "admin",
+		Password:   "secret",
+		JolokiaURL: server.URL,
+	})
+
+	// Browse tier 1 with limit=1
+	msgs, err := client.BrowseQueueViaJolokia("Q.MSG", 1, "priority >= 5")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("BrowseQueueViaJolokia failed: len=%d err=%v", len(msgs), err)
+	}
+	m := msgs[0]
+	if m.MessageID != "1001" || m.Body != "hello jolokia" || m.Priority != 7 || m.CorrelationID != "corr-99" || m.Persistence != "Persistent" || !m.Redelivered || m.Properties["env"] != "prod" || m.Headers["custom"] != "val" {
+		t.Errorf("unexpected browsed message: %+v", m)
+	}
+
+	// Browse tier 2 fallback
+	browseTier = 2
+	msgs, err = client.BrowseQueueViaJolokia("Q.MSG", 10, "")
+	if err != nil || len(msgs) != 2 || msgs[1].Persistence != "Non-Persistent" {
+		t.Fatalf("BrowseQueueViaJolokia tier 2 fallback failed: msgs=%+v err=%v", msgs, err)
+	}
+
+	// SendMessageViaJolokia via QueueControl
+	if err := client.SendMessageViaJolokia("Q.MSG", "ANYCAST", "payload-1", map[string]string{"k": "v"}); err != nil {
+		t.Fatalf("SendMessageViaJolokia queue failed: %v", err)
+	}
+	if !strings.Contains(lastSendMBean, "subcomponent=queues") {
+		t.Errorf("expected QueueControl MBean, got %q", lastSendMBean)
+	}
+
+	// SendMessageViaJolokia fallback to AddressControl
+	failQueueSend = true
+	if err := client.SendMessageViaJolokia("Q.MSG", "ANYCAST", "payload-2", nil); err != nil {
+		t.Fatalf("SendMessageViaJolokia address fallback failed: %v", err)
+	}
+	if strings.Contains(lastSendMBean, "subcomponent=queues") || !strings.Contains(lastSendMBean, "component=addresses") {
+		t.Errorf("expected AddressControl MBean fallback, got %q", lastSendMBean)
+	}
+}
+
+// --- Parity Gap #7: GetTopologyResources ---
+
+func TestArtemisJolokiaClient_GetTopologyResources(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case strings.Contains(req.Mbean, "component=cluster-connections"):
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=cluster-connections,name=\"my-cluster\"":{"Name":"my-cluster","Started":true,"Address":"jms","MaxHops":1}}}`))
+		case strings.Contains(req.Mbean, "component=bridges"):
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=bridges,name=\"bridge-1\"":{"Name":"bridge-1","Started":true,"QueueName":"SRC.Q","ForwardingAddress":"DST.ADDR"}}}`))
+		case strings.Contains(req.Mbean, "component=diverts"):
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=diverts,name=\"div-1\"":{"Name":"div-1","Address":"IN.ADDR","ForwardingAddress":"OUT.ADDR","Exclusive":true}}}`))
+		default:
+			// Missing broadcast-groups / discovery-groups should be best-effort
+			_, _ = w.Write([]byte(`{"status":404,"error":"No MBean"}`))
+		}
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+	resources, err := client.GetTopologyResources()
+	if err != nil {
+		t.Fatalf("GetTopologyResources failed: %v", err)
+	}
+	if len(resources) != 3 {
+		t.Fatalf("expected 3 topology resources, got %d: %+v", len(resources), resources)
+	}
+	// Sorted by Kind: Bridge, ClusterConnection, Divert
+	if resources[0].Kind != "Bridge" || resources[0].Name != "bridge-1" || resources[0].ForwardingAddress != "DST.ADDR" || resources[0].Started == nil || !*resources[0].Started {
+		t.Errorf("unexpected resource[0]: %+v", resources[0])
+	}
+	if resources[1].Kind != "ClusterConnection" || resources[1].Name != "my-cluster" || resources[1].Started == nil || !*resources[1].Started || resources[1].Details["MaxHops"] != "1" {
+		t.Errorf("unexpected resource[1]: %+v", resources[1])
+	}
+	if resources[2].Kind != "Divert" || resources[2].Name != "div-1" || resources[2].Started != nil || resources[2].Details["Exclusive"] != "true" {
+		t.Errorf("unexpected resource[2]: %+v", resources[2])
+	}
+}
+
+// --- Parity Gap #8: WriteJMXAttribute ---
+
+func TestArtemisJolokiaClient_WriteJMXAttribute(t *testing.T) {
+	var seenReqs []JolokiaRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		if req.Type == "read" && strings.Contains(req.Mbean, "subcomponent=queues") {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=addresses,address=\"Q1\",subcomponent=queues,routing-type=\"anycast\",queue=\"Q1\"":{}}}`))
+			return
+		}
+		if req.Type == "read" && strings.Contains(req.Mbean, "component=addresses,address=") {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"b1\",component=addresses,address=\"A1\"":{}}}`))
+			return
+		}
+		if req.Type == "write" {
+			seenReqs = append(seenReqs, req)
+			if req.Attribute == "ReadOnlyAttr" {
+				_, _ = w.Write([]byte(`{"status":400,"error":"attribute is read-only"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":200,"value":null}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":{}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	if err := client.WriteJMXAttribute("broker", "", "", "   ", 1); err == nil {
+		t.Errorf("expected error for blank attribute")
+	}
+	if err := client.WriteJMXAttribute("broker", "", "", "MessageCounterSamplePeriod", 5000); err != nil {
+		t.Fatalf("WriteJMXAttribute broker failed: %v", err)
+	}
+	if err := client.WriteJMXAttribute("queue", "Q1", "ANYCAST", "MaxConsumers", 10); err != nil {
+		t.Fatalf("WriteJMXAttribute queue failed: %v", err)
+	}
+	if err := client.WriteJMXAttribute("address", "A1", "", "RetroactiveMessageCount", 50); err != nil {
+		t.Fatalf("WriteJMXAttribute address failed: %v", err)
+	}
+	if err := client.WriteJMXAttribute("broker", "", "", "ReadOnlyAttr", 1); err == nil || !strings.Contains(err.Error(), "status 400") {
+		t.Errorf("expected Jolokia 400 error, got: %v", err)
+	}
+	if len(seenReqs) < 3 {
+		t.Fatalf("expected at least 3 write requests, got %d", len(seenReqs))
+	}
+}
+
+func TestArtemisJolokiaClient_SendMessageViaJolokia_MulticastPrioritizesAddressControl(t *testing.T) {
+	var sentMBeans []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Type {
+		case "read":
+			if strings.Contains(req.Mbean, "subcomponent=queues") {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"EVENTS.TOPIC\",subcomponent=queues,routing-type=\"anycast\",queue=\"EVENTS.TOPIC\"":{"Name":"EVENTS.TOPIC"}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"EVENTS.TOPIC\"":{"Name":"EVENTS.TOPIC"}}}`))
+			return
+		case "exec":
+			if strings.HasPrefix(req.Operation, "sendMessage(") {
+				sentMBeans = append(sentMBeans, req.Mbean)
+				_, _ = w.Write([]byte(`{"status":200,"value":"msg-id"}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":404,"error":"unexpected"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	if err := client.SendMessageViaJolokia("EVENTS.TOPIC", "MULTICAST", "hello subscribers", nil); err != nil {
+		t.Fatalf("MULTICAST SendMessageViaJolokia failed: %v", err)
+	}
+	if len(sentMBeans) != 1 || strings.Contains(sentMBeans[0], "subcomponent=queues") {
+		t.Fatalf("expected MULTICAST send to hit AddressControl first, got: %v", sentMBeans)
+	}
+
+	if err := client.SendMessageViaJolokia("EVENTS.TOPIC", "ANYCAST", "hello queue", nil); err != nil {
+		t.Fatalf("ANYCAST SendMessageViaJolokia failed: %v", err)
+	}
+	if len(sentMBeans) != 2 || !strings.Contains(sentMBeans[1], "subcomponent=queues") {
+		t.Fatalf("expected ANYCAST send to hit QueueControl first, got: %v", sentMBeans)
+	}
+}
+
+func TestArtemisJolokiaClient_GetQueueDetail_CachesConnectionsAndPreservesConnMeta(t *testing.T) {
+	listConnCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "exec" && req.Operation == "listConnections(java.lang.String,int,int)" {
+			listConnCalls++
+			// Return count > data on page 1, empty on page 2 to simulate partial/truncated metadata.
+			page := int(parseValInt64(req.Arguments[1]))
+			if page == 1 {
+				_, _ = w.Write([]byte(`{"status":200,"value":"{\"count\":2500,\"data\":[{\"connectionID\":\"conn-1\",\"remoteAddress\":\"/10.0.0.1:9000\"}]}"}`))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"status":500,"error":"page 2 fail"}`))
+			return
+		}
+		if req.Type == "read" && strings.Contains(req.Mbean, "queue=\"Q1\"") {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"Q1\",subcomponent=queues,routing-type=\"anycast\",queue=\"Q1\"":{"Name":"Q1","MessageCount":5}}}`))
+			return
+		}
+		if req.Type == "exec" && req.Operation == "listConsumersAsJSON()" {
+			_, _ = w.Write([]byte(`{"status":200,"value":"[{\"consumerID\":\"1\",\"connectionID\":\"conn-1\",\"sessionID\":\"sess-1\"}]"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":"[]"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	// 1. Seed truncated metadata via GetConnections() (calls page 1 + page 2 = 2 calls)
+	if _, err := client.GetConnections(); err != nil {
+		t.Fatalf("GetConnections failed: %v", err)
+	}
+	total, truncated, warn, known := client.GetConnectionsMeta()
+	if !known || !truncated || total != 2500 || warn == "" {
+		t.Fatalf("expected truncated metadata from GetConnections, got (%d, %v, %q, known=%v)", total, truncated, warn, known)
+	}
+	callsAfterGetConns := listConnCalls
+
+	// 2. Call GetQueueDetail twice -> should hit 5s address cache (0 extra listConnections calls!)
+	for i := 0; i < 2; i++ {
+		qd, err := client.GetQueueDetail("Q1")
+		if err != nil {
+			t.Fatalf("GetQueueDetail #%d failed: %v", i, err)
+		}
+		if len(qd.Consumers) != 1 || qd.Consumers[0].RemoteAddress != "10.0.0.1:9000" {
+			t.Fatalf("expected cached remote address 10.0.0.1:9000, got %+v", qd.Consumers)
+		}
+	}
+	if listConnCalls != callsAfterGetConns {
+		t.Errorf("expected GetQueueDetail to reuse cached connection addresses (calls=%d), got %d", callsAfterGetConns, listConnCalls)
+	}
+
+	// 3. Force cache expiry and call GetQueueDetail -> must NOT overwrite GetConnectionsMeta
+	client.connAddrCacheMu.Lock()
+	client.connAddrCacheAt = time.Now().Add(-10 * time.Second)
+	client.connAddrCacheMu.Unlock()
+	client.setConnectionsMeta(9999, true, "custom-preserved-warning")
+
+	if _, err := client.GetQueueDetail("Q1"); err != nil {
+		t.Fatalf("GetQueueDetail after cache expiry failed: %v", err)
+	}
+	total2, trunc2, warn2, known2 := client.GetConnectionsMeta()
+	if !known2 || total2 != 9999 || !trunc2 || warn2 != "custom-preserved-warning" {
+		t.Errorf("GetQueueDetail overwrote GetConnectionsMeta: got (%d, %v, %q, known=%v)", total2, trunc2, warn2, known2)
+	}
+}
+
+func TestArtemisJolokiaClient_SendMessageViaJolokia_EmptyCredentialsPassNil(t *testing.T) {
+	var capturedArgs []interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "read" {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"Q1\",subcomponent=queues,routing-type=\"anycast\",queue=\"Q1\"":{"Name":"Q1"}}}`))
+			return
+		}
+		if req.Type == "exec" && strings.HasPrefix(req.Operation, "sendMessage(") {
+			capturedArgs = req.Arguments
+			_, _ = w.Write([]byte(`{"status":200,"value":"ok"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":404,"error":"unexpected"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{
+		Host:       "127.0.0.1",
+		BrokerType: "artemis",
+		JolokiaURL: server.URL,
+	})
+	if err := client.SendMessageViaJolokia("Q1", "ANYCAST", "hello", nil); err != nil {
+		t.Fatalf("SendMessageViaJolokia failed: %v", err)
+	}
+	if len(capturedArgs) != 6 {
+		t.Fatalf("expected 6 args, got %d", len(capturedArgs))
+	}
+	if capturedArgs[4] != nil || capturedArgs[5] != nil {
+		t.Errorf("expected nil user/password args when credentials empty, got (%#v, %#v)", capturedArgs[4], capturedArgs[5])
+	}
+}
+
+func TestArtemisJolokiaClient_MapJolokiaBrowseMessage_RealBrokerBytesMessageFixture(t *testing.T) {
+	// Real Artemis 2.55.0 browse() payload for a go-stomp BytesMessage (type=4, BodyPreview, StringProperties.JMSCorrelationID)
+	rawJSON := `{
+		"address": "AMQCLI.TEST.Q",
+		"messageID": "25773437279",
+		"priority": 4,
+		"type": 4,
+		"userID": "",
+		"redelivered": false,
+		"durable": true,
+		"expiration": 0,
+		"StringProperties": {
+			"content-length": "12",
+			"destination": "/queue/AMQCLI.TEST.Q",
+			"JMSCorrelationID": "corr-b",
+			"_AMQ_CONTENT_TYPE": "text/plain"
+		},
+		"BodyPreview": [98, 121, 116, 101, 115, 45, 98, 111, 100, 121, 45, 49],
+		"timestamp": 1796015968619
+	}`
+	var item map[string]interface{}
+	if err := json.Unmarshal([]byte(rawJSON), &item); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	msg := mapJolokiaBrowseMessage(item)
+	if msg.Body != "bytes-body-1" {
+		t.Errorf("Body = %q, want %q", msg.Body, "bytes-body-1")
+	}
+	if msg.CorrelationID != "corr-b" {
+		t.Errorf("CorrelationID = %q, want %q", msg.CorrelationID, "corr-b")
+	}
+	if msg.MessageID != "25773437279" || msg.Priority != 4 {
+		t.Errorf("unexpected metadata: %+v", msg)
+	}
+
+	// Signed Java byte values (-128..127) for UTF-8 multibyte text ("한글")
+	koreanBytes := []byte("한글")
+	signedArr := make([]interface{}, len(koreanBytes))
+	for i, b := range koreanBytes {
+		signedArr[i] = float64(int8(b))
+	}
+	if got := decodeJolokiaBodyPreview(signedArr); got != "한글" {
+		t.Errorf("signed Java byte BodyPreview = %q, want %q", got, "한글")
+	}
+
+	// Truncation guard at 64 KiB
+	oversized := make([]interface{}, maxJolokiaBrowseBodyBytes+16)
+	for i := range oversized {
+		oversized[i] = float64('a')
+	}
+	gotTrunc := decodeJolokiaBodyPreview(oversized)
+	if !strings.HasSuffix(gotTrunc, "... (truncated)") {
+		t.Errorf("expected truncation suffix for >64KiB BodyPreview, len=%d", len(gotTrunc))
+	}
+}
+
+func TestArtemisJolokiaClient_MoveAndCopyMessage_RealArtemisSignatures(t *testing.T) {
+	var opsCalled []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "read" {
+			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"SRC.Q\",subcomponent=queues,routing-type=\"anycast\",queue=\"SRC.Q\"":{"Name":"SRC.Q"}}}`))
+			return
+		}
+		if req.Type == "exec" {
+			opsCalled = append(opsCalled, req.Operation)
+			switch req.Operation {
+			case "moveMessage(long,java.lang.String)":
+				id := parseValInt64(req.Arguments[0])
+				if id == 1001 {
+					_, _ = w.Write([]byte(`{"status":200,"value":true}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":200,"value":false}`))
+				return
+			case "moveMessages(java.lang.String,java.lang.String)":
+				filter, _ := req.Arguments[0].(string)
+				if strings.Contains(filter, "ID:matched") {
+					_, _ = w.Write([]byte(`{"status":200,"value":1}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":200,"value":0}`))
+				return
+			case "copyMessage(long,java.lang.String)":
+				id := parseValInt64(req.Arguments[0])
+				if id == 2001 {
+					_, _ = w.Write([]byte(`{"status":200,"value":true}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":200,"value":false}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":400,"error":"No operation found"}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	if err := client.MoveMessage("SRC.Q", "1001", "DEST.Q"); err != nil {
+		t.Fatalf("MoveMessage(1001) failed: %v", err)
+	}
+	if err := client.MoveMessage("SRC.Q", "9999", "DEST.Q"); err == nil {
+		t.Errorf("MoveMessage(9999 -> false) expected error, got nil")
+	}
+	if err := client.MoveMessage("SRC.Q", "ID:matched", "DEST.Q"); err != nil {
+		t.Fatalf("MoveMessage(ID:matched) failed: %v", err)
+	}
+	if err := client.MoveMessage("SRC.Q", "ID:zero-match", "DEST.Q"); err == nil {
+		t.Errorf("MoveMessage(0 matched) expected error, got nil")
+	}
+	if err := client.CopyMessage("SRC.Q", "2001", "DEST.Q"); err != nil {
+		t.Fatalf("CopyMessage(2001) failed: %v", err)
+	}
+	if err := client.CopyMessage("SRC.Q", "2999", "DEST.Q"); err == nil {
+		t.Errorf("CopyMessage(2999 -> false) expected error, got nil")
+	}
+	if err := client.CopyMessage("SRC.Q", "ID:non-numeric", "DEST.Q"); err == nil {
+		t.Errorf("CopyMessage(non-numeric) expected error, got nil")
+	}
+	_ = opsCalled
+}
+
+func TestArtemisJolokiaClient_AcceptorAndJMXAttributes(t *testing.T) {
+	var execMBean, execOp string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		switch req.Type {
+		case "search":
+			if strings.Contains(req.Mbean, "component=acceptors") {
+				_, _ = w.Write([]byte(`{"status":200,"value":["org.apache.activemq.artemis:broker=\"0.0.0.0\",component=acceptors,name=\"amqp\"","org.apache.activemq.artemis:broker=\"0.0.0.0\",component=acceptors,name=\"stomp\""]}`))
+				return
+			}
+		case "list":
+			if strings.Contains(req.Path, "component=acceptors") {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"op":{"reload":{"args":[],"ret":"void","desc":"Reload acceptor"},"start":{"args":[],"ret":"void","desc":"Start acceptor"},"stop":{"args":[],"ret":"void","desc":"Stop acceptor"}}}}`))
+				return
+			}
+		case "exec":
+			execMBean = req.Mbean
+			execOp = req.Operation
+			_, _ = w.Write([]byte(`{"status":200,"value":null}`))
+			return
+		case "read":
+			if req.Attribute == "Version" && req.Mbean == "org.apache.activemq.artemis:broker=*" {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\"":{"Version":"2.55.0"}}}`))
+				return
+			}
+			if req.Attribute == "" && req.Mbean == `org.apache.activemq.artemis:broker="0.0.0.0"` {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"GlobalMaxSize":1073741824,"JournalType":"ASYNCIO","MessageCounterSamplePeriod":10000,"SecurityEnabled":true,"NullAttr":null}}`))
+				return
+			}
+			if req.Attribute == "" && strings.Contains(req.Mbean, `component=acceptors,name="stomp"`) {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"FactoryClassName":"NettyAcceptorFactory","Name":"stomp","Started":true,"Parameters":{"port":"6161"}}}`))
+				return
+			}
+			if strings.Contains(req.Mbean, "broker=*,component=addresses,address=") {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"ORDERS\"":{"Address":"ORDERS"}}}`))
+				return
+			}
+			if req.Attribute == "" && strings.Contains(req.Mbean, `broker="0.0.0.0",component=addresses,address="ORDERS"`) {
+				_, _ = w.Write([]byte(`{"status":200,"value":{"Address":"ORDERS","Paused":false,"RoutedMessageCount":12}}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":200,"value":{}}`))
+	}))
+	defer server.Close()
+
+	client := NewArtemisJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "artemis", JolokiaURL: server.URL})
+
+	// 1. Acceptor operations list & execute
+	ops, err := client.ListJMXOperations("acceptor", "stomp", "")
+	if err != nil {
+		t.Fatalf("ListJMXOperations(acceptor, stomp) failed: %v", err)
+	}
+	if len(ops) != 3 {
+		t.Fatalf("expected 3 acceptor ops, got %d: %+v", len(ops), ops)
+	}
+	if _, err := client.ExecuteJMXOperation("acceptor", "stomp", "", "reload()", nil); err != nil {
+		t.Fatalf("ExecuteJMXOperation(acceptor, stomp, reload) failed: %v", err)
+	}
+	if !strings.Contains(execMBean, `component=acceptors,name="stomp"`) || execOp != "reload()" {
+		t.Fatalf("unexpected exec target: mbean=%q op=%q", execMBean, execOp)
+	}
+	if _, err := client.ListJMXOperations("acceptor", "missing-acc", ""); err == nil {
+		t.Errorf("expected error for nonexistent acceptor")
+	}
+
+	// 2. GetJMXAttributes for broker (full attributes + writable flag + int formatting)
+	brokerAttrs, err := client.GetJMXAttributes("broker", "", "")
+	if err != nil {
+		t.Fatalf("GetJMXAttributes(broker) failed: %v", err)
+	}
+	byName := map[string]domain.JMXAttribute{}
+	for _, a := range brokerAttrs {
+		byName[a.Name] = a
+	}
+	if byName["GlobalMaxSize"].Value != "1073741824" || byName["GlobalMaxSize"].Writable {
+		t.Errorf("unexpected GlobalMaxSize attr: %+v", byName["GlobalMaxSize"])
+	}
+	if byName["MessageCounterSamplePeriod"].Value != "10000" || !byName["MessageCounterSamplePeriod"].Writable {
+		t.Errorf("unexpected MessageCounterSamplePeriod attr: %+v", byName["MessageCounterSamplePeriod"])
+	}
+	if byName["NullAttr"].Value != "-" {
+		t.Errorf("expected nil attr formatted as '-', got %q", byName["NullAttr"].Value)
+	}
+
+	// 3. GetJMXAttributes for acceptor & address
+	accAttrs, err := client.GetJMXAttributes("acceptor", "stomp", "")
+	if err != nil || len(accAttrs) != 4 {
+		t.Fatalf("GetJMXAttributes(acceptor, stomp) = (%d, %v), want 4 attrs", len(accAttrs), err)
+	}
+	addrAttrs, err := client.GetJMXAttributes("address", "ORDERS", "")
+	if err != nil || len(addrAttrs) != 3 {
+		t.Fatalf("GetJMXAttributes(address, ORDERS) = (%d, %v), want 3 attrs", len(addrAttrs), err)
+	}
+
+	// 4. Classic client rejects GetJMXAttributes and acceptor target with domain.ErrUnsupported
+	classic := NewJolokiaClient(config.ActiveMQConfig{Host: "127.0.0.1", BrokerType: "classic", JolokiaURL: server.URL})
+	if _, err := classic.GetJMXAttributes("broker", "", ""); !errors.Is(err, domain.ErrUnsupported) {
+		t.Errorf("classic GetJMXAttributes expected ErrUnsupported, got %v", err)
+	}
+	if _, err := classic.ListJMXOperations("acceptor", "stomp", ""); !errors.Is(err, domain.ErrUnsupported) {
+		t.Errorf("classic ListJMXOperations(acceptor) expected ErrUnsupported, got %v", err)
+	}
+
+	// 5. Concrete MBean attribute map whose key contains ':' must NOT be misidentified as a wildcard response.
+	colonPayload := []byte(`{"status":200,"value":{"ns:CustomMap":{"k":"v"}}}`)
+	parsed, err := parseJolokiaReadAttrMap(colonPayload, `org.apache.activemq.artemis:broker="0.0.0.0"`)
+	if err != nil {
+		t.Fatalf("parseJolokiaReadAttrMap(concrete colon key): %v", err)
+	}
+	if _, ok := parsed["ns:CustomMap"]; !ok {
+		t.Fatalf("concrete attribute 'ns:CustomMap' was mistakenly unwrapped as wildcard: %+v", parsed)
 	}
 }

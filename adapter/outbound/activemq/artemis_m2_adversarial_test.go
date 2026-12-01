@@ -12,8 +12,9 @@ import (
 )
 
 // TestAdversarial_NonExistentQueueOperations verifies that Pause, Resume, and Reset
-// on a non-existent queue return a descriptive error and do not panic or silently succeed.
+// on a non-existent queue fail closed at MBean lookup and never exec a guessed MBean.
 func TestAdversarial_NonExistentQueueOperations(t *testing.T) {
+	execCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req JolokiaRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -30,7 +31,7 @@ func TestAdversarial_NonExistentQueueOperations(t *testing.T) {
 		}
 
 		if req.Type == "exec" {
-			// Broker returns 404 for non-existent MBean execution
+			execCalled = true
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"status": 404,
@@ -53,8 +54,8 @@ func TestAdversarial_NonExistentQueueOperations(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Expected error pausing non-existent queue, got nil")
 	}
-	if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "InstanceNotFoundException") {
-		t.Errorf("Expected 404/InstanceNotFoundException in error, got: %v", err)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' in error, got: %v", err)
 	}
 
 	// 2. ResumeQueue on non-existent queue
@@ -62,8 +63,8 @@ func TestAdversarial_NonExistentQueueOperations(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Expected error resuming non-existent queue, got nil")
 	}
-	if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "InstanceNotFoundException") {
-		t.Errorf("Expected 404/InstanceNotFoundException in error, got: %v", err)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' in error, got: %v", err)
 	}
 
 	// 3. ResetQueueMessageCounter on non-existent queue
@@ -71,14 +72,19 @@ func TestAdversarial_NonExistentQueueOperations(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Expected error resetting counter on non-existent queue, got nil")
 	}
-	if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "InstanceNotFoundException") {
-		t.Errorf("Expected 404/InstanceNotFoundException in error, got: %v", err)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' in error, got: %v", err)
+	}
+
+	if execCalled {
+		t.Errorf("Zero-Fake violation: exec should not be called when queue MBean lookup returns empty")
 	}
 }
 
 // TestAdversarial_NonExistentAddressOperations verifies that PauseAddress and ResumeAddress
-// on a non-existent address return an error.
+// on a non-existent address fail closed at MBean lookup and never exec a guessed MBean.
 func TestAdversarial_NonExistentAddressOperations(t *testing.T) {
+	execCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req JolokiaRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -94,6 +100,7 @@ func TestAdversarial_NonExistentAddressOperations(t *testing.T) {
 		}
 
 		if req.Type == "exec" {
+			execCalled = true
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"status": 404,
@@ -116,8 +123,8 @@ func TestAdversarial_NonExistentAddressOperations(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Expected error pausing non-existent address, got nil")
 	}
-	if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "InstanceNotFoundException") {
-		t.Errorf("Expected 404/InstanceNotFoundException in error, got: %v", err)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' in error, got: %v", err)
 	}
 
 	// 2. ResumeAddress on non-existent address
@@ -125,8 +132,12 @@ func TestAdversarial_NonExistentAddressOperations(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Expected error resuming non-existent address, got nil")
 	}
-	if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "InstanceNotFoundException") {
-		t.Errorf("Expected 404/InstanceNotFoundException in error, got: %v", err)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' in error, got: %v", err)
+	}
+
+	if execCalled {
+		t.Errorf("Zero-Fake violation: exec should not be called when address MBean lookup returns empty")
 	}
 }
 
@@ -232,7 +243,7 @@ func TestAdversarial_AlreadyPausedIdempotency(t *testing.T) {
 }
 
 // TestAdversarial_SpecialCharacterAndBoundaryNames verifies handling of queues and addresses
-// with unusual names (dots, slashes, spaces, colons).
+// with unusual names (dots, slashes, spaces, colons) and fail-closed on empty name.
 func TestAdversarial_SpecialCharacterAndBoundaryNames(t *testing.T) {
 	specialNames := []string{
 		"my.app.queue.v1",
@@ -240,7 +251,6 @@ func TestAdversarial_SpecialCharacterAndBoundaryNames(t *testing.T) {
 		"queue with spaces",
 		"addr::sub::queue",
 		"hyphen-and_underscore",
-		"",
 	}
 
 	capturedMBeans := make([]string, 0)
@@ -250,13 +260,36 @@ func TestAdversarial_SpecialCharacterAndBoundaryNames(t *testing.T) {
 		var req JolokiaRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
+		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "read" {
+			// Resolve real MBean for non-empty names; return empty for empty name ""
+			if strings.Contains(req.Mbean, `queue=""`) || strings.Contains(req.Mbean, `address=""`) || strings.HasSuffix(req.Mbean, "queue=") || strings.HasSuffix(req.Mbean, "address=") {
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status": 200,
+					"value":  map[string]interface{}{},
+				})
+				return
+			}
+			// Echo a concrete MBean matching the requested pattern
+			concrete := strings.Replace(req.Mbean, "broker=*", `broker="b1"`, 1)
+			concrete = strings.Replace(concrete, "address=*,", `address="resolved",`, 1)
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": 200,
+				"value": map[string]interface{}{
+					concrete: map[string]interface{}{},
+				},
+			})
+			return
+		}
+
 		mu.Lock()
 		if req.Type == "exec" {
 			capturedMBeans = append(capturedMBeans, req.Mbean)
 		}
 		mu.Unlock()
 
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": 200,
@@ -284,6 +317,17 @@ func TestAdversarial_SpecialCharacterAndBoundaryNames(t *testing.T) {
 		}
 	}
 
+	// Empty name must fail closed without executing against guessed MBean
+	if err := client.PauseQueue("", "ANYCAST"); err == nil {
+		t.Errorf("Expected error for empty queue name in PauseQueue")
+	}
+	if err := client.PauseAddress(""); err == nil {
+		t.Errorf("Expected error for empty address name in PauseAddress")
+	}
+	if err := client.ResetQueueMessageCounter("", "ANYCAST"); err == nil {
+		t.Errorf("Expected error for empty queue name in ResetQueueMessageCounter")
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	if len(capturedMBeans) != len(specialNames)*3 {
@@ -306,6 +350,26 @@ func TestAdversarial_ConcurrentOperationalStress(t *testing.T) {
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
+		if req.Type == "read" {
+			w.WriteHeader(http.StatusOK)
+			if strings.Contains(req.Mbean, "subcomponent=queues") {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status": 200,
+					"value": map[string]interface{}{
+						`org.apache.activemq.artemis:broker="b1",component=addresses,address="CONCURRENT.QUEUE",subcomponent=queues,routing-type="anycast",queue="CONCURRENT.QUEUE"`: map[string]interface{}{},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": 200,
+				"value": map[string]interface{}{
+					`org.apache.activemq.artemis:broker="b1",component=addresses,address="CONCURRENT.QUEUE"`: map[string]interface{}{},
+				},
+			})
+			return
+		}
+
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": 200,

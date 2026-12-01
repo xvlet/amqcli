@@ -194,6 +194,7 @@ func TestPhase2_PagingBadgeAndQueueInfo(t *testing.T) {
 			queueDetail: &domain.QueueDetail{
 				Name:            "HEAVY.Q",
 				QueueSize:       50000,
+				Paging:          true,
 				ScheduledCount:  120,
 				DeliveringCount: 45,
 				MessagesKilled:  3,

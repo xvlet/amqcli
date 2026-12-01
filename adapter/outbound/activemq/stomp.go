@@ -2,10 +2,8 @@ package activemq
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/xvlet/amqcli/config"
@@ -14,18 +12,6 @@ import (
 	"github.com/go-stomp/stomp/v3"
 	"github.com/go-stomp/stomp/v3/frame"
 )
-
-var msgSeqNum int64
-
-func generateActiveMQMessageID() string {
-	hostname, _ := os.Hostname()
-	if hostname == "" {
-		hostname = "localhost"
-	}
-	seq := atomic.AddInt64(&msgSeqNum, 1)
-	// ActiveMQ default format: ID:<hostname>-<port>-<timestamp>-<connection_id>:<session_id>:<producer_id>:<sequence_number>
-	return fmt.Sprintf("ID:%s-12345-%d-1:1:1:%d", hostname, time.Now().UnixMilli(), seq)
-}
 
 type StompClient struct {
 	url            string
@@ -74,19 +60,41 @@ func (s *StompClient) connect() (*stomp.Conn, error) {
 		stomp.ConnOpt.HeartBeat(10*time.Second, 10*time.Second),
 		stomp.ConnOpt.MsgSendTimeout(5 * time.Second),
 	}
-	return stomp.Dial("tcp", s.url, opts...)
+	conn, err := stomp.Dial("tcp", s.url, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
+	}
+	return conn, nil
 }
 
-func buildSendOpts(correlationID string, msgID string, ttl time.Duration, headers ...map[string]string) []func(*frame.Frame) error {
-	opts := []func(*frame.Frame) error{
-		stomp.SendOpt.Header("JMSCorrelationID", correlationID),
-		stomp.SendOpt.Header("correlation-id", correlationID),
-		stomp.SendOpt.Header("message-id", msgID),
-		stomp.SendOpt.Header("persistent", "true"),
+func buildSendOpts(correlationID string, ttl time.Duration, headers ...map[string]string) []func(*frame.Frame) error {
+	var opts []func(*frame.Frame) error
+
+	if correlationID != "" {
+		opts = append(opts,
+			stomp.SendOpt.Header("JMSCorrelationID", correlationID),
+			stomp.SendOpt.Header("correlation-id", correlationID),
+		)
+	}
+
+	hasPersistent := false
+	if len(headers) > 0 && headers[0] != nil {
+		for k := range headers[0] {
+			if strings.EqualFold(k, "persistent") {
+				hasPersistent = true
+				break
+			}
+		}
+	}
+	if !hasPersistent {
+		opts = append(opts, stomp.SendOpt.Header("persistent", "true"))
 	}
 
 	if len(headers) > 0 && headers[0] != nil {
 		for k, v := range headers[0] {
+			if k == "" {
+				continue
+			}
 			opts = append(opts, stomp.SendOpt.Header(k, v))
 		}
 	}
@@ -110,8 +118,7 @@ func (s *StompClient) SendMessageWithHeaders(queueName string, correlationID str
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	msgID := generateActiveMQMessageID()
-	opts := buildSendOpts(correlationID, msgID, ttl, headers)
+	opts := buildSendOpts(correlationID, ttl, headers)
 
 	return conn.Send("/queue/"+queueName, "text/plain", []byte(body), opts...)
 }
@@ -127,8 +134,7 @@ func (s *StompClient) SendTopicMessageWithHeaders(topicName string, correlationI
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	msgID := generateActiveMQMessageID()
-	opts := buildSendOpts(correlationID, msgID, ttl, headers)
+	opts := buildSendOpts(correlationID, ttl, headers)
 
 	dest := topicName
 	if !strings.HasPrefix(dest, "/topic/") {
@@ -171,42 +177,53 @@ func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, sel
 Loop:
 	for limit <= 0 || count < limit {
 		select {
-		case msg := <-sub.C:
-			if msg == nil || msg.Err != nil {
+		case msg, ok := <-sub.C:
+			if !ok || msg == nil {
+				break Loop
+			}
+			if msg.Err != nil {
+				return nil, fmt.Errorf("stomp browse error: %w", msg.Err)
+			}
+
+			// ActiveMQ STOMP browser emits a sentinel frame with header browser:end when finished.
+			if msg.Header != nil && msg.Header.Get("browser") == "end" {
 				break Loop
 			}
 
 			m := domain.Message{
-				MessageID:     msg.Header.Get("message-id"),
-				CorrelationID: msg.Header.Get("correlation-id"),
-				Persistence:   msg.Header.Get("persistent"),
-				Body:          string(msg.Body),
-				Properties:    make(map[string]string),
+				Body:       string(msg.Body),
+				Properties: make(map[string]string),
 			}
 
-			// Priority
-			if pStr := msg.Header.Get("priority"); pStr != "" {
-				if p, err := strconv.Atoi(pStr); err == nil {
-					m.Priority = p
+			if msg.Header != nil {
+				m.MessageID = msg.Header.Get("message-id")
+				m.CorrelationID = msg.Header.Get("correlation-id")
+				m.Persistence = msg.Header.Get("persistent")
+				m.ReplyTo = msg.Header.Get("reply-to")
+				m.Type = msg.Header.Get("type")
+				m.Redelivered = strings.EqualFold(msg.Header.Get("redelivered"), "true")
+
+				// Priority
+				if pStr := msg.Header.Get("priority"); pStr != "" {
+					if p, err := strconv.Atoi(pStr); err == nil {
+						m.Priority = p
+					}
+				}
+
+				// Timestamp (ActiveMQ stomp uses 'timestamp' header in ms)
+				if tsStr := msg.Header.Get("timestamp"); tsStr != "" {
+					if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+						m.Timestamp = time.UnixMilli(ts)
+					}
+				}
+
+				// Map all headers to properties for metadata view
+				for i := 0; i < msg.Header.Len(); i++ {
+					k, v := msg.Header.GetAt(i)
+					m.Properties[k] = v
 				}
 			}
 
-			// Timestamp (ActiveMQ stomp uses 'timestamp' header in ms)
-			if tsStr := msg.Header.Get("timestamp"); tsStr != "" {
-				if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
-					m.Timestamp = time.UnixMilli(ts)
-				}
-			}
-
-			// Map all headers to properties for metadata view
-			for i := 0; i < msg.Header.Len(); i++ {
-				k, v := msg.Header.GetAt(i)
-				m.Properties[k] = v
-			}
-
-			if len(strings.TrimSpace(m.MessageID)) < 5 {
-				continue
-			}
 			messages = append(messages, m)
 			count++
 			// Reset timer on each message, wait up to receiveTimeout for next message
@@ -255,21 +272,23 @@ func (s *StompClient) DeleteMessagesBySelector(queueName string, selector string
 
 	for {
 		select {
-		case msg := <-sub.C:
-			if msg != nil && msg.Err == nil {
-				if ackErr := conn.Ack(msg); ackErr != nil {
-					return ackErr
-				}
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(s.deleteTimeout)
-			} else {
+		case msg, ok := <-sub.C:
+			if !ok || msg == nil {
 				return nil
 			}
+			if msg.Err != nil {
+				return fmt.Errorf("stomp delete error: %w", msg.Err)
+			}
+			if ackErr := conn.Ack(msg); ackErr != nil {
+				return ackErr
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(s.deleteTimeout)
 		case <-timer.C:
 			return nil
 		}

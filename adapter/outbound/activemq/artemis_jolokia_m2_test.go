@@ -179,15 +179,15 @@ func TestArtemisJolokiaClient_M2Operations_ErrorHandling(t *testing.T) {
 	}
 }
 
-func TestArtemisJolokiaClient_M2Operations_AddressLookupFallback(t *testing.T) {
-	var receivedMBean string
+func TestArtemisJolokiaClient_M2Operations_AddressLookupNotFoundFailsClosed(t *testing.T) {
+	execCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req JolokiaRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
 		w.Header().Set("Content-Type", "application/json")
 		if req.Type == "read" {
-			// Return empty value to trigger fallback template
+			// Return empty value -> Zero-Fake Policy must fail closed instead of fabricating a guessed MBean
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"status": 200,
@@ -197,7 +197,7 @@ func TestArtemisJolokiaClient_M2Operations_AddressLookupFallback(t *testing.T) {
 		}
 
 		if req.Type == "exec" {
-			receivedMBean = req.Mbean
+			execCalled = true
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"status": 200,
@@ -215,11 +215,14 @@ func TestArtemisJolokiaClient_M2Operations_AddressLookupFallback(t *testing.T) {
 	}
 	client := NewArtemisJolokiaClient(cfg)
 
-	if err := client.PauseAddress("CUSTOM.ADDR"); err != nil {
-		t.Fatalf("PauseAddress failed on fallback: %v", err)
+	err := client.PauseAddress("CUSTOM.ADDR")
+	if err == nil {
+		t.Fatalf("Expected error from PauseAddress when address MBean is not found, got nil")
 	}
-
-	if !strings.Contains(receivedMBean, "component=addresses") || !strings.Contains(receivedMBean, "CUSTOM.ADDR") {
-		t.Errorf("Expected address MBean pattern in fallback, got %q", receivedMBean)
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected 'not found' error, got %v", err)
+	}
+	if execCalled {
+		t.Errorf("Zero-Fake violation: exec must NOT be invoked against a guessed MBean")
 	}
 }

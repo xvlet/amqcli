@@ -206,11 +206,15 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("NaN and Inf values sanitized safely", func(t *testing.T) {
+	t.Run("NaN and Inf values filtered safely without faking zeros", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.TrueColor)
 		out := stripANSI(RenderSparkline([]float64{math.NaN(), math.Inf(1), 10, math.Inf(-1)}, 4))
-		if len([]rune(out)) != 4 {
-			t.Errorf("expected 4 runes for NaN/Inf input, got %d (%q)", len([]rune(out)), out)
+		if len([]rune(out)) != 1 {
+			t.Errorf("expected 1 rune (only finite value 10) for NaN/Inf input, got %d (%q)", len([]rune(out)), out)
+		}
+		allInvalid := stripANSI(RenderSparkline([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}, 4))
+		if allInvalid != "····" {
+			t.Errorf("expected empty placeholder '····' for all-NaN/Inf input, got %q", allInvalid)
 		}
 	})
 }
@@ -960,10 +964,14 @@ func TestFormatJMXOperationSignature_AndOverloadedExecution(t *testing.T) {
 		t.Errorf("expected readable result title 'countMessages(priority>4)', got %q", app.jmxOpResultTitle)
 	}
 
-	// Close overlay, move to pause(), execute
+	// Close overlay, move to pause() (mutating 0-arg op requires explicit 'y' confirmation), confirm & execute
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.(*ArtemisAppModel).jmxOpConfirmPending {
+		t.Fatalf("expected mutating 0-arg pause() to prompt for confirmation")
+	}
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	app = drainSubTabCmd(m.(*ArtemisAppModel), cmd)
 
 	if len(uc.execOpsCalls) != 2 || uc.execOpsCalls[1].operation != "pause()" {

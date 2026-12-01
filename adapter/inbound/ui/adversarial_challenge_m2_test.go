@@ -748,9 +748,9 @@ func TestAdversarialChallenge_ReadOnly_Artemis_CompleteMatrix(t *testing.T) {
 	artemisModel = m.(*ArtemisAppModel)
 
 	// -------------------------------------------------------------------------
-	// A. Queue List (artemisStateList): 'c', 'C', 's', 'S', 'p', 'P', 'd', 'D'
+	// A. Queue List (artemisStateList): 'c', 'C', 'S', 'p', 'P', 'd', 'D', 'E' ('s' is column sort)
 	// -------------------------------------------------------------------------
-	queueKeys := []string{"c", "C", "s", "S", "p", "P", "d", "D"}
+	queueKeys := []string{"c", "C", "S", "p", "P", "d", "D", "E"}
 	for _, k := range queueKeys {
 		artemisModel.err = nil
 		m, cmd := artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})

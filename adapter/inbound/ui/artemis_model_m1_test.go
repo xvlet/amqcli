@@ -173,6 +173,7 @@ func TestJMXDiagnosticsAttributes_DynamicDataBinding(t *testing.T) {
 	}
 	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	model.brokerInfo = "Artemis/2.33.0"
+	model.brokerStatsValid = true
 	model.brokerStats = domain.BrokerStats{
 		NodeID:     "artemis-custom-uuid-42",
 		BrokerName: "artemis-prod-broker",
@@ -212,6 +213,7 @@ func TestJMXDiagnosticsAttributes_StandbyBroker(t *testing.T) {
 		brokerType: "artemis",
 	}
 	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	model.brokerStatsValid = true
 	model.brokerStats = domain.BrokerStats{
 		NodeID:     "standby-uuid-99",
 		BrokerName: "standby-node",
@@ -233,27 +235,30 @@ func TestJMXDiagnosticsAttributes_StandbyBroker(t *testing.T) {
 	}
 }
 
-// TestJMXDiagnosticsAttributes_DefaultFallback verifies graceful defaults when brokerStats
-// has not been populated yet.
+// TestJMXDiagnosticsAttributes_DefaultFallback verifies Zero-Fake placeholders ("-")
+// when brokerStats has not been populated yet.
 func TestJMXDiagnosticsAttributes_DefaultFallback(t *testing.T) {
 	uc := &mockAdaptiveE2EUseCase{
 		brokerType: "artemis",
 	}
 	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
-	model.brokerStats = domain.BrokerStats{} // zero value
+	model.brokerStats = domain.BrokerStats{} // zero value, brokerStatsValid == false
 
 	rendered := model.renderJMXDiagnosticsAttributes(120)
 
 	expectedSubstrings := []string{
-		"Active", "true",
-		"Name", "default",
+		"Active", "-",
+		"Name", "-",
 		"NodeID", "-",
-		`org.apache.activemq.artemis:broker="default"`,
+		`org.apache.activemq.artemis:broker="-"`,
 	}
 	for _, expected := range expectedSubstrings {
 		if !strings.Contains(rendered, expected) {
 			t.Errorf("Expected default diagnostics to contain %q, but got:\n%s", expected, rendered)
 		}
+	}
+	if strings.Contains(rendered, `broker="default"`) {
+		t.Errorf("Expected no fabricated default broker name when unpopulated, got:\n%s", rendered)
 	}
 }
 

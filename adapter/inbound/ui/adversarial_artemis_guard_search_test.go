@@ -71,15 +71,15 @@ func TestAdversarial_ArtemisModalGuarding_CreateQueue(t *testing.T) {
 		}
 	}
 
-	// Verify all characters were captured as input text in the form
+	// Verify all characters were captured as input text in the extended Create Queue form
 	expectedTyped := "1234qQrRoO"
-	vals := artemisModel.popupForm.GetValues()
-	if len(vals) == 0 || vals[0] != expectedTyped {
-		t.Fatalf("Create Queue input value mismatch: expected %q, got %v", expectedTyped, vals)
+	gotName := artemisModel.createQueueForm.queueNameInput.Value()
+	if gotName != expectedTyped {
+		t.Fatalf("Create Queue input value mismatch: expected %q, got %q", expectedTyped, gotName)
 	}
 
-	// Tab to OK and press Enter to verify full creation workflow
-	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Press Enter (jump to OK) and Enter (submit) to verify full creation workflow
+	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	artemisModel = m.(*ArtemisAppModel)
 	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	artemisModel = m.(*ArtemisAppModel)
@@ -110,8 +110,8 @@ func TestAdversarial_ArtemisModalGuarding_SendToQueue(t *testing.T) {
 	m, _ = m.Update(uc.queues)
 	artemisModel := m.(*ArtemisAppModel)
 
-	// Press 's' to open Send modal
-	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// Press 'S' to open Send modal ('s' lowercase is column sort)
+	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	artemisModel = m.(*ArtemisAppModel)
 	if artemisModel.currentState != artemisStateSendTo {
 		t.Fatalf("Expected artemisStateSendTo, got %v", artemisModel.currentState)

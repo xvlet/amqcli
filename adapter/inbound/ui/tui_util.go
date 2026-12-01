@@ -26,9 +26,15 @@ type (
 )
 
 func formatFDStats(openFD, maxFD int64) string {
+	if maxFD == -1 {
+		if openFD >= 0 {
+			return fmt.Sprintf("FDs: %s (No OS limit)", formatWithCommas(openFD))
+		}
+		return "FDs: -"
+	}
 	if maxFD <= 0 {
 		if openFD > 0 {
-			return fmt.Sprintf("FDs: %s (No OS limit)", formatWithCommas(openFD))
+			return fmt.Sprintf("FDs: %s (limit N/A)", formatWithCommas(openFD))
 		}
 		return "FDs: -"
 	}
@@ -37,9 +43,15 @@ func formatFDStats(openFD, maxFD int64) string {
 }
 
 func formatHeapStats(used, max int64) string {
+	if max == -1 {
+		if used >= 0 {
+			return fmt.Sprintf("Heap: %s / No Limit", formatBytes(used))
+		}
+		return "Heap: -"
+	}
 	if max <= 0 {
 		if used > 0 {
-			return fmt.Sprintf("Heap: %s", formatBytes(used))
+			return fmt.Sprintf("Heap: %s / N/A", formatBytes(used))
 		}
 		return "Heap: -"
 	}
@@ -71,16 +83,47 @@ func renderProgressBar(pct float64, barW int) string {
 	if barW < 4 {
 		return ""
 	}
-	if math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
 
 	innerW := barW - 2 // Space inside '[' and ']'
 	if innerW < 1 {
 		innerW = 1
+	}
+
+	isASCII := lipgloss.ColorProfile() == termenv.Ascii
+	fillChar := "█"
+	emptyChar := "░"
+	if isASCII {
+		fillChar = "#"
+		emptyChar = "-"
+	}
+
+	emptyStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
+	bracketStyle := lipgloss.NewStyle().Foreground(AppTheme.Border)
+
+	if math.IsNaN(pct) || math.IsInf(pct, 0) {
+		var inner string
+		switch {
+		case innerW >= 5:
+			const lbl = " N/A "
+			leftPad := (innerW - len(lbl)) / 2
+			rightPad := innerW - len(lbl) - leftPad
+			inner = strings.Repeat(emptyChar, leftPad) + lbl + strings.Repeat(emptyChar, rightPad)
+		case innerW >= 3:
+			const lbl = "N/A"
+			leftPad := (innerW - len(lbl)) / 2
+			rightPad := innerW - len(lbl) - leftPad
+			inner = strings.Repeat(emptyChar, leftPad) + lbl + strings.Repeat(emptyChar, rightPad)
+		default:
+			inner = strings.Repeat(emptyChar, innerW)
+		}
+		return bracketStyle.Render("[") + emptyStyle.Render(inner) + bracketStyle.Render("]")
+	}
+
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
 	}
 
 	filled := int(math.Round((pct / 100.0) * float64(innerW)))
@@ -92,14 +135,6 @@ func renderProgressBar(pct float64, barW int) string {
 	}
 	empty := innerW - filled
 
-	isASCII := lipgloss.ColorProfile() == termenv.Ascii
-	fillChar := "█"
-	emptyChar := "░"
-	if isASCII {
-		fillChar = "#"
-		emptyChar = "-"
-	}
-
 	var fillStyle lipgloss.Style
 	if pct >= 90.0 {
 		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Error)
@@ -108,9 +143,6 @@ func renderProgressBar(pct float64, barW int) string {
 	} else {
 		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Success)
 	}
-
-	emptyStyle := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
-	bracketStyle := lipgloss.NewStyle().Foreground(AppTheme.Border)
 
 	fillStr := fillStyle.Render(strings.Repeat(fillChar, filled))
 	emptyStr := emptyStyle.Render(strings.Repeat(emptyChar, empty))
@@ -187,6 +219,28 @@ func formatWithCommas(n int64) string {
 }
 
 func makeUsageBar(percent float64, bytes int64, isASCII bool) string {
+	var sizeStr string
+	if bytes > 1024*1024*1024 {
+		sizeStr = fmt.Sprintf("%.1f GB", float64(bytes)/(1024*1024*1024))
+	} else if bytes > 1024*1024 {
+		sizeStr = fmt.Sprintf("%.1f MB", float64(bytes)/(1024*1024))
+	} else if bytes > 1024 {
+		sizeStr = fmt.Sprintf("%.1f KB", float64(bytes)/1024)
+	} else {
+		sizeStr = fmt.Sprintf("%d B", bytes)
+	}
+
+	if math.IsNaN(percent) || math.IsInf(percent, 0) {
+		emptyBar := strings.Repeat("░", 10)
+		if isASCII {
+			emptyBar = strings.Repeat("-", 10)
+		}
+		if bytes > 0 {
+			return fmt.Sprintf("[%s] N/A (%s)", emptyBar, sizeStr)
+		}
+		return fmt.Sprintf("[%s] N/A", emptyBar)
+	}
+
 	if percent <= 0 && bytes == 0 {
 		return "  -"
 	}
@@ -205,17 +259,6 @@ func makeUsageBar(percent float64, bytes int64, isASCII bool) string {
 		bar = strings.Repeat("#", filled) + strings.Repeat("-", empty)
 	} else {
 		bar = strings.Repeat("█", filled) + strings.Repeat("░", empty)
-	}
-
-	var sizeStr string
-	if bytes > 1024*1024*1024 {
-		sizeStr = fmt.Sprintf("%.1f GB", float64(bytes)/(1024*1024*1024))
-	} else if bytes > 1024*1024 {
-		sizeStr = fmt.Sprintf("%.1f MB", float64(bytes)/(1024*1024))
-	} else if bytes > 1024 {
-		sizeStr = fmt.Sprintf("%.1f KB", float64(bytes)/1024)
-	} else {
-		sizeStr = fmt.Sprintf("%d B", bytes)
 	}
 
 	if percent > 0 && percent < 1 {
@@ -270,7 +313,7 @@ func RenderHtopTabs(tabs []string, activeIndex int) string {
 
 func safePercent(used, max int64) float64 {
 	if max <= 0 {
-		return 0
+		return math.NaN()
 	}
 	return float64(used) / float64(max) * 100.0
 }
@@ -644,7 +687,7 @@ func safeTruncateRunes(s string, max int) string {
 
 func sanitizeFloat(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
+		return math.NaN()
 	}
 	return v
 }
@@ -670,7 +713,7 @@ func formatMetricValue(v float64, unit string) string {
 
 func formatMetricDelta(delta float64, unit string) string {
 	if math.IsNaN(delta) || math.IsInf(delta, 0) {
-		return "0"
+		return "N/A"
 	}
 	if math.Abs(delta) < 1e-9 {
 		if unit == "%" {
@@ -701,7 +744,14 @@ func RenderSparkline(values []float64, width int) string {
 		return ""
 	}
 	isASCII := lipgloss.ColorProfile() == termenv.Ascii
-	if len(values) == 0 {
+
+	valid := make([]float64, 0, len(values))
+	for _, raw := range values {
+		if v := sanitizeFloat(raw); !math.IsNaN(v) {
+			valid = append(valid, v)
+		}
+	}
+	if len(valid) == 0 {
 		emptyCh := "·"
 		if isASCII {
 			emptyCh = "."
@@ -709,7 +759,7 @@ func RenderSparkline(values []float64, width int) string {
 		return lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render(strings.Repeat(emptyCh, width))
 	}
 
-	display := values
+	display := valid
 	if len(display) > width {
 		display = display[len(display)-width:]
 	}
@@ -719,13 +769,10 @@ func RenderSparkline(values []float64, width int) string {
 		levels = []rune("._-=+*#@")
 	}
 
-	sanitized := make([]float64, len(display))
-	minVal := sanitizeFloat(display[0])
+	minVal := display[0]
 	maxVal := minVal
-	sanitized[0] = minVal
 	for i := 1; i < len(display); i++ {
-		v := sanitizeFloat(display[i])
-		sanitized[i] = v
+		v := display[i]
 		if v < minVal {
 			minVal = v
 		}
@@ -741,12 +788,12 @@ func RenderSparkline(values []float64, width int) string {
 		if maxVal != 0 {
 			ch = levels[3]
 		}
-		for range sanitized {
+		for range display {
 			sb.WriteRune(ch)
 		}
 	} else {
 		maxIdx := len(levels) - 1
-		for _, v := range sanitized {
+		for _, v := range display {
 			idx := int(math.Round(((v - minVal) / span) * float64(maxIdx)))
 			if idx < 0 {
 				idx = 0
@@ -785,21 +832,47 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 	valSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
 	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
 
-	var body string
-	if len(values) == 0 {
-		dash := "—"
-		if isASCII {
-			dash = "-"
+	valid := make([]float64, 0, len(values))
+	for _, raw := range values {
+		if v := sanitizeFloat(raw); !math.IsNaN(v) {
+			valid = append(valid, v)
 		}
-		line1 := titleSt.Render(safeTruncateRunes(title, innerW))
-		line2 := mutedSt.Render("Current: " + dash)
-		line3 := mutedSt.Render(safeTruncateRunes("Collecting samples...", innerW))
-		body = strings.Join([]string{line1, line2, line3}, "\n")
+	}
+
+	deltaLabel := "Δ"
+	if isASCII {
+		deltaLabel = "Delta"
+	}
+
+	var body string
+	if len(valid) == 0 {
+		if len(values) == 0 {
+			dash := "—"
+			if isASCII {
+				dash = "-"
+			}
+			line1 := titleSt.Render(safeTruncateRunes(title, innerW))
+			line2 := mutedSt.Render("Current: " + dash)
+			line3 := mutedSt.Render(safeTruncateRunes("Collecting samples...", innerW))
+			body = strings.Join([]string{line1, line2, line3}, "\n")
+		} else {
+			titleBudget := innerW - 3
+			if titleBudget < 6 {
+				titleBudget = 6
+			}
+			line1 := JoinLeftRight(
+				titleSt.Render(safeTruncateRunes(title, titleBudget)),
+				mutedSt.Render("-"),
+				innerW,
+			)
+			line2 := mutedSt.Render(fmt.Sprintf("Min -  Max -  %s N/A", deltaLabel))
+			line3 := RenderSparkline(nil, innerW)
+			body = strings.Join([]string{line1, line2, line3}, "\n")
+		}
 	} else {
-		cur := sanitizeFloat(values[len(values)-1])
+		cur := valid[len(valid)-1]
 		minV, maxV := cur, cur
-		for _, raw := range values {
-			v := sanitizeFloat(raw)
+		for _, v := range valid {
 			if v < minV {
 				minV = v
 			}
@@ -807,9 +880,9 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 				maxV = v
 			}
 		}
-		delta := 0.0
-		if len(values) >= 2 {
-			delta = cur - sanitizeFloat(values[len(values)-2])
+		delta := math.NaN()
+		if len(valid) >= 2 {
+			delta = cur - valid[len(valid)-2]
 		}
 
 		curStr := formatMetricValue(cur, unit)
@@ -823,16 +896,14 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 			innerW,
 		)
 
-		deltaLabel := "Δ"
-		if isASCII {
-			deltaLabel = "Delta"
-		}
 		deltaStr := formatMetricDelta(delta, unit)
 		deltaSt := mutedSt
-		if delta > 1e-9 {
-			deltaSt = lipgloss.NewStyle().Foreground(AppTheme.Success)
-		} else if delta < -1e-9 {
-			deltaSt = lipgloss.NewStyle().Foreground(AppTheme.Warning)
+		if !math.IsNaN(delta) {
+			if delta > 1e-9 {
+				deltaSt = lipgloss.NewStyle().Foreground(AppTheme.Success)
+			} else if delta < -1e-9 {
+				deltaSt = lipgloss.NewStyle().Foreground(AppTheme.Warning)
+			}
 		}
 
 		statsText := mutedSt.Render(fmt.Sprintf("Min %s  Max %s  %s ",
@@ -841,7 +912,7 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 			deltaLabel,
 		)) + deltaSt.Render(deltaStr)
 
-		spark := RenderSparkline(values, innerW)
+		spark := RenderSparkline(valid, innerW)
 		body = strings.Join([]string{line1, statsText, spark}, "\n")
 	}
 
@@ -894,10 +965,17 @@ func centerPadLine(s string, width int) string {
 // horizontal progress bar when ascii is true or width < 22.
 func RenderDonutChart(title string, percent float64, centerPrimary string, centerSecondary string, width int, ascii bool) string {
 	pct := sanitizeFloat(percent)
-	if pct < 0 {
+	if math.IsNaN(pct) {
 		pct = 0
-	} else if pct > 100 {
-		pct = 100
+		if strings.TrimSpace(centerPrimary) == "" {
+			centerPrimary = "N/A"
+		}
+	} else {
+		if pct < 0 {
+			pct = 0
+		} else if pct > 100 {
+			pct = 100
+		}
 	}
 
 	isASCII := ascii || lipgloss.ColorProfile() == termenv.Ascii

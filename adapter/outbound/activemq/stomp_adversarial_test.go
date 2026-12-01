@@ -164,7 +164,7 @@ func TestAdversarial_STOMP_TTL_EdgeCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := frame.New(frame.SEND)
 			before := time.Now()
-			opts := buildSendOpts("corr-stress", "msg-stress", tc.ttl)
+			opts := buildSendOpts("corr-stress", tc.ttl)
 			for _, opt := range opts {
 				if err := opt(f); err != nil {
 					t.Fatalf("unexpected error applying send option: %v", err)
@@ -179,8 +179,8 @@ func TestAdversarial_STOMP_TTL_EdgeCases(t *testing.T) {
 			if got := f.Header.Get("correlation-id"); got != "corr-stress" {
 				t.Errorf("Expected correlation-id 'corr-stress', got %q", got)
 			}
-			if got := f.Header.Get("message-id"); got != "msg-stress" {
-				t.Errorf("Expected message-id 'msg-stress', got %q", got)
+			if val, ok := f.Header.Contains("message-id"); ok {
+				t.Errorf("Expected NO fake message-id header, got %q", val)
 			}
 			if got := f.Header.Get("persistent"); got != "true" {
 				t.Errorf("Expected persistent 'true', got %q", got)
@@ -294,8 +294,8 @@ func TestAdversarial_STOMP_SendMessage_EndToEndFrames(t *testing.T) {
 				if got := f.Header.Get("correlation-id"); got != sc.corrID {
 					t.Errorf("Expected correlation-id %s, got %s", sc.corrID, got)
 				}
-				if msgID := f.Header.Get("message-id"); len(msgID) == 0 {
-					t.Errorf("Expected non-empty message-id header")
+				if val, ok := f.Header.Contains("message-id"); ok {
+					t.Errorf("Expected NO fake client-injected message-id header, got %q", val)
 				}
 				if got := f.Header.Get("persistent"); got != "true" {
 					t.Errorf("Expected persistent header 'true', got %s", got)

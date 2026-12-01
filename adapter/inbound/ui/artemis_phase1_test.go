@@ -171,8 +171,8 @@ func TestPhase1_RetryAllAndMoveAll(t *testing.T) {
 	if len(uc.retryAllCalls) != 1 || uc.retryAllCalls[0] != "ORDERS.DLQ" {
 		t.Fatalf("unexpected retryAllCalls: %v", uc.retryAllCalls)
 	}
-	if model.err == nil || !strings.Contains(model.err.Error(), "42 message(s) retried") {
-		t.Fatalf("unexpected notice message: %v", model.err)
+	if model.err != nil || !strings.Contains(model.statusNotice, "42 message(s) retried") {
+		t.Fatalf("unexpected retry notice: err=%v notice=%q", model.err, model.statusNotice)
 	}
 	if cmd != nil {
 		m = executeTestCmd(m, cmd)
@@ -204,8 +204,8 @@ func TestPhase1_RetryAllAndMoveAll(t *testing.T) {
 	if moveCall.Queue != "ORDERS.DLQ" || moveCall.DestQueue != "ORDERS.RESTORE" {
 		t.Fatalf("unexpected moveCall: %+v", moveCall)
 	}
-	if model.err == nil || !strings.Contains(model.err.Error(), "15 message(s) moved") {
-		t.Fatalf("unexpected notice message: %v", model.err)
+	if model.err != nil || !strings.Contains(model.statusNotice, "15 message(s) moved") {
+		t.Fatalf("unexpected move notice: err=%v notice=%q", model.err, model.statusNotice)
 	}
 	if cmd != nil {
 		executeTestCmd(m, cmd)
@@ -228,8 +228,8 @@ func TestPhase1_SendMessageWithHeaders(t *testing.T) {
 	model := m.(*ArtemisAppModel)
 	model.queueTable.SetCursor(0)
 
-	// Press 's' to trigger Send modal
-	m, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// Press 'S' to trigger Send modal ('s' lowercase is column sort)
+	m, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	model = m.(*ArtemisAppModel)
 	if model.currentState != artemisStateSendTo {
 		t.Fatalf("expected artemisStateSendTo, got %v", model.currentState)

@@ -81,8 +81,8 @@ func TestStress_ArtemisJolokia_GetBrokerStats_Variations(t *testing.T) {
 				},
 			},
 			expectNodeID: "", // type assertion fails gracefully
-			expectBroker: "localhost",
-			expectActive: true, // defaults to true
+			expectBroker: "broker-d",
+			expectActive: false, // Zero-Fake: absent/nil Active must NOT be fabricated as true
 		},
 	}
 

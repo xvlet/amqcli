@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -111,8 +113,8 @@ func TestNarrowTerminalNoTruncation(t *testing.T) {
 	for _, width := range []int{100, 90} {
 		t.Run("Artemis_narrow", func(t *testing.T) {
 			model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
-			model.brokerInfo = "Apache ActiveMQ Artemis 2.55.0"
 			m, _ := model.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+			m, _ = m.Update(brokerInfoMsg("Apache ActiveMQ Artemis 2.55.0"))
 			app := m.(*ArtemisAppModel)
 
 			view := stripANSI(app.View())
@@ -128,7 +130,7 @@ func TestNarrowTerminalNoTruncation(t *testing.T) {
 			}
 			// Every status line's visible content must fit within terminal width (2 margin + frameW = width - 2)
 			for _, ln := range lines[len(lines)-2:] {
-				visibleEnd := len(strings.TrimRight(ln, " "))
+				visibleEnd := lipgloss.Width(strings.TrimRight(ln, " "))
 				if visibleEnd > width {
 					t.Errorf("width %d: bottom status line overflowed width (%d > %d): %q", width, visibleEnd, width, strings.TrimRight(ln, " "))
 				}
@@ -180,8 +182,13 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 
 	t.Run("ClassicAppModel aic 4-line layout", func(t *testing.T) {
 		model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1:61613", "DEV", false)
-		model.brokerInfo = "Apache ActiveMQ 6.2.0"
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+		// Before any broker response, Classic shows Connecting and Last Updated: -
+		preView := stripANSI(m.(*ClassicAppModel).View())
+		if !strings.Contains(preView, "127.0.0.1:61613 Connecting") || !strings.Contains(preView, "Last Updated: -") {
+			t.Errorf("expected initial Classic view to show Connecting and Last Updated: -, got:\n%s", preView)
+		}
+		m, _ = m.Update(classicBrokerInfoMsg{info: "Apache ActiveMQ 6.2.0"})
 		app := m.(*ClassicAppModel)
 
 		view := stripANSI(app.View())
@@ -252,8 +259,13 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 
 	t.Run("ArtemisAppModel aic 4-line layout", func(t *testing.T) {
 		model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false)
-		model.brokerInfo = "Apache ActiveMQ Artemis 2.39.0"
 		m, _ := model.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+		// Before any broker response, Artemis shows Connecting... and Last Updated: -
+		preView := stripANSI(m.(*ArtemisAppModel).View())
+		if !strings.Contains(preView, "127.0.0.1:61616 Connecting...") || !strings.Contains(preView, "Last Updated: -") {
+			t.Errorf("expected initial Artemis view to show Connecting... and Last Updated: -, got:\n%s", preView)
+		}
+		m, _ = m.Update(brokerInfoMsg("Apache ActiveMQ Artemis 2.39.0"))
 		app := m.(*ArtemisAppModel)
 
 		view := stripANSI(app.View())
@@ -302,7 +314,7 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 		}
 
 		// 3. Lower band 1 (between dividers 3 and 4): Views switcher ONLY (9-view web-console order)
-		for _, want := range []string{"Views [Tab]:", "[H] Status", "[N] Connections", "[E] Sessions", "[O] Producers", "[K] Consumers", "[A] Addresses", "Queues", "[T] Topics", "[B] Broker Diagram"} {
+		for _, want := range []string{"Views [Tab]:", "[H] Status", "[N] Connections", "[E] Sessions", "[O] Producers", "[U] Consumers", "[A] Addresses", "Queues", "[T] Topics", "[B] Broker Diagram"} {
 			if !strings.Contains(viewsBand, want) {
 				t.Errorf("expected bottom Views band to contain %q, got:\n%s", want, viewsBand)
 			}
@@ -505,7 +517,7 @@ func TestArtemis_MainViews_TabCycleAndDirectShortcutNavigation(t *testing.T) {
 		{"n", artemisStateConnections},
 		{"e", artemisStateSessions},
 		{"o", artemisStateProducers},
-		{"K", artemisStateConsumers},
+		{"u", artemisStateConsumers},
 		{"b", artemisStateBrokerDiagram},
 	}
 
@@ -513,14 +525,30 @@ func TestArtemis_MainViews_TabCycleAndDirectShortcutNavigation(t *testing.T) {
 		for _, target := range shortcutTargets {
 			app.currentState = startState
 			app.err = nil
-			m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(target.key)})
+			key := target.key
+			// On Status and Broker Diagram, lowercase 't' toggles Topology Resources,
+			// while uppercase 'T' jumps directly to Topics.
+			if key == "t" && (startState == artemisStateStatus || startState == artemisStateBrokerDiagram) {
+				key = "T"
+			}
+			m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 			app = m.(*ArtemisAppModel)
 			if app.currentState != target.state {
-				t.Errorf("from state %v pressing %q: expected %v, got %v", startState, target.key, target.state, app.currentState)
+				t.Errorf("from state %v pressing %q: expected %v, got %v", startState, key, target.state, app.currentState)
 			}
 			if app.err != nil {
-				t.Errorf("from state %v pressing %q triggered unexpected err: %v", startState, target.key, app.err)
+				t.Errorf("from state %v pressing %q triggered unexpected err: %v", startState, key, app.err)
 			}
+		}
+	}
+
+	// 4. Lowercase 'k' must NOT hijack Vim up-navigation in Queues or Connections
+	for _, st := range []artemisState{artemisStateList, artemisStateConnections, artemisStateAddresses} {
+		app.currentState = st
+		m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+		app = m.(*ArtemisAppModel)
+		if app.currentState != st {
+			t.Errorf("lowercase 'k' in state %v hijacked navigation to %v (should stay in %v for Vim up)", st, app.currentState, st)
 		}
 	}
 
@@ -546,5 +574,90 @@ func TestArtemis_MainViews_TabCycleAndDirectShortcutNavigation(t *testing.T) {
 	app = m.(*ArtemisAppModel)
 	if app.currentState != artemisStateQueueInfo || app.queueDetailTab != 1 {
 		t.Errorf("QueueInfo Tab should toggle detail sub-tab, got state=%v tab=%d", app.currentState, app.queueDetailTab)
+	}
+}
+
+func TestArtemisTableHeaders_NoTruncation(t *testing.T) {
+	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	for _, tc := range []struct {
+		name string
+		cols []table.Column
+	}{
+		{"queueTable", app.queueTable.Columns()},
+		{"addressesTable", app.addressesTable.Columns()},
+		{"connectionsTable", app.connectionsTable.Columns()},
+	} {
+		for _, col := range tc.cols {
+			if len([]rune(col.Title)) > col.Width {
+				t.Errorf("%s header %q (len %d) exceeds column Width %d", tc.name, col.Title, len([]rune(col.Title)), col.Width)
+			}
+			if strings.Contains(col.Title, "...") {
+				t.Errorf("%s header %q should not be hardcoded truncated with '...'", tc.name, col.Title)
+			}
+		}
+	}
+}
+
+func TestTableDynamicHeight_FillsTallTerminal(t *testing.T) {
+	// Artemis: tall terminal (55 rows) expands tables beyond bubbles/table default 20
+	artUC := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	artModel := NewArtemisAppModel(artUC, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	m, _ := artModel.Update(tea.WindowSizeMsg{Width: 160, Height: 55})
+	artApp := m.(*ArtemisAppModel)
+
+	// Note: bubbles/table.Height() returns the data-row viewport height (SetHeight(h) - 1 header row).
+	if artApp.queueTable.Height() != 42 {
+		t.Errorf("Artemis queueTable data-row height on 55-row terminal = %d, want 42", artApp.queueTable.Height())
+	}
+	if artApp.threadsTable.Height() != 40 {
+		t.Errorf("Artemis threadsTable data-row height on 55-row terminal = %d, want 40", artApp.threadsTable.Height())
+	}
+	if artApp.consumersTable.Height() != 14 {
+		t.Errorf("Artemis dual consumersTable data-row height on 55-row terminal = %d, want 14", artApp.consumersTable.Height())
+	}
+
+	// Narrow height clamp (SetHeight min 8/8/6 -> viewport data rows 7/7/5)
+	m, _ = artApp.Update(tea.WindowSizeMsg{Width: 120, Height: 16})
+	artApp = m.(*ArtemisAppModel)
+	if artApp.queueTable.Height() < 7 || artApp.threadsTable.Height() < 7 || artApp.consumersTable.Height() < 5 {
+		t.Errorf("Artemis min height clamp violated: q=%d th=%d dual=%d",
+			artApp.queueTable.Height(), artApp.threadsTable.Height(), artApp.consumersTable.Height())
+	}
+
+	// Classic: tall terminal + viewStats toggle adjusts height by 2 rows
+	clUC := &mockAdaptiveE2EUseCase{brokerType: "classic"}
+	clModel := NewClassicAppModel(clUC, 5*time.Second, "127.0.0.1:61613", "DEV", false, 0, false)
+	cm, _ := clModel.Update(tea.WindowSizeMsg{Width: 160, Height: 55})
+	clApp := cm.(*ClassicAppModel)
+	if clApp.queueTable.Height() != 42 {
+		t.Errorf("Classic queueTable height (viewStats=false) = %d, want 42", clApp.queueTable.Height())
+	}
+	cm, _ = clApp.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
+	clApp = cm.(*ClassicAppModel)
+	if clApp.queueTable.Height() != 40 {
+		t.Errorf("Classic queueTable height (viewStats=true) = %d, want 40", clApp.queueTable.Height())
+	}
+}
+
+func TestArtemisConnectionsTable_CompactFitOn120ColTerminal(t *testing.T) {
+	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app := m.(*ArtemisAppModel)
+
+	totalW := 0
+	for _, col := range app.connectionsTable.Columns() {
+		if len([]rune(col.Title)) > col.Width {
+			t.Errorf("compact connections header %q exceeds Width %d", col.Title, col.Width)
+		}
+		totalW += col.Width + 2 // Padding(0, 1)
+	}
+	frameW := 120 - 4
+	if totalW > frameW {
+		t.Errorf("120-col connectionsTable rendered width %d exceeds frameW %d", totalW, frameW)
 	}
 }

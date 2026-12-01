@@ -366,8 +366,8 @@ func TestAdversarial_EnterKey_100KBMessage(t *testing.T) {
 	// Test clipboard copy of 100KB message
 	m, _ = classicModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	classicModel = m.(*ClassicAppModel)
-	if classicModel.err == nil || !strings.Contains(classicModel.err.Error(), "copied") {
-		t.Errorf("Expected copy notification for 100KB message, got %v", classicModel.err)
+	if classicModel.err != nil || !strings.Contains(classicModel.statusNotice, "copied") {
+		t.Errorf("Expected copy notification in statusNotice with err==nil for 100KB message, got err=%v notice=%q", classicModel.err, classicModel.statusNotice)
 	}
 
 	// Artemis Model 100KB test
@@ -788,8 +788,8 @@ func TestAdversarial_Clipboard_RapidKeystrokeBurst(t *testing.T) {
 		if cmd != nil {
 			t.Errorf("Expected nil cmd on copy key 'c', got %v", cmd)
 		}
-		if classicModel.err == nil || !strings.Contains(classicModel.err.Error(), "copied") {
-			t.Fatalf("Expected 'payload copied to clipboard' error notice on iteration %d", i)
+		if classicModel.err != nil || !strings.Contains(classicModel.statusNotice, "copied") {
+			t.Fatalf("Expected 'payload copied to clipboard' statusNotice (err==nil) on iteration %d, got err=%v notice=%q", i, classicModel.err, classicModel.statusNotice)
 		}
 	}
 
@@ -797,8 +797,8 @@ func TestAdversarial_Clipboard_RapidKeystrokeBurst(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		m, _ = classicModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("C")})
 		classicModel = m.(*ClassicAppModel)
-		if classicModel.err == nil || !strings.Contains(classicModel.err.Error(), "copied") {
-			t.Fatalf("Expected 'payload copied to clipboard' on iteration %d", i)
+		if classicModel.err != nil || !strings.Contains(classicModel.statusNotice, "copied") {
+			t.Fatalf("Expected 'payload copied to clipboard' statusNotice (err==nil) on iteration %d, got err=%v notice=%q", i, classicModel.err, classicModel.statusNotice)
 		}
 	}
 
@@ -830,8 +830,8 @@ func TestAdversarial_Clipboard_RapidKeystrokeBurst(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 		artemisModel = m.(*ArtemisAppModel)
-		if artemisModel.err == nil || !strings.Contains(artemisModel.err.Error(), "copied") {
-			t.Fatalf("Artemis: Expected copy notice on iteration %d", i)
+		if artemisModel.err != nil || !strings.Contains(artemisModel.statusNotice, "copied") {
+			t.Fatalf("Artemis: Expected copy statusNotice (err==nil) on iteration %d, got err=%v notice=%q", i, artemisModel.err, artemisModel.statusNotice)
 		}
 	}
 }

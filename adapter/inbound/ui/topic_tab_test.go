@@ -155,10 +155,12 @@ type mockTopicUseCase struct {
 	createdTopics []string
 	deletedTopics []string
 	sentTopics    []string
+	detailCalls   []string
 	topicDetail   *domain.TopicDetail
 }
 
 func (m *mockTopicUseCase) GetTopicDetail(name string) (*domain.TopicDetail, error) {
+	m.detailCalls = append(m.detailCalls, name)
 	if m.topicDetail != nil {
 		return m.topicDetail, m.err
 	}
@@ -868,12 +870,14 @@ func TestClassicModel_TopicDetail_RefreshNilGuard(t *testing.T) {
 	app.currentState = classicStateTopicDetail
 	app.selectedTopicDetail = nil // simulates loading in progress
 
-	// Press 'r' - must not panic, must return nil cmd
+	// Press 'r' - must not panic and must not call GetTopicDetail when selectedTopicDetail is nil
 	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	if cmd != nil {
-		t.Errorf("expected nil cmd when selectedTopicDetail is nil, got %v", cmd)
+		executeTestCmd(m, cmd)
 	}
-	_ = m
+	if len(uc.detailCalls) != 0 {
+		t.Errorf("expected 0 GetTopicDetail calls when selectedTopicDetail is nil, got %v", uc.detailCalls)
+	}
 }
 
 func TestArtemisModel_TopicDetail_RefreshNilGuard(t *testing.T) {
@@ -890,10 +894,12 @@ func TestArtemisModel_TopicDetail_RefreshNilGuard(t *testing.T) {
 	app.currentState = artemisStateTopicDetail
 	app.selectedTopicDetail = nil // simulates loading in progress
 
-	// Press 'r' - must not panic, must return nil cmd
+	// Press 'r' - must not panic and must not call GetTopicDetail when selectedTopicDetail is nil
 	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	if cmd != nil {
-		t.Errorf("expected nil cmd when selectedTopicDetail is nil, got %v", cmd)
+		executeTestCmd(m, cmd)
 	}
-	_ = m
+	if len(uc.detailCalls) != 0 {
+		t.Errorf("expected 0 GetTopicDetail calls when selectedTopicDetail is nil, got %v", uc.detailCalls)
+	}
 }

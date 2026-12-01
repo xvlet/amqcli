@@ -530,15 +530,17 @@ func styleProtocolColor(val string) (lipgloss.Color, bool, bool) {
 
 // styleArtemisConnectionCell styles the 6-column Artemis Connections table:
 // 0:Connection ID, 1:Remote Address, 2:Creation Time, 3:Protocol, 4:Client ID, 5:Session Count.
+// styleArtemisConnectionCell styles the 8-column Artemis Connections table:
+// 0:Client ID, 1:Users, 2:Protocol, 3:Session Count, 4:Remote Address, 5:Local Address, 6:Session ID, 7:Creation Time.
 func styleArtemisConnectionCell(_ table.Row, colIdx int, val string) (lipgloss.Color, bool, bool) {
 	switch colIdx {
-	case 0, 4:
+	case 0:
 		return AppTheme.Info, false, true
-	case 1, 2:
+	case 1, 4, 5, 6, 7:
 		return AppTheme.MutedText, false, true
-	case 3:
+	case 2:
 		return styleProtocolColor(val)
-	case 5:
+	case 3:
 		v, ok := parseTableInt(val)
 		if ok && v > 0 {
 			return AppTheme.Success, false, true
@@ -756,6 +758,70 @@ func styleThreadCell(_ table.Row, colIdx int, val string) (lipgloss.Color, bool,
 			return AppTheme.MutedText, false, true
 		}
 		return "", false, false
+	default:
+		return "", false, false
+	}
+}
+
+// styleTopologyResourceCell styles the 5-column Topology Resources table:
+// 0:Kind, 1:Name, 2:State, 3:Address / Target, 4:Summary.
+func styleTopologyResourceCell(_ table.Row, colIdx int, val string) (lipgloss.Color, bool, bool) {
+	switch colIdx {
+	case 0:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "clusterconnection":
+			return AppTheme.Secondary, true, true
+		case "bridge":
+			return colorProtoAMQP, false, true
+		case "divert":
+			return colorMulticast, false, true
+		case "broadcastgroup", "discoverygroup":
+			return AppTheme.ActiveItem, false, true
+		default:
+			return AppTheme.Info, false, true
+		}
+	case 1:
+		return AppTheme.Info, false, true
+	case 2:
+		upper := strings.ToUpper(strings.TrimSpace(val))
+		if upper == "STARTED" || upper == "ACTIVE" || upper == "TRUE" {
+			return AppTheme.Success, true, true
+		}
+		return AppTheme.Warning, false, true
+	case 3, 4:
+		return AppTheme.MutedText, false, true
+	default:
+		return "", false, false
+	}
+}
+
+// styleSessionDetailConsumerCell styles the 5-column Session Detail Consumers table:
+// 0:Consumer ID, 1:Queue Name, 2:Filter, 3:Remote Address, 4:Creation Time.
+func styleSessionDetailConsumerCell(_ table.Row, colIdx int, _ string) (lipgloss.Color, bool, bool) {
+	switch colIdx {
+	case 0, 1:
+		return AppTheme.Info, false, true
+	case 2, 3, 4:
+		return AppTheme.MutedText, false, true
+	default:
+		return "", false, false
+	}
+}
+
+// styleSessionDetailProducerCell styles the 5-column Session Detail Producers table:
+// 0:Producer ID, 1:Destination, 2:Remote Address, 3:Sent, 4:User.
+func styleSessionDetailProducerCell(_ table.Row, colIdx int, val string) (lipgloss.Color, bool, bool) {
+	switch colIdx {
+	case 0, 1:
+		return AppTheme.Info, false, true
+	case 2, 4:
+		return AppTheme.MutedText, false, true
+	case 3:
+		v, ok := parseTableInt(val)
+		if ok && v > 0 {
+			return AppTheme.Success, false, true
+		}
+		return AppTheme.MutedText, false, true
 	default:
 		return "", false, false
 	}

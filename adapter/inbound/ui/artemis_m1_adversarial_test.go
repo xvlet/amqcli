@@ -85,21 +85,21 @@ func TestAdversarial_BrokerStats_EmptyFieldsAndSpecialChars(t *testing.T) {
 	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
 	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 
-	// Sub-case 1: Empty fields
+	// Sub-case 1: Empty fields (Zero-Fake Policy: never fabricate "default")
 	model.brokerStats = domain.BrokerStats{
 		NodeID:     "",
 		BrokerName: "",
 		Active:     true,
 	}
 	viewEmpty := model.renderJMXDiagnosticsAttributes(120)
-	if !strings.Contains(viewEmpty, "default") {
-		t.Errorf("Expected default broker name fallback 'default', got:\n%s", viewEmpty)
+	if strings.Contains(viewEmpty, `"default"`) {
+		t.Errorf("Expected no fabricated 'default' broker name fallback, got:\n%s", viewEmpty)
 	}
 	if !strings.Contains(viewEmpty, "-") {
-		t.Errorf("Expected default NodeID fallback '-', got:\n%s", viewEmpty)
+		t.Errorf("Expected placeholder '-' for empty fields, got:\n%s", viewEmpty)
 	}
-	if !strings.Contains(viewEmpty, `org.apache.activemq.artemis:broker="default"`) {
-		t.Errorf("Expected default MBean title with quoted default, got:\n%s", viewEmpty)
+	if !strings.Contains(viewEmpty, `org.apache.activemq.artemis:broker="-"`) {
+		t.Errorf("Expected MBean title with '-' placeholder for empty broker name, got:\n%s", viewEmpty)
 	}
 
 	// Sub-case 2: Special characters in BrokerName and NodeID
@@ -150,7 +150,8 @@ func TestAdversarial_BooleanFalseAndZeroNumbers(t *testing.T) {
 	uc := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
 	model := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 
-	// Standby broker: Active = false, NodeID set
+	// Standby broker: Active = false, NodeID set, stats validated
+	model.brokerStatsValid = true
 	model.brokerStats = domain.BrokerStats{
 		NodeID:     "standby-node-02",
 		BrokerName: "standby-broker",
@@ -161,17 +162,18 @@ func TestAdversarial_BooleanFalseAndZeroNumbers(t *testing.T) {
 		t.Errorf("Expected standby broker to render Active='false', got:\n%s", viewStandby)
 	}
 
-	// Negative total message count: Dequeue > Enqueue
+	// TotalMessageCount reads directly from brokerStats.TotalMessageCount (never fabricated from Enqueue - Dequeue)
 	model.brokerStats = domain.BrokerStats{
 		NodeID:            "active-node-01",
 		BrokerName:        "active-broker",
 		Active:            true,
+		TotalMessageCount: 42,
 		TotalEnqueueCount: 50,
-		TotalDequeueCount: 75, // delta = -25
+		TotalDequeueCount: 75,
 	}
 	viewDelta := model.renderJMXDiagnosticsAttributes(120)
-	if !strings.Contains(viewDelta, "-25") {
-		t.Errorf("Expected TotalMessageCount to render '-25', got:\n%s", viewDelta)
+	if !strings.Contains(viewDelta, "42") || strings.Contains(viewDelta, "-25") {
+		t.Errorf("Expected TotalMessageCount to render broker-reported '42' (not fabricated '-25'), got:\n%s", viewDelta)
 	}
 
 	// Queue with all zero numbers and false booleans

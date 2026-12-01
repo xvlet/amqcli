@@ -278,9 +278,8 @@ func TestStressBoundary_M2_SimulatedNetworkAndBrokerFailure(t *testing.T) {
 	}
 }
 
-// TestStressBoundary_M2_PlainTextHTTPError_Observation verifies how non-JSON plain text HTTP errors are handled.
-// When an upstream proxy or broker returns HTTP 500 with plain text (not starting with '<'),
-// doRequest currently returns the body bytes without an error because it only checks HTML or Jolokia JSON error statuses.
+// TestStressBoundary_M2_PlainTextHTTPError_Propagates verifies that non-JSON plain text HTTP 500 errors
+// propagate as errors rather than being silently swallowed (Zero-Fake Policy).
 func TestStressBoundary_M2_PlainTextHTTPError_Observation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -297,10 +296,10 @@ func TestStressBoundary_M2_PlainTextHTTPError_Observation(t *testing.T) {
 	client := NewArtemisJolokiaClient(cfg)
 
 	err := client.PauseQueue("TEST.Q", "ANYCAST")
-	// Empirically observe whether PauseQueue surfaces an error or swallows it:
 	if err == nil {
-		t.Logf("OBSERVATION: When server returns plain text HTTP 500 (non-HTML, non-JSON), PauseQueue returns nil error because doRequest does not check resp.StatusCode unless body starts with '<'")
-	} else {
-		t.Logf("OBSERVATION: PauseQueue returned error: %v", err)
+		t.Fatalf("Zero-Fake violation: expected error on plain text HTTP 500 response, got nil")
+	}
+	if !strings.Contains(err.Error(), "500") {
+		t.Errorf("expected HTTP 500 in error message, got: %v", err)
 	}
 }

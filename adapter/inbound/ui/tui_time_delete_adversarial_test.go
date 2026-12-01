@@ -100,6 +100,25 @@ func (m *mockAdvQueueRepo) ListJMXOperations(targetType, queueName, routingType 
 func (m *mockAdvQueueRepo) ExecuteJMXOperation(targetType, queueName, routingType, operation string, args []interface{}) (string, error) {
 	return "", nil
 }
+func (m *mockAdvQueueRepo) CreateQueueWithOptions(opts domain.CreateQueueOptions) error { return nil }
+func (m *mockAdvQueueRepo) CreateAddress(name, routingTypes string) error               { return nil }
+func (m *mockAdvQueueRepo) DeleteAddress(name string, force bool) error                 { return nil }
+func (m *mockAdvQueueRepo) CloseSession(connectionID, sessionID string) error           { return nil }
+func (m *mockAdvQueueRepo) ExpireMessages(queueName, routingType, filter string) (int, error) {
+	return 0, nil
+}
+func (m *mockAdvQueueRepo) ChangeMessagePriority(queueName, routingType, messageID string, newPriority int) error {
+	return nil
+}
+func (m *mockAdvQueueRepo) GetTopologyResources() ([]domain.TopologyResource, error) {
+	return nil, nil
+}
+func (m *mockAdvQueueRepo) GetJMXAttributes(targetType, name, routingType string) ([]domain.JMXAttribute, error) {
+	return nil, nil
+}
+func (m *mockAdvQueueRepo) WriteJMXAttribute(targetType, queueName, routingType, attribute string, value interface{}) error {
+	return nil
+}
 
 type mockAdvMsgRepo struct{}
 
