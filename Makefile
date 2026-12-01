@@ -3,7 +3,7 @@ include .env.mk
 BINARY_NAME=amqcli
 BUILD_DIR=build
 STAGING_DIR=build_staging
-VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.1")
+VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "dev")
 LDFLAGS=-w -s -X github.com/xvlet/amqcli/config.Version=$(VERSION)
 SRC_DIR=./cmd/main.go
 
@@ -24,12 +24,14 @@ build: clean
 	@echo "Performing Go build (CGO_ENABLED=0)..."
 	CGO_ENABLED=0 GOPROXY=off GOWORK=off go build -ldflags="$(LDFLAGS)" -o $(STAGING_DIR)/$(BINARY_NAME) $(SRC_DIR)
 	@cp config.yml $(STAGING_DIR)/
+	@if [ -f .env ]; then cp .env $(STAGING_DIR)/.env; chmod 600 $(STAGING_DIR)/.env; echo "Included .env in $(STAGING_DIR)/ (git-ignored, mode 600)"; fi
 	@UNAME_S=`uname -s`; \
 	if [ "$$UNAME_S" = "AIX" ]; then SH_PATH="/bin/ksh"; else SH_PATH="/bin/bash"; fi; \
 	echo "#!$$SH_PATH" > $(STAGING_DIR)/run_amqcli.sh; \
+	echo 'SCRIPT_DIR=$$(cd "$$(dirname "$$0")" && pwd)' >> $(STAGING_DIR)/run_amqcli.sh; \
+	echo 'if [ -f "$$SCRIPT_DIR/.env" ]; then set -a; . "$$SCRIPT_DIR/.env"; set +a; fi' >> $(STAGING_DIR)/run_amqcli.sh; \
 	if [ -n "$(MQ_HOST)" ]; then echo "export MQ_HOST=\"\$${MQ_HOST:-$(MQ_HOST)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_USER)" ]; then echo "export MQ_USER=\"\$${MQ_USER:-$(MQ_USER)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	if [ -n "$(MQ_PASS)" ]; then echo "export MQ_PASS=\"\$${MQ_PASS:-$(MQ_PASS)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_STOMP_PORT)" ]; then echo "export MQ_STOMP_PORT=\"\$${MQ_STOMP_PORT:-$(MQ_STOMP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_AMQP_PORT)" ]; then echo "export MQ_AMQP_PORT=\"\$${MQ_AMQP_PORT:-$(MQ_AMQP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_WEB_PORT)" ]; then echo "export MQ_WEB_PORT=\"\$${MQ_WEB_PORT:-$(MQ_WEB_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \

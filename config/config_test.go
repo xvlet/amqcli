@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,35 +104,555 @@ environments:
 	}
 }
 
-func TestExpandEnvFunc(t *testing.T) {
-	_ = os.Setenv("TEST_AMQ_VAR", "my_value")
-	defer func() { _ = os.Unsetenv("TEST_AMQ_VAR") }()
+func TestExpandBraceEnvAndNewEnvExpander(t *testing.T) {
+	t.Run("set, unset, empty, and default placeholders", func(t *testing.T) {
+		unsetEnvForTest(t, "TEST_AMQ_UNDEFINED", "TEST_AMQ_DEFAULT_UNSET")
+		t.Setenv("TEST_AMQ_VAR", "my_value")
+		t.Setenv("TEST_AMQ_EMPTY", "")
 
-	if val := expandEnvFunc("TEST_AMQ_VAR"); val != "my_value" {
-		t.Errorf("expected my_value, got %s", val)
+		mapper, getMissing := newEnvExpander()
+
+		if got := expandBraceEnv("${TEST_AMQ_VAR}", mapper); got != "my_value" {
+			t.Errorf("expected my_value, got %q", got)
+		}
+		if got := expandBraceEnv("${TEST_AMQ_DEFAULT_UNSET:-fallback}", mapper); got != "fallback" {
+			t.Errorf("expected fallback for unset default var, got %q", got)
+		}
+		if got := expandBraceEnv("${TEST_AMQ_EMPTY:-empty_fallback}", mapper); got != "empty_fallback" {
+			t.Errorf("expected empty_fallback for empty default var, got %q", got)
+		}
+		if got := expandBraceEnv("${TEST_AMQ_VAR:-ignored}", mapper); got != "my_value" {
+			t.Errorf("expected my_value when var is non-empty, got %q", got)
+		}
+		if got := expandBraceEnv("${TEST_AMQ_UNDEFINED}", mapper); got != "" {
+			t.Errorf("expected empty string for unset required var, got %q", got)
+		}
+		if got := expandBraceEnv("${TEST_AMQ_EMPTY}", mapper); got != "" {
+			t.Errorf("expected empty string for empty required var, got %q", got)
+		}
+		// Repeat missing var to confirm deduplication.
+		_ = expandBraceEnv("${TEST_AMQ_EMPTY}", mapper)
+
+		missing := getMissing()
+		if len(missing) != 2 || missing[0] != "TEST_AMQ_UNDEFINED" || missing[1] != "TEST_AMQ_EMPTY" {
+			t.Errorf("expected missing [TEST_AMQ_UNDEFINED TEST_AMQ_EMPTY], got %v", missing)
+		}
+	})
+
+	t.Run("bare dollar signs, empty braces, and unclosed braces stay literal", func(t *testing.T) {
+		t.Setenv("word", "SHOULD_NOT_EXPAND")
+		t.Setenv("VAR", "expanded")
+
+		mapper, getMissing := newEnvExpander()
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{"pa$word", "pa$word"},
+			{"$100", "$100"},
+			{"$", "$"},
+			{"a$b$c", "a$b$c"},
+			{"${unclosed", "${unclosed"},
+			{"${}", "${}"},
+			{"prefix_${VAR}_$word_${unclosed", "prefix_expanded_$word_${unclosed"},
+			{"$${VAR}", "$expanded"},
+		}
+		for _, tc := range cases {
+			if got := expandBraceEnv(tc.input, mapper); got != tc.want {
+				t.Errorf("expandBraceEnv(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		}
+		if missing := getMissing(); len(missing) != 0 {
+			t.Errorf("expected no missing vars, got %v", missing)
+		}
+	})
+}
+
+func TestLoadConfigExplicit_UnresolvedAndResolvedTemplate(t *testing.T) {
+	templateYAML := `
+global:
+  refresh_interval: 1s
+  encoding: "utf-8"
+  view_stats: false
+
+environments:
+  dev:
+    broker_type: auto
+    protocol: stomp
+    host: "${MQ_HOST}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
+    readonly: true
+`
+	cfgPath := filepath.Join(t.TempDir(), "nested", "amqcli", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0750); err != nil {
+		t.Fatalf("failed to create temp config dir: %v", err)
 	}
-	if val := expandEnvFunc("TEST_AMQ_UNDEFINED:-fallback"); val != "fallback" {
-		t.Errorf("expected fallback, got %s", val)
+	if err := os.WriteFile(cfgPath, []byte(templateYAML), 0600); err != nil {
+		t.Fatalf("failed to write template config: %v", err)
 	}
-	if val := expandEnvFunc("TEST_AMQ_UNDEFINED"); val != "" {
-		t.Errorf("expected empty string for unset env var, got %s", val)
+
+	// Without MQ_HOST/MQ_USER/MQ_PASS set, template must fail closed.
+	unsetEnvForTest(t, "MQ_HOST", "MQ_USER", "MQ_PASS")
+	if _, err := LoadConfigExplicit(cfgPath, true); err == nil {
+		t.Fatalf("expected unresolved env error when loading template without env vars")
+	}
+
+	// With empty MQ_PASS, template must still fail closed.
+	t.Setenv("MQ_HOST", "broker.internal")
+	t.Setenv("MQ_USER", "ops")
+	t.Setenv("MQ_PASS", "")
+	if _, err := LoadConfigExplicit(cfgPath, true); err == nil {
+		t.Fatalf("expected unresolved env error when MQ_PASS is empty")
+	}
+
+	// With all env vars supplied, template loads cleanly.
+	t.Setenv("MQ_PASS", "secret")
+	cfg, err := LoadConfigExplicit(cfgPath, true)
+	if err != nil {
+		t.Fatalf("LoadConfigExplicit from template config failed: %v", err)
+	}
+
+	dev, ok := cfg.Environments["dev"]
+	if !ok {
+		t.Fatalf("expected dev environment in loaded config")
+	}
+	if dev.Host != "broker.internal" || dev.Username != "ops" || dev.Password != "secret" || !dev.ReadOnly {
+		t.Errorf("unexpected dev config: host=%q user=%q pass=%q readonly=%v", dev.Host, dev.Username, dev.Password, dev.ReadOnly)
 	}
 }
 
-func TestCreateDefaultConfig(t *testing.T) {
-	tempDir := t.TempDir()
-	nestedConfigPath := tempDir + "/nested/amqcli/config.yml"
-
-	if err := createDefaultConfig(nestedConfigPath); err != nil {
-		t.Fatalf("createDefaultConfig failed: %v", err)
+func TestLoadConfigExplicit_MissingFailsWithoutFallback(t *testing.T) {
+	missing := t.TempDir() + "/does-not-exist.yml"
+	if _, err := LoadConfigExplicit(missing, true); err == nil {
+		t.Fatalf("expected error for missing explicit config path")
 	}
+}
 
-	cfg, err := LoadConfig(nestedConfigPath)
+func TestParseConfig_URLOnlyNormalizationAndProtocolValidation(t *testing.T) {
+	yamlData := `
+environments:
+  urlonly:
+    broker_type: "ARTEMIS"
+    protocol: "AMQP"
+    paths:
+      amqp_url: "amqp://broker.example:5672"
+      jolokia_url: "https://broker.example:8443/console/jolokia"
+`
+	cfg, err := parseConfig([]byte(yamlData))
 	if err != nil {
-		t.Fatalf("LoadConfig from created default config failed: %v", err)
+		t.Fatalf("unexpected error parsing URL-only config: %v", err)
+	}
+	env := cfg.Environments["urlonly"]
+	if env.Protocol != "amqp" || env.BrokerType != "artemis" {
+		t.Errorf("expected normalized protocol/brokerType, got %q/%q", env.Protocol, env.BrokerType)
+	}
+	if env.Timeouts.Jolokia != 10*time.Second || env.Messaging.BrowseLimit != DefaultBrowseLimit {
+		t.Errorf("expected default timeouts/browseLimit for URL-only config, got %v / %d", env.Timeouts.Jolokia, env.Messaging.BrowseLimit)
+	}
+	if env.JolokiaURL != "https://broker.example:8443/console/jolokia" {
+		t.Errorf("unexpected jolokia_url: %q", env.JolokiaURL)
 	}
 
-	if _, ok := cfg.Environments["dev"]; !ok {
-		t.Errorf("expected dev environment in default config")
+	// Unsupported protocol must fail closed.
+	badProto := `
+environments:
+  bad:
+    protocol: "mqtt"
+    host: "127.0.0.1"
+`
+	if _, err := parseConfig([]byte(badProto)); err == nil {
+		t.Fatalf("expected error for unsupported protocol mqtt")
 	}
+}
+
+func unsetEnvForTest(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("failed to unset %s: %v", key, err)
+		}
+	}
+}
+
+func writeSelectiveEnvTestConfig(t *testing.T) string {
+	t.Helper()
+	yamlData := `
+global:
+  refresh_interval: 2s
+  encoding: "utf-8"
+  view_stats: false
+
+environments:
+  dev:
+    broker_type: "auto"
+    protocol: "stomp"
+    host: "${MQ_HOST:-127.0.0.1}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
+    readonly: false
+  prod:
+    broker_type: "auto"
+    protocol: "${MQ_PROD_PROTOCOL}"
+    host: "${MQ_PROD_HOST}"
+    username: "${MQ_PROD_USER}"
+    password: "${MQ_PROD_PASS}"
+    readonly: ${MQ_PROD_READONLY}
+    messaging:
+      browse_limit: ${MQ_PROD_BROWSE_LIMIT}
+`
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(cfgPath, []byte(yamlData), 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+	return cfgPath
+}
+
+func TestLoadConfigForEnv_SelectiveExpansion(t *testing.T) {
+	cfgPath := writeSelectiveEnvTestConfig(t)
+
+	t.Run("dev succeeds when MQ_USER and MQ_PASS set and MQ_PROD_* unset", func(t *testing.T) {
+		unsetEnvForTest(t, "MQ_HOST", "MQ_PROD_HOST", "MQ_PROD_USER", "MQ_PROD_PASS", "MQ_PROD_PROTOCOL", "MQ_PROD_READONLY", "MQ_PROD_BROWSE_LIMIT")
+		t.Setenv("MQ_USER", "dev-user")
+		t.Setenv("MQ_PASS", "01234:pass#word")
+
+		cfg, err := LoadConfigForEnv(cfgPath, true, "dev")
+		if err != nil {
+			t.Fatalf("expected dev load to succeed, got error: %v", err)
+		}
+		dev, ok := cfg.Environments["dev"]
+		if !ok {
+			t.Fatalf("expected dev environment to be present")
+		}
+		if dev.Host != "127.0.0.1" || dev.Username != "dev-user" || dev.Password != "01234:pass#word" {
+			t.Errorf("unexpected dev credentials/host: host=%q user=%q pass=%q", dev.Host, dev.Username, dev.Password)
+		}
+		if _, hasProd := cfg.Environments["prod"]; hasProd {
+			t.Errorf("expected unrelated prod environment to be skipped when loading dev")
+		}
+	})
+
+	t.Run("dev fails closed when MQ_PASS unset even if MQ_PROD_* set", func(t *testing.T) {
+		unsetEnvForTest(t, "MQ_PASS")
+		t.Setenv("MQ_USER", "dev-user")
+		t.Setenv("MQ_PROD_HOST", "10.0.0.5")
+		t.Setenv("MQ_PROD_USER", "prod-user")
+		t.Setenv("MQ_PROD_PASS", "prod-secret")
+		t.Setenv("MQ_PROD_PROTOCOL", "amqp")
+		t.Setenv("MQ_PROD_READONLY", "true")
+		t.Setenv("MQ_PROD_BROWSE_LIMIT", "500")
+
+		_, err := LoadConfigForEnv(cfgPath, true, "dev")
+		if err == nil {
+			t.Fatalf("expected error when MQ_PASS is unset")
+		}
+		if !strings.Contains(err.Error(), "MQ_PASS") {
+			t.Errorf("expected error to mention MQ_PASS, got: %v", err)
+		}
+	})
+
+	t.Run("prod fails closed when MQ_PROD_PASS unset", func(t *testing.T) {
+		unsetEnvForTest(t, "MQ_PROD_PASS")
+		t.Setenv("MQ_USER", "dev-user")
+		t.Setenv("MQ_PASS", "dev-secret")
+		t.Setenv("MQ_PROD_HOST", "10.0.0.5")
+		t.Setenv("MQ_PROD_USER", "prod-user")
+		t.Setenv("MQ_PROD_PROTOCOL", "amqp")
+		t.Setenv("MQ_PROD_READONLY", "true")
+		t.Setenv("MQ_PROD_BROWSE_LIMIT", "500")
+
+		_, err := LoadConfigForEnv(cfgPath, true, "prod")
+		if err == nil {
+			t.Fatalf("expected error when MQ_PROD_PASS is unset")
+		}
+		if !strings.Contains(err.Error(), "MQ_PROD_PASS") {
+			t.Errorf("expected error to mention MQ_PROD_PASS, got: %v", err)
+		}
+	})
+
+	t.Run("nonexistent env does not fail spuriously on dev/prod unset vars", func(t *testing.T) {
+		unsetEnvForTest(t, "MQ_USER", "MQ_PASS", "MQ_PROD_HOST", "MQ_PROD_USER", "MQ_PROD_PASS", "MQ_PROD_PROTOCOL", "MQ_PROD_READONLY", "MQ_PROD_BROWSE_LIMIT")
+
+		cfg, err := LoadConfigForEnv(cfgPath, true, "staging")
+		if err != nil {
+			t.Fatalf("expected nonexistent env load not to fail on unrelated env vars, got: %v", err)
+		}
+		if _, ok := cfg.Environments["staging"]; ok {
+			t.Errorf("expected staging environment to be absent")
+		}
+		if len(cfg.Environments) != 0 {
+			t.Errorf("expected 0 environments when target env is absent, got %d", len(cfg.Environments))
+		}
+	})
+
+	t.Run("LoadConfig with empty targetEnv fails closed if any active env has unset vars", func(t *testing.T) {
+		unsetEnvForTest(t, "MQ_PROD_PASS", "MQ_PROD_HOST", "MQ_PROD_USER", "MQ_PROD_PROTOCOL", "MQ_PROD_READONLY", "MQ_PROD_BROWSE_LIMIT")
+		t.Setenv("MQ_USER", "dev-user")
+		t.Setenv("MQ_PASS", "dev-secret")
+
+		if _, err := LoadConfig(cfgPath); err == nil {
+			t.Fatalf("expected LoadConfig to fail closed when prod env vars are unset")
+		}
+	})
+}
+
+func TestParseConfigForEnv_GlobalUnsetAndScalarTypes(t *testing.T) {
+	yamlWithGlobalVar := `
+global:
+  refresh_interval: ${TEST_REFRESH_INT:-3s}
+  encoding: "${TEST_GLOBAL_ENCODING}"
+  view_stats: ${TEST_VIEW_STATS:-true}
+
+environments:
+  dev:
+    host: "${TEST_HOST:-127.0.0.1}"
+    readonly: ${TEST_READONLY:-true}
+    ports:
+      stomp: ${TEST_STOMP_PORT:-6161}
+      web: "${TEST_WEB_PORT:-8161}"
+    messaging:
+      browse_limit: ${TEST_BROWSE_LIMIT:-250}
+`
+	t.Run("unresolved global variable fails closed even for nonexistent targetEnv", func(t *testing.T) {
+		unsetEnvForTest(t, "TEST_GLOBAL_ENCODING", "TEST_REFRESH_INT", "TEST_VIEW_STATS")
+		_, err := parseConfigForEnv([]byte(yamlWithGlobalVar), "staging")
+		if err == nil {
+			t.Fatalf("expected error for unresolved global variable")
+		}
+		if !strings.Contains(err.Error(), "TEST_GLOBAL_ENCODING") {
+			t.Errorf("expected error to mention TEST_GLOBAL_ENCODING, got: %v", err)
+		}
+	})
+
+	t.Run("expanded unquoted int, bool, duration, and port scalars unmarshal properly", func(t *testing.T) {
+		unsetEnvForTest(t, "TEST_REFRESH_INT", "TEST_VIEW_STATS", "TEST_HOST", "TEST_READONLY", "TEST_STOMP_PORT", "TEST_WEB_PORT", "TEST_BROWSE_LIMIT")
+		t.Setenv("TEST_GLOBAL_ENCODING", "cp949")
+
+		cfg, err := parseConfigForEnv([]byte(yamlWithGlobalVar), "dev")
+		if err != nil {
+			t.Fatalf("unexpected error parsing scalar env expansions: %v", err)
+		}
+		if cfg.RefreshInterval != 3*time.Second {
+			t.Errorf("expected refresh_interval 3s, got %v", cfg.RefreshInterval)
+		}
+		if cfg.Encoding != "cp949" {
+			t.Errorf("expected encoding cp949, got %q", cfg.Encoding)
+		}
+		if !cfg.ViewStats {
+			t.Errorf("expected view_stats true, got false")
+		}
+		dev := cfg.Environments["dev"]
+		if !dev.ReadOnly {
+			t.Errorf("expected dev.ReadOnly true, got false")
+		}
+		if dev.Ports.Stomp != "6161" || dev.Ports.Web != "8161" {
+			t.Errorf("unexpected ports: stomp=%q web=%q", dev.Ports.Stomp, dev.Ports.Web)
+		}
+		if dev.Messaging.BrowseLimit != 250 {
+			t.Errorf("expected browse_limit 250, got %d", dev.Messaging.BrowseLimit)
+		}
+	})
+}
+
+func TestRepositoryConfigYML_NoDefaultOrLiteralCredentials(t *testing.T) {
+	repoConfigPath := filepath.Join("..", "config.yml")
+	raw, err := os.ReadFile(repoConfigPath)
+	if err != nil {
+		t.Fatalf("failed to read repository config.yml: %v", err)
+	}
+	content := string(raw)
+
+	forbidden := []string{
+		":-admin",
+		":-password",
+		"prod-password",
+		"10.0.0.5",
+		`username: "admin"`,
+		`password: "admin"`,
+	}
+	for _, token := range forbidden {
+		if strings.Contains(content, token) {
+			t.Errorf("repository config.yml must not contain default or literal credential token %q", token)
+		}
+	}
+
+	unsetEnvForTest(t, "MQ_HOST", "MQ_PROD_HOST", "MQ_PROD_USER", "MQ_PROD_PASS")
+	t.Setenv("MQ_USER", "dev-ops")
+	t.Setenv("MQ_PASS", "dev-pass")
+
+	cfg, err := LoadConfigForEnv(repoConfigPath, true, "dev")
+	if err != nil {
+		t.Fatalf("LoadConfigForEnv(../config.yml, true, dev) failed: %v", err)
+	}
+	dev, ok := cfg.Environments["dev"]
+	if !ok {
+		t.Fatalf("expected dev environment in repository config.yml")
+	}
+	if dev.Host != "127.0.0.1" || dev.Username != "dev-ops" || dev.Password != "dev-pass" {
+		t.Errorf("unexpected dev config from repository config.yml: host=%q user=%q pass=%q", dev.Host, dev.Username, dev.Password)
+	}
+}
+
+func TestLoadConfig_EmptyEnvVarFailsClosed(t *testing.T) {
+	yamlData := `
+environments:
+  dev:
+    host: "${MQ_HOST:-127.0.0.1}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
+`
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(cfgPath, []byte(yamlData), 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+
+	t.Setenv("MQ_HOST", "")
+	t.Setenv("MQ_USER", "dev-user")
+	t.Setenv("MQ_PASS", "")
+
+	t.Run("LoadConfigForEnv fails closed on empty MQ_PASS", func(t *testing.T) {
+		_, err := LoadConfigForEnv(cfgPath, true, "dev")
+		if err == nil {
+			t.Fatalf("expected LoadConfigForEnv to fail when MQ_PASS is empty")
+		}
+		if !strings.Contains(err.Error(), "MQ_PASS") {
+			t.Errorf("expected error to mention MQ_PASS, got: %v", err)
+		}
+	})
+
+	t.Run("LoadConfig fails closed on empty MQ_PASS", func(t *testing.T) {
+		_, err := LoadConfig(cfgPath)
+		if err == nil {
+			t.Fatalf("expected LoadConfig to fail when MQ_PASS is empty")
+		}
+		if !strings.Contains(err.Error(), "MQ_PASS") {
+			t.Errorf("expected error to mention MQ_PASS, got: %v", err)
+		}
+	})
+
+	t.Run("empty MQ_HOST with default falls back to 127.0.0.1 when MQ_PASS set", func(t *testing.T) {
+		t.Setenv("MQ_PASS", "dev-secret")
+		cfg, err := LoadConfigForEnv(cfgPath, true, "dev")
+		if err != nil {
+			t.Fatalf("expected load to succeed with default host fallback: %v", err)
+		}
+		if cfg.Environments["dev"].Host != "127.0.0.1" {
+			t.Errorf("expected host fallback 127.0.0.1, got %q", cfg.Environments["dev"].Host)
+		}
+	})
+}
+
+func TestLoadConfig_LiteralDollarPreserved(t *testing.T) {
+	yamlData := `
+environments:
+  literal:
+    host: "127.0.0.1"
+    username: "user$100"
+    password: "pa$word_${unclosed"
+    messaging:
+      temp_queue_prefix: "a$b$c."
+  envval:
+    host: "${MQ_HOST:-127.0.0.1}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
+`
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(cfgPath, []byte(yamlData), 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+
+	t.Setenv("word", "CORRUPTED")
+	t.Setenv("b", "CORRUPTED")
+	t.Setenv("MQ_HOST", "")
+	t.Setenv("MQ_USER", "ops$100")
+	t.Setenv("MQ_PASS", "pa$word_${unclosed")
+
+	t.Run("LoadConfig preserves bare dollar signs", func(t *testing.T) {
+		cfg, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("LoadConfig failed: %v", err)
+		}
+		lit := cfg.Environments["literal"]
+		if lit.Username != "user$100" || lit.Password != "pa$word_${unclosed" || lit.Messaging.TempQueuePrefix != "a$b$c." {
+			t.Errorf("literal env mutated: user=%q pass=%q prefix=%q", lit.Username, lit.Password, lit.Messaging.TempQueuePrefix)
+		}
+		ev := cfg.Environments["envval"]
+		if ev.Username != "ops$100" || ev.Password != "pa$word_${unclosed" {
+			t.Errorf("envval mutated: user=%q pass=%q", ev.Username, ev.Password)
+		}
+	})
+
+	t.Run("LoadConfigForEnv preserves bare dollar signs", func(t *testing.T) {
+		cfg, err := LoadConfigForEnv(cfgPath, true, "literal")
+		if err != nil {
+			t.Fatalf("LoadConfigForEnv failed: %v", err)
+		}
+		lit := cfg.Environments["literal"]
+		if lit.Username != "user$100" || lit.Password != "pa$word_${unclosed" || lit.Messaging.TempQueuePrefix != "a$b$c." {
+			t.Errorf("literal env mutated in selective load: user=%q pass=%q prefix=%q", lit.Username, lit.Password, lit.Messaging.TempQueuePrefix)
+		}
+	})
+}
+
+func TestParseConfig_AsymmetricCredentialsRejected(t *testing.T) {
+	t.Run("username without password fails closed", func(t *testing.T) {
+		yamlData := `
+environments:
+  dev:
+    host: "127.0.0.1"
+    username: "ops"
+`
+		for _, targetEnv := range []string{"", "dev"} {
+			_, err := parseConfigForEnv([]byte(yamlData), targetEnv)
+			if err == nil {
+				t.Fatalf("expected error for targetEnv=%q when password is omitted", targetEnv)
+			}
+			if !strings.Contains(err.Error(), "incomplete credentials") {
+				t.Errorf("expected incomplete credentials error, got: %v", err)
+			}
+		}
+	})
+
+	t.Run("password without username fails closed", func(t *testing.T) {
+		yamlData := `
+environments:
+  dev:
+    host: "127.0.0.1"
+    password: "secret"
+`
+		for _, targetEnv := range []string{"", "dev"} {
+			_, err := parseConfigForEnv([]byte(yamlData), targetEnv)
+			if err == nil {
+				t.Fatalf("expected error for targetEnv=%q when username is omitted", targetEnv)
+			}
+			if !strings.Contains(err.Error(), "incomplete credentials") {
+				t.Errorf("expected incomplete credentials error, got: %v", err)
+			}
+		}
+	})
+
+	t.Run("both omitted succeeds", func(t *testing.T) {
+		yamlData := `
+environments:
+  dev:
+    host: "127.0.0.1"
+`
+		if _, err := parseConfigForEnv([]byte(yamlData), "dev"); err != nil {
+			t.Fatalf("expected omitted credentials to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("both set succeeds", func(t *testing.T) {
+		yamlData := `
+environments:
+  dev:
+    host: "127.0.0.1"
+    username: "ops"
+    password: "secret"
+`
+		if _, err := parseConfigForEnv([]byte(yamlData), "dev"); err != nil {
+			t.Fatalf("expected complete credentials to succeed, got: %v", err)
+		}
+	})
 }

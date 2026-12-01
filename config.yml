@@ -15,13 +15,13 @@ environments:
     broker_type: "auto"         # Broker type: "auto", "classic", "artemis"
     protocol: "stomp"           # Messaging protocol: "stomp" or "amqp"
     host: "${MQ_HOST:-127.0.0.1}"
-    username: "${MQ_USER:-admin}"
-    password: "${MQ_PASS:-admin}"
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
     readonly: false             # Read-only mode (blocks message send/delete/purge)
 
     # 2. Ports & Paths (Network ports and custom URLs)
     ports:
-      stomp: "61613"            # STOMP port (default: 61613)
+      stomp: "6161"             # STOMP port (default: 61613; this site uses 6161)
       amqp: "5672"              # AMQP 1.0 port (default: 5672)
       web: "8161"               # Jolokia Web Console port (default: 8161)
     paths:
@@ -54,9 +54,9 @@ environments:
   prod:
     broker_type: "auto"
     protocol: "amqp"
-    host: "10.0.0.5"
-    username: "admin"
-    password: "prod-password"
+    host: "${MQ_PROD_HOST}"
+    username: "${MQ_PROD_USER}"
+    password: "${MQ_PROD_PASS}"
     readonly: true
     ports:
       amqp: "5672"
