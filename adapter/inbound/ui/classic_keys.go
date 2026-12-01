@@ -70,6 +70,8 @@ func (m *ClassicAppModel) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selectedMessages = make(map[string]bool)
 			m.isFiltered = false
 			m.filterKeyword = ""
+			m.isLoadingMore = false
+			m.moreExhausted = false
 			m.msgTable.SetRows([]table.Row{})
 			return m, tea.Batch(m.fetchMessages(), m.fetchQueues())
 		}
@@ -253,15 +255,8 @@ func (m *ClassicAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.currentState = classicStateTopics
 		return m, nil
 	case "tab", "1", "2", "left", "right":
-		if m.topicDetailTab == 0 {
-			m.topicDetailTab = 1
-			m.topicSubscribersTable.Blur()
-			m.topicProducersTable.Focus()
-		} else {
-			m.topicDetailTab = 0
-			m.topicSubscribersTable.Focus()
-			m.topicProducersTable.Blur()
-		}
+		hasProducers := m.selectedTopicDetail != nil && len(m.selectedTopicDetail.Producers) > 0
+		toggleDetailTab(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, hasProducers)
 		return m, nil
 	case "r", "R", "f5":
 		if m.selectedTopicDetail != nil {
@@ -287,14 +282,18 @@ func (m *ClassicAppModel) updateMessageList(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		if m.isFiltered {
 			m.isFiltered = false
 			m.filterKeyword = ""
+			m.moreExhausted = false
 			m.updateMessageTableRows()
 			return m, m.fetchMessages()
 		}
 		m.currentState = classicStateList
 		m.selectedQueue = ""
+		m.isLoadingMore = false
+		m.moreExhausted = false
 		m.selectedMessages = make(map[string]bool)
 		return m, m.fetchQueues()
 	case "r", "R", "f5":
+		m.moreExhausted = false
 		return m, tea.Batch(m.fetchMessages(), m.fetchQueues(), m.fetchBrokerStats(), m.fetchJVMStats())
 	case "f3", "ctrl+f", "/":
 		m.currentState = classicStateSearch
@@ -334,7 +333,33 @@ func (m *ClassicAppModel) updateMessageList(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 	}
 	var cmd tea.Cmd
 	m.msgTable, cmd = m.msgTable.Update(msg)
+	if moreCmd := m.maybeLoadMoreMessages(); moreCmd != nil {
+		return m, tea.Batch(cmd, moreCmd)
+	}
 	return m, cmd
+}
+
+func (m *ClassicAppModel) maybeLoadMoreMessages() tea.Cmd {
+	if m.currentState != classicStateMessageList || m.isLoadingMore || m.moreExhausted || len(m.messages) == 0 {
+		return nil
+	}
+	curr := m.msgTable.Cursor()
+	total := len(m.msgTable.Rows())
+	if curr < total-5 || total < 100 {
+		return nil
+	}
+	var pending int64
+	for _, q := range m.queues {
+		if q.Name == m.selectedQueue {
+			pending = q.Pending
+			break
+		}
+	}
+	if int64(len(m.messages)) >= pending || len(m.messages) >= m.classicMaxWindow() {
+		return nil
+	}
+	m.isLoadingMore = true
+	return m.fetchMoreMessages()
 }
 
 func (m *ClassicAppModel) toggleSelectedClassicMessage() bool {
@@ -541,18 +566,15 @@ func (m *ClassicAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.queueDetailTab = 0
 		return m, nil
 	case "tab", "1", "2", "left", "right":
-		if m.queueDetailTab == 0 {
-			m.queueDetailTab = 1
-			m.consumersTable.Blur()
-			m.queueProducersTable.Focus()
-		} else {
-			m.queueDetailTab = 0
-			m.consumersTable.Focus()
-			m.queueProducersTable.Blur()
-		}
+		hasProducers := m.selectedQueueDetail != nil && len(m.selectedQueueDetail.Producers) > 0
+		toggleDetailTab(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, hasProducers)
 		return m, nil
 	case "r", "R", "f5":
 		return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), m.fetchBrokerStats(), m.fetchJVMStats())
+	case "o", "O":
+		m.err = nil
+		m.statusNotice = "generating queue diagnostic snapshot"
+		return m, m.takeQueueSnapshot()
 	}
 	var cmd tea.Cmd
 	if m.queueDetailTab == 0 {
@@ -767,6 +789,7 @@ func (m *ClassicAppModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterType = t
 		m.filterKeyword = k
 		m.isFiltered = (strings.TrimSpace(k) != "")
+		m.moreExhausted = false
 		m.currentState = classicStateMessageList
 		m.updateMessageTableRows()
 		m.msgTable.GotoTop()

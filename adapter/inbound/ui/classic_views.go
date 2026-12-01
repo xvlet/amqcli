@@ -332,6 +332,7 @@ func (m *ClassicAppModel) renderShortcuts(contentW, baseX, baseY int) string {
 		items = []ShortcutItem{
 			{Key: "Esc", Label: "Back"},
 			{Key: "Tab", Label: "Switch Con/Prod"},
+			{Key: "O", Label: "Snapshot"},
 			{Key: "R", Label: "Refresh"},
 			{Key: "q", Label: "Quit"},
 		}
@@ -498,19 +499,21 @@ func (m *ClassicAppModel) renderQueueInfo(contentW, baseX, startY int) string {
 	if len(qd.Consumers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active consumers.\n", indent)
 	} else {
-		tableStr = RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
-		m.recordTableRegion("consumers", tableStr, baseX, conTableStartY, 1, contentW)
+		rawTbl := RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
+		var tableW int
+		tableStr, tableW = RenderIndentedTableBand(rawTbl, contentW, detailTableIndent)
+		m.recordTableRegion("consumers", rawTbl, baseX+detailTableIndent, conTableStartY, 3, tableW)
+	}
+
+	if len(qd.Producers) == 0 {
+		return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
 	prodTableStartY := conTableStartY + countLines(tableStr) + countLines(prodHeader)
-	var prodTableStr string
-	if len(qd.Producers) == 0 {
-		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
-	} else {
-		prodTableStr = RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
-		m.recordTableRegion("producers", prodTableStr, baseX, prodTableStartY, 1, contentW)
-	}
+	rawProdTbl := RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
+	prodTableStr, prodTableW := RenderIndentedTableBand(rawProdTbl, contentW, detailTableIndent)
+	m.recordTableRegion("producers", rawProdTbl, baseX+detailTableIndent, prodTableStartY, 3, prodTableW)
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
@@ -550,19 +553,21 @@ func (m *ClassicAppModel) renderTopicDetail(contentW, baseX, startY int) string 
 	if len(td.Subscribers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active subscribers.\n", indent)
 	} else {
-		tableStr = RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
-		m.recordTableRegion("topicSubs", tableStr, baseX, subTableStartY, 1, contentW)
+		rawTbl := RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
+		var tableW int
+		tableStr, tableW = RenderIndentedTableBand(rawTbl, contentW, detailTableIndent)
+		m.recordTableRegion("topicSubs", rawTbl, baseX+detailTableIndent, subTableStartY, 3, tableW)
+	}
+
+	if len(td.Producers) == 0 {
+		return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
 	prodTableStartY := subTableStartY + countLines(tableStr) + countLines(prodHeader)
-	var prodTableStr string
-	if len(td.Producers) == 0 {
-		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
-	} else {
-		prodTableStr = RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
-		m.recordTableRegion("topicProds", prodTableStr, baseX, prodTableStartY, 1, contentW)
-	}
+	rawProdTbl := RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
+	prodTableStr, prodTableW := RenderIndentedTableBand(rawProdTbl, contentW, detailTableIndent)
+	m.recordTableRegion("topicProds", rawProdTbl, baseX+detailTableIndent, prodTableStartY, 3, prodTableW)
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
@@ -570,12 +575,20 @@ func (m *ClassicAppModel) renderTopicDetail(contentW, baseX, startY int) string 
 func (m *ClassicAppModel) buildProducerRows(producers []domain.Producer) []table.Row {
 	rows := make([]table.Row, len(producers))
 	for i, p := range producers {
+		remoteAddr := stripProtocol(p.RemoteAddress)
+		if remoteAddr == "" {
+			remoteAddr = "-"
+		}
+		user := strings.TrimSpace(p.User)
+		if user == "" {
+			user = "-"
+		}
 		rows[i] = table.Row{
 			p.ProducerID,
 			p.ClientID,
-			stripProtocol(p.RemoteAddress),
+			remoteAddr,
 			strconv.FormatInt(p.SentCount, 10),
-			p.User,
+			user,
 		}
 	}
 	return rows
@@ -734,38 +747,15 @@ func (m *ClassicAppModel) resizeClassicTopicAndDetailTables(innerUsableWidth int
 		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	})
 
-	prodSlack := innerUsableWidth - 70 - 2
-	if prodSlack > 40 {
-		prodSlack = 40
-	}
-	if prodSlack < 16 {
-		prodSlack = 16
-	}
-	prodCols := []table.Column{
-		{Title: "Producer ID", Width: prodSlack},
-		{Title: "Client ID", Width: 24},
-		{Title: "Remote Address", Width: 22},
-		{Title: "Sent", Width: 12},
-		{Title: "User", Width: 12},
-	}
-	m.topicProducersTable.SetColumns(prodCols)
-	m.queueProducersTable.SetColumns(prodCols)
+	m.fitClassicDetailTableColumns()
+}
 
-	subSlack := innerUsableWidth - 80 - 2
-	if subSlack > 40 {
-		subSlack = 40
-	}
-	if subSlack < 16 {
-		subSlack = 16
-	}
-	m.topicSubscribersTable.SetColumns([]table.Column{
-		{Title: "Consumer ID", Width: subSlack},
-		{Title: "Client ID", Width: 24},
-		{Title: "Remote Address", Width: 22},
-		{Title: "Enqueued", Width: 10},
-		{Title: "Dequeued", Width: 10},
-		{Title: "Filter", Width: 14},
-	})
+func (m *ClassicAppModel) fitClassicDetailTableColumns() {
+	maxW := detailTableMaxWidth(m.width)
+	m.consumersTable.SetColumns(fitDetailConsumerColumns(m.consumersTable.Rows(), maxW))
+	m.queueProducersTable.SetColumns(fitDetailProducerColumns(m.queueProducersTable.Rows(), maxW))
+	m.topicProducersTable.SetColumns(fitDetailProducerColumns(m.topicProducersTable.Rows(), maxW))
+	m.topicSubscribersTable.SetColumns(fitDetailSubscriberColumns(m.topicSubscribersTable.Rows(), maxW))
 }
 
 func (m *ClassicAppModel) recalculateTableHeights() {

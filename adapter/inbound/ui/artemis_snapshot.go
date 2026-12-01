@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -105,34 +104,15 @@ func (m *ArtemisAppModel) takeSnapshot() tea.Cmd {
 			title = fmt.Sprintf("ActiveMQ Artemis Queue Diagnostic Snapshot (%s)", data.qName)
 		}
 		filename := fmt.Sprintf("%s_%s.txt", prefix, now.Format("20060102_150405"))
-		// #nosec G304 -- filename is auto-generated locally
-		f, err := os.Create(filename)
-		if err != nil {
-			return snapshotSavedMsg{err: err}
-		}
-		var writeErr error
-		writef := func(format string, args ...interface{}) {
-			if writeErr != nil {
-				return
+		return writeSnapshotFile(filename, func(writef func(string, ...interface{})) {
+			appendSnapshotHeader(writef, data, now, title)
+			if data.isQueueSnapshot {
+				appendSnapshotQueueDetail(writef, data)
+			} else {
+				appendSnapshotBrokerMetrics(writef, data)
+				appendSnapshotQueuesAndAddresses(writef, data)
 			}
-			_, writeErr = fmt.Fprintf(f, format, args...)
-		}
-
-		appendSnapshotHeader(writef, data, now, title)
-		if data.isQueueSnapshot {
-			appendSnapshotQueueDetail(writef, data)
-		} else {
-			appendSnapshotBrokerMetrics(writef, data)
-			appendSnapshotQueuesAndAddresses(writef, data)
-		}
-
-		if closeErr := f.Close(); closeErr != nil && writeErr == nil {
-			writeErr = closeErr
-		}
-		if writeErr != nil {
-			return snapshotSavedMsg{err: writeErr}
-		}
-		return snapshotSavedMsg{err: nil, filename: filename}
+		})
 	}
 }
 

@@ -1023,8 +1023,10 @@ func (m *ArtemisAppModel) renderSessionDetail(contentW, baseX, startY int) strin
 	if len(m.sessionConsumersTable.Rows()) == 0 {
 		consBody = indent + "  " + mutedSt.Render("No consumers bound to this session.") + "\n"
 	} else {
-		consBody = RenderStyledTable(m.sessionConsumersTable, styleSessionDetailConsumerCell)
-		m.recordTableRegion("sessionConsumers", consBody, baseX, consY, contentW, false)
+		rawCons := RenderStyledTable(m.sessionConsumersTable, styleSessionDetailConsumerCell)
+		var consW int
+		consBody, consW = RenderIndentedTableBand(rawCons, contentW, detailTableIndent)
+		m.recordTableRegion("sessionConsumers", rawCons, baseX+detailTableIndent, consY, consW, true)
 	}
 
 	prodHeader := "\n" + indent + prodTitle + "\n"
@@ -1033,8 +1035,10 @@ func (m *ArtemisAppModel) renderSessionDetail(contentW, baseX, startY int) strin
 	if len(m.sessionProducersTable.Rows()) == 0 {
 		prodBody = indent + "  " + mutedSt.Render("No producers bound to this session.") + "\n"
 	} else {
-		prodBody = RenderStyledTable(m.sessionProducersTable, styleSessionDetailProducerCell)
-		m.recordTableRegion("sessionProducers", prodBody, baseX, prodY, contentW, false)
+		rawProd := RenderStyledTable(m.sessionProducersTable, styleSessionDetailProducerCell)
+		var prodW int
+		prodBody, prodW = RenderIndentedTableBand(rawProd, contentW, detailTableIndent)
+		m.recordTableRegion("sessionProducers", rawProd, baseX+detailTableIndent, prodY, prodW, true)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, meta.String()+consHeader, consBody, prodHeader, prodBody)

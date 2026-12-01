@@ -5,13 +5,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/domain"
-	"time"
 )
 
 type (
@@ -268,10 +269,16 @@ func makeUsageBar(percent float64, bytes int64, isASCII bool) string {
 }
 
 func truncateStr(s string, max int) string {
-	if len(s) > max {
-		return s[:max-2] + ".."
+	if max <= 0 {
+		return ""
 	}
-	return s
+	if runewidth.StringWidth(s) <= max {
+		return s
+	}
+	if max <= 2 {
+		return runewidth.Truncate(s, max, "")
+	}
+	return runewidth.Truncate(s, max, "..")
 }
 
 func stripProtocol(s string) string {
@@ -1217,4 +1224,159 @@ func FormatProtocolBadge(proto string) string {
 		Background(bg).
 		Padding(0, 1).
 		Render(upper)
+}
+
+// detailTableIndent aligns detail sub-table divider lines with section headers
+// ("   [ Active ... ]") at col 4, while cell left-padding (1 space) aligns table
+// header/cell text with "[ Name ]" under "[ Queue Statistics ]" at col 5.
+const detailTableIndent = 4
+
+// RenderIndentedTableBand renders a table with top/bottom header divider bands
+// indented by indent spaces and returns the rendered string and effective band width.
+func RenderIndentedTableBand(rawTbl string, contentW, indent int) (string, int) {
+	tableW := contentW - indent
+	if tableW < 20 {
+		tableW = 20
+	}
+	band := RenderTableBand(rawTbl, tableW)
+	if indent <= 0 {
+		return band, tableW
+	}
+	pad := strings.Repeat(" ", indent)
+	lines := strings.Split(band, "\n")
+	for i, ln := range lines {
+		lines[i] = pad + ln
+	}
+	return strings.Join(lines, "\n"), tableW
+}
+
+func detailTableMaxWidth(termWidth int) int {
+	if termWidth <= 0 {
+		return 0
+	}
+	maxW := termWidth - 4 - detailTableIndent
+	if maxW < 40 {
+		maxW = 40
+	}
+	return maxW
+}
+
+type detailColSpec struct {
+	title    string
+	minW     int
+	defaultW int
+	maxW     int
+	flex     bool
+}
+
+// fitColumnsToContent sizes each column tightly to max(header, row values) + 1
+// (avoiding excess empty gaps while preventing truncation), then proportionally
+// shrinks flex columns only when total rendered width exceeds maxTotalW.
+func fitColumnsToContent(specs []detailColSpec, rows []table.Row, maxTotalW int) []table.Column {
+	widths := make([]int, len(specs))
+	for i, s := range specs {
+		w := s.defaultW
+		if len(rows) > 0 {
+			w = runewidth.StringWidth(s.title)
+			for _, r := range rows {
+				if i < len(r) {
+					if cw := runewidth.StringWidth(r[i]); cw > w {
+						w = cw
+					}
+				}
+			}
+			w++ // 1 char breathing room (+2 cell padding = 3 spaces visual separation)
+		}
+		if w < s.minW {
+			w = s.minW
+		}
+		if w > s.maxW {
+			w = s.maxW
+		}
+		widths[i] = w
+	}
+
+	if maxTotalW > 0 {
+		total := 0
+		for _, w := range widths {
+			total += w + 2 // Padding(0, 1)
+		}
+		for total > maxTotalW {
+			idx := -1
+			for i, s := range specs {
+				if s.flex && widths[i] > s.minW && (idx == -1 || widths[i] > widths[idx]) {
+					idx = i
+				}
+			}
+			if idx == -1 {
+				for i, s := range specs {
+					if widths[i] > s.minW && (idx == -1 || widths[i] > widths[idx]) {
+						idx = i
+					}
+				}
+			}
+			if idx == -1 {
+				break
+			}
+			widths[idx]--
+			total--
+		}
+	}
+
+	cols := make([]table.Column, len(specs))
+	for i, s := range specs {
+		cols[i] = table.Column{Title: s.title, Width: widths[i]}
+	}
+	return cols
+}
+
+func fitDetailProducerColumns(rows []table.Row, maxTotalW int) []table.Column {
+	return fitColumnsToContent([]detailColSpec{
+		{title: "Producer ID", minW: 18, defaultW: 46, maxW: 56, flex: true},
+		{title: "Client ID", minW: 16, defaultW: 40, maxW: 52, flex: true},
+		{title: "Remote Address", minW: 14, defaultW: 22, maxW: 22, flex: false},
+		{title: "Sent", minW: 6, defaultW: 10, maxW: 12, flex: false},
+		{title: "User", minW: 6, defaultW: 10, maxW: 16, flex: false},
+	}, rows, maxTotalW)
+}
+
+func fitDetailConsumerColumns(rows []table.Row, maxTotalW int) []table.Column {
+	return fitColumnsToContent([]detailColSpec{
+		{title: "PID", minW: 6, defaultW: 10, maxW: 12, flex: false},
+		{title: "Remote Address", minW: 14, defaultW: 22, maxW: 22, flex: false},
+		{title: "Client ID", minW: 18, defaultW: 44, maxW: 52, flex: true},
+		{title: "Dequeues", minW: 8, defaultW: 10, maxW: 14, flex: false},
+		{title: "Uptime", minW: 8, defaultW: 12, maxW: 16, flex: false},
+	}, rows, maxTotalW)
+}
+
+func fitDetailSubscriberColumns(rows []table.Row, maxTotalW int) []table.Column {
+	return fitColumnsToContent([]detailColSpec{
+		{title: "Consumer ID", minW: 16, defaultW: 36, maxW: 52, flex: true},
+		{title: "Client ID", minW: 16, defaultW: 30, maxW: 48, flex: true},
+		{title: "Remote Address", minW: 14, defaultW: 22, maxW: 22, flex: false},
+		{title: "Enqueued", minW: 8, defaultW: 10, maxW: 14, flex: false},
+		{title: "Dequeued", minW: 8, defaultW: 10, maxW: 14, flex: false},
+		{title: "Filter", minW: 8, defaultW: 14, maxW: 24, flex: true},
+	}, rows, maxTotalW)
+}
+
+func toggleDetailTab(tab *int, primary, secondary *table.Model, hasSecondary bool) {
+	if *tab == 0 && hasSecondary {
+		*tab = 1
+		primary.Blur()
+		secondary.Focus()
+		return
+	}
+	*tab = 0
+	primary.Focus()
+	secondary.Blur()
+}
+
+func syncDetailTabWithSecondary(tab *int, primary, secondary *table.Model, hasSecondary bool) {
+	if !hasSecondary && *tab != 0 {
+		*tab = 0
+		primary.Focus()
+		secondary.Blur()
+	}
 }

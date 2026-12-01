@@ -126,8 +126,10 @@ type ClassicAppModel struct {
 	selectedQueueDetail *domain.QueueDetail
 	connections         []domain.Connection
 
-	defaultTTL time.Duration
-	isFetching bool
+	defaultTTL    time.Duration
+	isFetching    bool
+	isLoadingMore bool
+	moreExhausted bool
 
 	searchForm       SearchFormModel
 	isFiltered       bool
@@ -237,10 +239,10 @@ func (m *ClassicAppModel) initClassicTables() {
 	})
 
 	prodCols := []table.Column{
-		{Title: "Producer ID", Width: 28},
-		{Title: "Client ID", Width: 24},
+		{Title: "Producer ID", Width: 46},
+		{Title: "Client ID", Width: 40},
 		{Title: "Remote Address", Width: 22},
-		{Title: "Sent", Width: 12},
+		{Title: "Sent", Width: 10},
 		{Title: "User", Width: 12},
 	}
 	m.queueProducersTable = newTbl(prodCols)
@@ -423,17 +425,49 @@ func (m *ClassicAppModel) fetchTopicDetail(name string) tea.Cmd {
 	}
 }
 
+const classicMaxBrowseWindow = 10000
+
+func (m *ClassicAppModel) classicMaxWindow() int {
+	maxW := classicMaxBrowseWindow
+	if m.browseLimit > maxW {
+		maxW = m.browseLimit
+	}
+	return maxW
+}
+
+func buildClassicBrowseSelector(isFiltered bool, filterType, filterKeyword string) string {
+	if !isFiltered || strings.TrimSpace(filterKeyword) == "" {
+		return ""
+	}
+	target := "JMSCorrelationID"
+	if filterType == SearchTypeMessageID {
+		target = "JMSMessageID"
+	}
+	return fmt.Sprintf("%s LIKE '%%%s%%'", target, strings.ReplaceAll(filterKeyword, "'", "''"))
+}
+
 func (m *ClassicAppModel) fetchMessages() tea.Cmd {
 	queueName := m.selectedQueue
 	limit := m.browseLimit
 	if limit <= 0 {
 		limit = config.DefaultBrowseLimit
 	}
+	if len(m.messages) > limit {
+		limit = len(m.messages)
+	}
+	if m.moreExhausted && len(m.messages) > 0 && len(m.messages) >= limit {
+		// Probe one extra row so a newly arrived message is detected and clears moreExhausted.
+		limit = len(m.messages) + 1
+	}
+	if maxW := m.classicMaxWindow(); limit > maxW {
+		limit = maxW
+	}
+	selector := buildClassicBrowseSelector(m.isFiltered, m.filterType, m.filterKeyword)
 	return func() tea.Msg {
 		if queueName == "" {
 			return nil
 		}
-		msgs, err := m.uc.BrowseQueueWithPagination(queueName, limit, "")
+		msgs, err := m.uc.BrowseQueueWithPagination(queueName, limit, selector)
 		if err != nil {
 			return classicFetchErrMsg{err: err}
 		}
@@ -441,83 +475,69 @@ func (m *ClassicAppModel) fetchMessages() tea.Cmd {
 	}
 }
 
-func (m *ClassicAppModel) takeFullSnapshot() tea.Cmd {
-	host := m.host
-	brokerInfo := m.brokerInfo
-	if brokerInfo == "" {
-		brokerInfo = "-"
+type classicMoreMessagesMsg struct {
+	queue string
+	msgs  []domain.Message
+	err   error
+}
+
+func (m *ClassicAppModel) fetchMoreMessages() tea.Cmd {
+	queueName := m.selectedQueue
+	curLen := len(m.messages)
+	step := m.browseLimit
+	if step <= 0 {
+		step = config.DefaultBrowseLimit
 	}
-	status := m.connectionStatusLabel()
-	lastUpdatedStr := "-"
-	if !m.lastUpdated.IsZero() {
-		lastUpdatedStr = m.lastUpdated.Format("2006-01-02 15:04:05")
-	}
-	var connErrStr string
-	if m.connErr != nil {
-		connErrStr = m.connErr.Error()
-	}
-	statsValid := m.hasBrokerStatsData()
-	brokerStats := m.brokerStats
-	queues := append([]domain.Queue(nil), m.queues...)
+	maxW := m.classicMaxWindow()
+	selector := buildClassicBrowseSelector(m.isFiltered, m.filterType, m.filterKeyword)
+	uc := m.uc
 
 	return func() tea.Msg {
-		now := time.Now()
-		filename := fmt.Sprintf("snapshot_%s.txt", now.Format("20060102_150405"))
-		// #nosec G304 -- filename is auto-generated locally
-		f, err := os.Create(filename)
-		if err != nil {
-			return snapshotSavedMsg{err: err}
+		if queueName == "" || curLen == 0 || curLen >= maxW {
+			return classicMoreMessagesMsg{queue: queueName}
 		}
-		var writeErr error
-		writef := func(format string, args ...interface{}) {
-			if writeErr != nil {
-				return
-			}
-			_, writeErr = fmt.Fprintf(f, format, args...)
+		limit := curLen + step
+		if limit > maxW {
+			limit = maxW
 		}
-		writeln := func(s string) {
-			if writeErr != nil {
-				return
-			}
-			_, writeErr = fmt.Fprintln(f, s)
-		}
+		msgs, err := uc.BrowseQueueWithPagination(queueName, limit, selector)
+		return classicMoreMessagesMsg{queue: queueName, msgs: msgs, err: err}
+	}
+}
 
-		doubleLine := strings.Repeat("=", 120)
-		singleLine := strings.Repeat("-", 120)
-
-		writeln(doubleLine)
-		writef("ActiveMQ Diagnostic Snapshot (Generated: %s)\n", now.Format("2006-01-02 15:04:05"))
-		writef("Broker: %s (%s) | Status: %s | Last Updated: %s\n", host, brokerInfo, status, lastUpdatedStr)
-		if connErrStr != "" {
-			writef("Connection Error: %s\n", connErrStr)
+func (m *ClassicAppModel) handleClassicMoreMessages(msg classicMoreMessagesMsg) {
+	m.isLoadingMore = false
+	if msg.queue != m.selectedQueue {
+		return
+	}
+	if msg.err != nil {
+		m.err = msg.err
+		return
+	}
+	if len(msg.msgs) == 0 {
+		m.moreExhausted = true
+		return
+	}
+	existing := make(map[string]bool, len(m.messages))
+	for _, v := range m.messages {
+		if v.MessageID != "" {
+			existing[v.MessageID] = true
 		}
-		if statsValid {
-			writef("Memory: %d%% | Store: %d%% | Temp: %d%%\n",
-				brokerStats.MemoryPercentUsage, brokerStats.StorePercentUsage, brokerStats.TempPercentUsage)
-		} else {
-			writeln("Memory: - | Store: - | Temp: -")
+	}
+	added := 0
+	for _, v := range msg.msgs {
+		if v.MessageID == "" || existing[v.MessageID] {
+			continue
 		}
-		writeln(doubleLine)
-		writeln("")
-
-		writef("[ 1. Queues Summary (%d total) ]\n", len(queues))
-		writeln(doubleLine)
-		writef(" %-46s %12s %12s %12s %12s %15s %12s\n",
-			"Name", "Pending", "Consumers", "Enqueued", "Dequeued", "Memory Usage", "Store Size")
-		writeln(singleLine)
-		for _, q := range queues {
-			writef(" %-46s %12d %12d %12d %12d %14d%% %12s\n",
-				truncateStr(q.Name, 46), q.Pending, q.Consumers, q.Enqueued, q.Dequeued,
-				q.MemoryPercentUsage, formatBytes(q.StoreMessageSize))
-		}
-		writeln(singleLine)
-		if closeErr := f.Close(); closeErr != nil && writeErr == nil {
-			writeErr = closeErr
-		}
-		if writeErr != nil {
-			return snapshotSavedMsg{err: writeErr}
-		}
-		return snapshotSavedMsg{err: nil, filename: filename}
+		existing[v.MessageID] = true
+		m.messages = append(m.messages, v)
+		added++
+	}
+	if added > 0 {
+		m.moreExhausted = false
+		m.updateMessageTableRows()
+	} else {
+		m.moreExhausted = true
 	}
 }
 
@@ -671,16 +691,26 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 		if msg != nil {
 			rows := make([]table.Row, len(msg.Consumers))
 			for i, c := range msg.Consumers {
+				pid := strings.TrimSpace(c.PID)
+				if pid == "" {
+					pid = "-"
+				}
+				uptime := strings.TrimSpace(c.Uptime)
+				if uptime == "" {
+					uptime = "-"
+				}
 				rows[i] = table.Row{
-					c.PID,
+					pid,
 					stripProtocol(c.RemoteAddress),
 					c.ClientID,
 					strconv.FormatInt(c.Dequeues, 10),
-					c.Uptime,
+					uptime,
 				}
 			}
 			m.consumersTable.SetRows(rows)
 			m.queueProducersTable.SetRows(m.buildProducerRows(msg.Producers))
+			syncDetailTabWithSecondary(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, len(msg.Producers) > 0)
+			m.fitClassicDetailTableColumns()
 		}
 		return m, nil, true
 	case *domain.TopicDetail:
@@ -690,6 +720,8 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 		if msg != nil {
 			m.topicSubscribersTable.SetRows(m.buildTopicSubscriberRows(msg.Subscribers))
 			m.topicProducersTable.SetRows(m.buildProducerRows(msg.Producers))
+			syncDetailTabWithSecondary(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, len(msg.Producers) > 0)
+			m.fitClassicDetailTableColumns()
 		}
 		return m, nil, true
 	case []domain.Connection:
@@ -713,12 +745,18 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 	case []domain.Message:
 		m.isFetching = false
 		m.markPollSuccess()
+		if len(msg) > len(m.messages) {
+			m.moreExhausted = false
+		}
 		m.messages = msg
 		m.updateMessageTableRows()
 		if m.msgFirstLoad {
 			m.msgTable.SetCursor(0)
 			m.msgFirstLoad = false
 		}
+		return m, nil, true
+	case classicMoreMessagesMsg:
+		m.handleClassicMoreMessages(msg)
 		return m, nil, true
 	}
 	return m, nil, false

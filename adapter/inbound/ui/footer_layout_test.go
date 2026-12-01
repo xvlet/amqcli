@@ -172,8 +172,9 @@ func TestUltraWideTableColumnCaps(t *testing.T) {
 	if clsApp.queueTable.Columns()[0].Width > 46 {
 		t.Errorf("Classic queueTable Name exceeded cap 46: %d", clsApp.queueTable.Columns()[0].Width)
 	}
-	if clsApp.topicProducersTable.Columns()[0].Width > 40 {
-		t.Errorf("Classic topicProducersTable exceeded cap 40: %d", clsApp.topicProducersTable.Columns()[0].Width)
+	if clsApp.topicProducersTable.Columns()[0].Width > 56 || clsApp.topicProducersTable.Columns()[1].Width > 52 {
+		t.Errorf("Classic topicProducersTable exceeded cap (56/52): ProducerID=%d ClientID=%d",
+			clsApp.topicProducersTable.Columns()[0].Width, clsApp.topicProducersTable.Columns()[1].Width)
 	}
 }
 
@@ -569,11 +570,15 @@ func TestArtemis_MainViews_TabCycleAndDirectShortcutNavigation(t *testing.T) {
 
 	// 5. Detail views (e.g. QueueInfo) must keep their own Tab handler and not jump main views
 	app.currentState = artemisStateQueueInfo
+	app.selectedQueueDetail = &domain.QueueDetail{
+		Name:      "Q1",
+		Producers: []domain.Producer{{ProducerID: "p1", ClientID: "c1"}},
+	}
 	app.queueDetailTab = 0
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyTab})
 	app = m.(*ArtemisAppModel)
 	if app.currentState != artemisStateQueueInfo || app.queueDetailTab != 1 {
-		t.Errorf("QueueInfo Tab should toggle detail sub-tab, got state=%v tab=%d", app.currentState, app.queueDetailTab)
+		t.Errorf("QueueInfo Tab should toggle detail sub-tab when producers exist, got state=%v tab=%d", app.currentState, app.queueDetailTab)
 	}
 }
 
@@ -659,5 +664,307 @@ func TestArtemisConnectionsTable_CompactFitOn120ColTerminal(t *testing.T) {
 	frameW := 120 - 4
 	if totalW > frameW {
 		t.Errorf("120-col connectionsTable rendered width %d exceeds frameW %d", totalW, frameW)
+	}
+}
+
+func assertHeaderHasDividerBand(t *testing.T, label, rendered, headerToken string) {
+	t.Helper()
+	lines := strings.Split(stripANSI(rendered), "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, headerToken) {
+			continue
+		}
+		if i == 0 || !isDividerLine(lines[i-1]) {
+			t.Errorf("%s: missing top divider line directly above header %q (line %d)", label, headerToken, i)
+		}
+		if i+1 >= len(lines) || !isDividerLine(lines[i+1]) {
+			t.Errorf("%s: missing bottom divider line directly below header %q (line %d)", label, headerToken, i)
+		}
+		return
+	}
+	t.Errorf("%s: header containing %q not found in rendered output:\n%s", label, headerToken, stripANSI(rendered))
+}
+
+func TestDetailSubTables_RenderHeaderDividerBands(t *testing.T) {
+	// 1. Classic Queue Info (Active Consumers + Active Producers) & blank PID/Uptime -> "-"
+	clUC := &mockAdaptiveE2EUseCase{brokerType: "classic"}
+	clApp := NewClassicAppModel(clUC, 5*time.Second, "127.0.0.1:61613", "DEV", false, 0, false)
+	m, _ := clApp.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	clApp = m.(*ClassicAppModel)
+	m, _ = clApp.Update(&domain.QueueDetail{
+		Name:          "APIRCV.A.LQ",
+		ConsumerCount: 1,
+		ProducerCount: 1,
+		Consumers: []domain.Consumer{
+			{ClientID: "ID:DIR-N-0200-41131-1796104464257-3:1", RemoteAddress: "tcp://127.0.0.1:12217", Dequeues: 2},
+		},
+		Producers: []domain.Producer{
+			{ProducerID: "ID:prod-1", ClientID: "cli-1", RemoteAddress: "tcp://127.0.0.1:12218", SentCount: 5, User: "admin"},
+		},
+	})
+	clApp = m.(*ClassicAppModel)
+	if rows := clApp.consumersTable.Rows(); len(rows) != 1 || rows[0][0] != "-" || rows[0][4] != "-" {
+		t.Fatalf("Classic blank PID/Uptime should normalize to '-', got %+v", rows)
+	}
+	clQueueOut := clApp.renderQueueInfo(136, 2, 4)
+	assertHeaderHasDividerBand(t, "Classic QueueInfo Consumers", clQueueOut, "Remote Address")
+	assertHeaderHasDividerBand(t, "Classic QueueInfo Producers", clQueueOut, "Producer ID")
+
+	// 2. Classic Topic Detail (Active Subscribers + Active Producers)
+	m, _ = clApp.Update(&domain.TopicDetail{
+		Name:          "ORDERS.T",
+		ConsumerCount: 1,
+		Subscribers: []domain.Consumer{
+			{ConsumerID: "sub-1", ClientID: "cli-sub", RemoteAddress: "tcp://127.0.0.1:12219", Dequeues: 1},
+		},
+		Producers: []domain.Producer{
+			{ProducerID: "ID:prod-t1", ClientID: "cli-p", RemoteAddress: "tcp://127.0.0.1:12220", SentCount: 3},
+		},
+	})
+	clApp = m.(*ClassicAppModel)
+	clTopicOut := clApp.renderTopicDetail(136, 2, 4)
+	assertHeaderHasDividerBand(t, "Classic TopicDetail Subscribers", clTopicOut, "Consumer ID")
+	assertHeaderHasDividerBand(t, "Classic TopicDetail Producers", clTopicOut, "Producer ID")
+
+	// 3. Artemis Queue Info & Topic Detail & Session Detail (6 detail sub-tables)
+	artUC := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	artApp := NewArtemisAppModel(artUC, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	am, _ := artApp.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	artApp = am.(*ArtemisAppModel)
+
+	am, _ = artApp.Update(&domain.QueueDetail{
+		Name:          "ORDERS.Q",
+		ConsumerCount: 1,
+		ProducerCount: 1,
+		Consumers: []domain.Consumer{
+			{ClientID: "art-cli-1", RemoteAddress: "127.0.0.1:33001", Dequeues: 4},
+		},
+		Producers: []domain.Producer{
+			{ProducerID: "art-prod-1", ClientID: "art-p-1", RemoteAddress: "127.0.0.1:33002", SentCount: 7},
+		},
+	})
+	artApp = am.(*ArtemisAppModel)
+	artQueueOut := artApp.renderQueueInfoAt(136, 2, 4)
+	assertHeaderHasDividerBand(t, "Artemis QueueInfo Consumers", artQueueOut, "Remote Address")
+	assertHeaderHasDividerBand(t, "Artemis QueueInfo Producers", artQueueOut, "Producer ID")
+
+	am, _ = artApp.Update(&domain.TopicDetail{
+		Name:          "EVENTS.T",
+		ConsumerCount: 1,
+		Subscribers: []domain.Consumer{
+			{ConsumerID: "art-sub-1", ClientID: "art-s-1", RemoteAddress: "127.0.0.1:33003", Dequeues: 2},
+		},
+		Producers: []domain.Producer{
+			{ProducerID: "art-prod-t1", ClientID: "art-pt-1", RemoteAddress: "127.0.0.1:33004", SentCount: 8},
+		},
+	})
+	artApp = am.(*ArtemisAppModel)
+	artTopicOut := artApp.renderTopicDetail(136, 2, 4)
+	assertHeaderHasDividerBand(t, "Artemis TopicDetail Subscribers", artTopicOut, "Consumer ID")
+	assertHeaderHasDividerBand(t, "Artemis TopicDetail Producers", artTopicOut, "Producer ID")
+
+	artApp.selectedSession = &domain.Session{ID: "sess-1", ConnectionID: "conn-1", User: "admin"}
+	artApp.sessionConsumersTable.SetRows([]table.Row{{"c-1", "ORDERS.Q", "-", "127.0.0.1:33005", "2026-12-01"}})
+	artApp.sessionProducersTable.SetRows([]table.Row{{"p-1", "ORDERS.Q", "127.0.0.1:33006", "10", "admin"}})
+	artSessOut := artApp.renderSessionDetail(136, 2, 4)
+	assertHeaderHasDividerBand(t, "Artemis SessionDetail Consumers", artSessOut, "Consumer ID")
+	assertHeaderHasDividerBand(t, "Artemis SessionDetail Producers", artSessOut, "Producer ID")
+}
+
+func TestDetailSubTables_HideActiveProducersWhenEmpty(t *testing.T) {
+	clUC := &mockAdaptiveE2EUseCase{brokerType: "classic"}
+	clApp := NewClassicAppModel(clUC, 5*time.Second, "127.0.0.1:61613", "DEV", false, 0, false)
+	m, _ := clApp.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	clApp = m.(*ClassicAppModel)
+	m, _ = clApp.Update(&domain.QueueDetail{
+		Name:          "APIRCV.S.LQ",
+		ConsumerCount: 1,
+		Consumers:     []domain.Consumer{{ClientID: "cli-1", RemoteAddress: "127.0.0.1:51000"}},
+	})
+	clApp = m.(*ClassicAppModel)
+	if out := stripANSI(clApp.renderQueueInfo(136, 2, 4)); strings.Contains(out, "Active Producers") || strings.Contains(out, "No active producers") {
+		t.Errorf("Classic QueueInfo should hide Active Producers section when empty:\n%s", out)
+	}
+
+	m, _ = clApp.Update(&domain.TopicDetail{
+		Name:        "EMPTY.PROD.T",
+		Subscribers: []domain.Consumer{{ConsumerID: "sub-1", ClientID: "cli-1"}},
+	})
+	clApp = m.(*ClassicAppModel)
+	if out := stripANSI(clApp.renderTopicDetail(136, 2, 4)); strings.Contains(out, "Active Producers") || strings.Contains(out, "No active producers") {
+		t.Errorf("Classic TopicDetail should hide Active Producers section when empty:\n%s", out)
+	}
+
+	artUC := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	artApp := NewArtemisAppModel(artUC, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	am, _ := artApp.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	artApp = am.(*ArtemisAppModel)
+	am, _ = artApp.Update(&domain.QueueDetail{
+		Name:      "EMPTY.PROD.Q",
+		Consumers: []domain.Consumer{{ClientID: "art-cli-1", RemoteAddress: "127.0.0.1:51001"}},
+	})
+	artApp = am.(*ArtemisAppModel)
+	if out := stripANSI(artApp.renderQueueInfoAt(136, 2, 4)); strings.Contains(out, "Active Producers") || strings.Contains(out, "No active producers") {
+		t.Errorf("Artemis QueueInfo should hide Active Producers section when empty:\n%s", out)
+	}
+
+	am, _ = artApp.Update(&domain.TopicDetail{
+		Name:        "EMPTY.PROD.T",
+		Subscribers: []domain.Consumer{{ConsumerID: "art-sub-1", ClientID: "art-cli-1"}},
+	})
+	artApp = am.(*ArtemisAppModel)
+	if out := stripANSI(artApp.renderTopicDetail(136, 2, 4)); strings.Contains(out, "Active Producers") || strings.Contains(out, "No active producers") {
+		t.Errorf("Artemis TopicDetail should hide Active Producers section when empty:\n%s", out)
+	}
+}
+
+func TestDetailTables_ContentFittedWidthsAndIndentation(t *testing.T) {
+	clUC := &mockAdaptiveE2EUseCase{brokerType: "classic"}
+	clApp := NewClassicAppModel(clUC, 5*time.Second, "127.0.0.1:61613", "DEV", false, 0, false)
+	m, _ := clApp.Update(tea.WindowSizeMsg{Width: 180, Height: 45})
+	clApp = m.(*ClassicAppModel)
+
+	// 1. Short Client ID (30 chars) on wide 180-col terminal: fits tightly (no bloated 52-char gap).
+	m, _ = clApp.Update(&domain.QueueDetail{
+		Name: "APIRCV.A.LQ",
+		Consumers: []domain.Consumer{
+			{PID: "", RemoteAddress: "tcp://127.0.0.1:51078", ClientID: "ID:DIR-N-0200-41131-1796104464257-3:1", Dequeues: 120, Uptime: "56m"},
+		},
+		Producers: []domain.Producer{
+			{ProducerID: "ID:DIR-N-0200-41131-1796104464257-3:100:-1:1", ClientID: "radt-2098605-1796101119848-432", RemoteAddress: "tcp://127.0.0.1:51976", SentCount: 120},
+		},
+	})
+	clApp = m.(*ClassicAppModel)
+	pCols := clApp.queueProducersTable.Columns()
+	if pCols[0].Width != 45 || pCols[1].Width != 31 || pCols[2].Width != 16 || pCols[3].Width != 6 || pCols[4].Width != 6 {
+		t.Errorf("expected tightly content-fitted producer columns [45,31,16,6,6], got [%d,%d,%d,%d,%d]",
+			pCols[0].Width, pCols[1].Width, pCols[2].Width, pCols[3].Width, pCols[4].Width)
+	}
+
+	// Verify 4-space indentation on both [ Active Consumers ] and [ Active Producers ] bands.
+	rendered := stripANSI(clApp.renderQueueInfo(176, 2, 4))
+	wantPrefix := strings.Repeat(" ", detailTableIndent)
+	foundConsIndent, foundProdIndent := false, false
+	for _, ln := range strings.Split(rendered, "\n") {
+		if strings.Contains(ln, "Remote Address") && strings.Contains(ln, "Uptime") {
+			if !strings.HasPrefix(ln, wantPrefix) {
+				t.Errorf("Consumers table header not indented by %d spaces: %q", detailTableIndent, ln)
+			}
+			foundConsIndent = true
+		}
+		if strings.Contains(ln, "Producer ID") && strings.Contains(ln, "Sent") {
+			if !strings.HasPrefix(ln, wantPrefix) {
+				t.Errorf("Producers table header not indented by %d spaces: %q", detailTableIndent, ln)
+			}
+			foundProdIndent = true
+		}
+	}
+	if !foundConsIndent || !foundProdIndent {
+		t.Fatalf("expected both indented Consumers and Producers headers in:\n%s", rendered)
+	}
+
+	// 2. Longer Client ID (39 chars): automatically expands to 40 (no truncation, no excess).
+	m, _ = clApp.Update(&domain.QueueDetail{
+		Name: "APIRCV.RTN.A.LQ",
+		Producers: []domain.Producer{
+			{ProducerID: "ID:DIR-N-0200-41131-1796104464257-3:241:-1:1", ClientID: "ID:DIR-N-0200-41131-1796104464257-3:241", RemoteAddress: "127.0.0.1:45610", SentCount: 61},
+		},
+	})
+	clApp = m.(*ClassicAppModel)
+	pCols = clApp.queueProducersTable.Columns()
+	if pCols[0].Width != 45 || pCols[1].Width != 40 {
+		t.Errorf("expected auto-expanded producer ID columns [45,40], got [%d,%d]", pCols[0].Width, pCols[1].Width)
+	}
+
+	// 3. Narrow terminal (120 cols): total rendered width + indent fits within frameW (116).
+	m, _ = clApp.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	clApp = m.(*ClassicAppModel)
+	totalW := detailTableIndent
+	for _, col := range clApp.queueProducersTable.Columns() {
+		totalW += col.Width + 2
+	}
+	if totalW > 116 {
+		t.Errorf("120-col indented queueProducersTable width %d exceeds frameW 116", totalW)
+	}
+
+	// 4. Blank RemoteAddress / User normalize to "-" in Classic buildProducerRows.
+	rows := clApp.buildProducerRows([]domain.Producer{
+		{ProducerID: "ID:DIR-N-0200-41131-1796104464257-3:241:-1:1", ClientID: "ID:DIR-N-0200-41131-1796104464257-3:241", SentCount: 61},
+	})
+	if len(rows) != 1 || rows[0][2] != "-" || rows[0][4] != "-" {
+		t.Errorf("expected blank RemoteAddress/User to normalize to '-', got %+v", rows)
+	}
+}
+
+func TestDetailSubTables_TabFocusGuardWhenProducersEmpty(t *testing.T) {
+	// Classic QueueInfo & TopicDetail: Tab must stay on tab 0 when Producers is empty,
+	// and live refresh dropping Producers to 0 must auto-reset tab 1 back to 0.
+	clUC := &mockAdaptiveE2EUseCase{brokerType: "classic"}
+	clModel := NewClassicAppModel(clUC, 5*time.Second, "127.0.0.1:6161", "DEV", false, 0, false)
+	m, _ := clModel.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	cl := m.(*ClassicAppModel)
+
+	cl.currentState = classicStateQueueInfo
+	m, _ = cl.Update(&domain.QueueDetail{
+		Name:      "Q.EMPTY.PROD",
+		Consumers: []domain.Consumer{{ClientID: "c1", RemoteAddress: "127.0.0.1:5001"}},
+	})
+	cl = m.(*ClassicAppModel)
+	m, _ = cl.Update(tea.KeyMsg{Type: tea.KeyTab})
+	cl = m.(*ClassicAppModel)
+	if cl.queueDetailTab != 0 || !cl.consumersTable.Focused() {
+		t.Errorf("Classic QueueInfo Tab with 0 producers should stay on tab 0, got tab=%d focused=%v", cl.queueDetailTab, cl.consumersTable.Focused())
+	}
+
+	cl.queueDetailTab = 1
+	m, _ = cl.Update(&domain.QueueDetail{Name: "Q.EMPTY.PROD"})
+	cl = m.(*ClassicAppModel)
+	if cl.queueDetailTab != 0 {
+		t.Errorf("Classic QueueInfo refresh with 0 producers should reset tab to 0, got %d", cl.queueDetailTab)
+	}
+
+	cl.currentState = classicStateTopicDetail
+	cl.topicDetailTab = 1
+	m, _ = cl.Update(&domain.TopicDetail{Name: "T.EMPTY.PROD"})
+	cl = m.(*ClassicAppModel)
+	if cl.topicDetailTab != 0 {
+		t.Errorf("Classic TopicDetail refresh with 0 producers should reset tab to 0, got %d", cl.topicDetailTab)
+	}
+	m, _ = cl.Update(tea.KeyMsg{Type: tea.KeyTab})
+	cl = m.(*ClassicAppModel)
+	if cl.topicDetailTab != 0 {
+		t.Errorf("Classic TopicDetail Tab with 0 producers should stay on tab 0, got %d", cl.topicDetailTab)
+	}
+
+	// Artemis QueueInfo & TopicDetail
+	artUC := &mockAdaptiveE2EUseCase{brokerType: "artemis"}
+	artModel := NewArtemisAppModel(artUC, 5*time.Second, "127.0.0.1:61616", "DEV", false, 0, false)
+	m, _ = artModel.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	art := m.(*ArtemisAppModel)
+
+	art.currentState = artemisStateQueueInfo
+	art.queueDetailTab = 1
+	m, _ = art.Update(&domain.QueueDetail{Name: "AQ.EMPTY.PROD"})
+	art = m.(*ArtemisAppModel)
+	if art.queueDetailTab != 0 {
+		t.Errorf("Artemis QueueInfo refresh with 0 producers should reset tab to 0, got %d", art.queueDetailTab)
+	}
+	m, _ = art.Update(tea.KeyMsg{Type: tea.KeyTab})
+	art = m.(*ArtemisAppModel)
+	if art.queueDetailTab != 0 {
+		t.Errorf("Artemis QueueInfo Tab with 0 producers should stay on tab 0, got %d", art.queueDetailTab)
+	}
+
+	art.currentState = artemisStateTopicDetail
+	art.topicDetailTab = 1
+	m, _ = art.Update(&domain.TopicDetail{Name: "AT.EMPTY.PROD"})
+	art = m.(*ArtemisAppModel)
+	if art.topicDetailTab != 0 {
+		t.Errorf("Artemis TopicDetail refresh with 0 producers should reset tab to 0, got %d", art.topicDetailTab)
+	}
+	m, _ = art.Update(tea.KeyMsg{Type: tea.KeyTab})
+	art = m.(*ArtemisAppModel)
+	if art.topicDetailTab != 0 {
+		t.Errorf("Artemis TopicDetail Tab with 0 producers should stay on tab 0, got %d", art.topicDetailTab)
 	}
 }

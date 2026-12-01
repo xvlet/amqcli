@@ -457,10 +457,10 @@ func (m *ArtemisAppModel) initArtemisResourceTables(tblStyles table.Styles) {
 	})
 
 	prodCols := []table.Column{
-		{Title: "Producer ID", Width: 28},
-		{Title: "Client ID", Width: 24},
+		{Title: "Producer ID", Width: 46},
+		{Title: "Client ID", Width: 40},
 		{Title: "Remote Address", Width: 22},
-		{Title: "Sent", Width: 12},
+		{Title: "Sent", Width: 10},
 		{Title: "User", Width: 12},
 	}
 	m.queueProducersTable = newTbl(prodCols)
@@ -1028,6 +1028,8 @@ func (m *ArtemisAppModel) handleDetailFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd,
 			m.recordQueueChartSample(msg)
 			m.consumersTable.SetRows(buildQueueDetailConsumerRows(msg.Consumers))
 			m.queueProducersTable.SetRows(m.buildProducerRows(msg.Producers))
+			syncDetailTabWithSecondary(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, len(msg.Producers) > 0)
+			m.fitArtemisDetailTableColumns()
 		}
 		return m, nil, true
 	case artemisJMXOpsMsg:
@@ -1095,6 +1097,8 @@ func (m *ArtemisAppModel) handleDetailFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd,
 		if msg != nil {
 			m.topicSubscribersTable.SetRows(m.buildTopicSubscriberRows(msg.Subscribers))
 			m.topicProducersTable.SetRows(m.buildProducerRows(msg.Producers))
+			syncDetailTabWithSecondary(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, len(msg.Producers) > 0)
+			m.fitArtemisDetailTableColumns()
 		}
 		return m, nil, true
 	case []domain.Message:

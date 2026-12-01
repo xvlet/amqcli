@@ -839,39 +839,16 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	})
 }
 
-func (m *ArtemisAppModel) resizeDetailTables(innerUsableWidth int) {
-	prodSlack := innerUsableWidth - 70 - 2
-	if prodSlack > 40 {
-		prodSlack = 40
-	}
-	if prodSlack < 16 {
-		prodSlack = 16
-	}
-	prodCols := []table.Column{
-		{Title: "Producer ID", Width: prodSlack},
-		{Title: "Client ID", Width: 24},
-		{Title: "Remote Address", Width: 22},
-		{Title: "Sent", Width: 12},
-		{Title: "User", Width: 12},
-	}
-	m.topicProducersTable.SetColumns(prodCols)
-	m.queueProducersTable.SetColumns(prodCols)
+func (m *ArtemisAppModel) resizeDetailTables(_ int) {
+	m.fitArtemisDetailTableColumns()
+}
 
-	subSlack := innerUsableWidth - 80 - 2
-	if subSlack > 40 {
-		subSlack = 40
-	}
-	if subSlack < 16 {
-		subSlack = 16
-	}
-	m.topicSubscribersTable.SetColumns([]table.Column{
-		{Title: "Consumer ID", Width: subSlack},
-		{Title: "Client ID", Width: 24},
-		{Title: "Remote Address", Width: 22},
-		{Title: "Enqueued", Width: 10},
-		{Title: "Dequeued", Width: 10},
-		{Title: "Filter", Width: 14},
-	})
+func (m *ArtemisAppModel) fitArtemisDetailTableColumns() {
+	maxW := detailTableMaxWidth(m.width)
+	m.consumersTable.SetColumns(fitDetailConsumerColumns(m.consumersTable.Rows(), maxW))
+	m.queueProducersTable.SetColumns(fitDetailProducerColumns(m.queueProducersTable.Rows(), maxW))
+	m.topicProducersTable.SetColumns(fitDetailProducerColumns(m.topicProducersTable.Rows(), maxW))
+	m.topicSubscribersTable.SetColumns(fitDetailSubscriberColumns(m.topicSubscribersTable.Rows(), maxW))
 }
 
 func (m *ArtemisAppModel) resizeSubTabTables(innerUsableWidth int) {
@@ -1073,19 +1050,21 @@ func (m *ArtemisAppModel) renderQueueInfoAt(contentW, baseX, startY int) string 
 	if len(qd.Consumers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active consumers.\n", indent)
 	} else {
-		tableStr = RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
-		m.recordTableRegion("consumers", tableStr, baseX, consY, contentW, false)
+		rawTbl := RenderStyledTable(m.consumersTable, styleDetailConsumerCell)
+		var tableW int
+		tableStr, tableW = RenderIndentedTableBand(rawTbl, contentW, detailTableIndent)
+		m.recordTableRegion("consumers", rawTbl, baseX+detailTableIndent, consY, tableW, true)
+	}
+
+	if len(qd.Producers) == 0 {
+		return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
 	prodY := consY + countLines(tableStr) + countLines(prodHeader)
-	var prodTableStr string
-	if len(qd.Producers) == 0 {
-		prodTableStr = fmt.Sprintf("%s  No active producers.\n", indent)
-	} else {
-		prodTableStr = RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
-		m.recordTableRegion("producers", prodTableStr, baseX, prodY, contentW, false)
-	}
+	rawProdTbl := RenderStyledTable(m.queueProducersTable, styleDetailProducerCell)
+	prodTableStr, prodTableW := RenderIndentedTableBand(rawProdTbl, contentW, detailTableIndent)
+	m.recordTableRegion("producers", rawProdTbl, baseX+detailTableIndent, prodY, prodTableW, true)
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }
 
@@ -1124,19 +1103,21 @@ func (m *ArtemisAppModel) renderTopicDetail(contentW, baseX, startY int) string 
 	if len(td.Subscribers) == 0 {
 		tableStr = fmt.Sprintf("\n%s  No active subscribers.\n", indent)
 	} else {
-		tableStr = RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
-		m.recordTableRegion("topicSubs", tableStr, baseX, subsY, contentW, false)
+		rawTbl := RenderStyledTable(m.topicSubscribersTable, styleDetailSubscriberCell)
+		var tableW int
+		tableStr, tableW = RenderIndentedTableBand(rawTbl, contentW, detailTableIndent)
+		m.recordTableRegion("topicSubs", rawTbl, baseX+detailTableIndent, subsY, tableW, true)
+	}
+
+	if len(td.Producers) == 0 {
+		return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr)
 	}
 
 	prodHeader := fmt.Sprintf("\n%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Producers ] "))
 	prodsY := subsY + countLines(tableStr) + countLines(prodHeader)
-	var prodTableStr string
-	if len(td.Producers) == 0 {
-		prodTableStr = fmt.Sprintf("\n%s  No active producers.\n", indent)
-	} else {
-		prodTableStr = RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
-		m.recordTableRegion("topicProds", prodTableStr, baseX, prodsY, contentW, false)
-	}
+	rawProdTbl := RenderStyledTable(m.topicProducersTable, styleDetailProducerCell)
+	prodTableStr, prodTableW := RenderIndentedTableBand(rawProdTbl, contentW, detailTableIndent)
+	m.recordTableRegion("topicProds", rawProdTbl, baseX+detailTableIndent, prodsY, prodTableW, true)
 
 	return lipgloss.JoinVertical(lipgloss.Left, statsStr, tableStr, prodHeader, prodTableStr)
 }

@@ -669,11 +669,8 @@ func (m *ArtemisAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.queueDetailTab = 0
 		return m, nil
 	case "tab", "1", "2", "left", "right":
-		if m.queueDetailTab == 0 {
-			m.queueDetailTab = 1
-		} else {
-			m.queueDetailTab = 0
-		}
+		hasProducers := m.selectedQueueDetail != nil && len(m.selectedQueueDetail.Producers) > 0
+		toggleDetailTab(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, hasProducers)
 		return m, nil
 	case "r", "R":
 		return m, m.fetchQueueDetail(m.selectedQueue)
@@ -695,11 +692,8 @@ func (m *ArtemisAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.currentState = artemisStateTopics
 		return m, nil
 	case "tab", "1", "2", "left", "right":
-		if m.topicDetailTab == 0 {
-			m.topicDetailTab = 1
-		} else {
-			m.topicDetailTab = 0
-		}
+		hasProducers := m.selectedTopicDetail != nil && len(m.selectedTopicDetail.Producers) > 0
+		toggleDetailTab(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, hasProducers)
 		return m, nil
 	case "r", "R":
 		if m.selectedTopicDetail != nil {
