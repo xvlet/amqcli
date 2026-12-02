@@ -1,4 +1,4 @@
-include .env.mk
+-include .env.mk
 
 BINARY_NAME=amqcli
 BUILD_DIR=build
@@ -35,7 +35,7 @@ build: clean
 	if [ -n "$(MQ_STOMP_PORT)" ]; then echo "export MQ_STOMP_PORT=\"\$${MQ_STOMP_PORT:-$(MQ_STOMP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_AMQP_PORT)" ]; then echo "export MQ_AMQP_PORT=\"\$${MQ_AMQP_PORT:-$(MQ_AMQP_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
 	if [ -n "$(MQ_WEB_PORT)" ]; then echo "export MQ_WEB_PORT=\"\$${MQ_WEB_PORT:-$(MQ_WEB_PORT)}\"" >> $(STAGING_DIR)/run_amqcli.sh; fi; \
-	echo './$(BINARY_NAME) "$$@"' >> $(STAGING_DIR)/run_amqcli.sh; \
+	echo '"$$SCRIPT_DIR/$(BINARY_NAME)" "$$@"' >> $(STAGING_DIR)/run_amqcli.sh; \
 	chmod +x $(STAGING_DIR)/run_amqcli.sh
 	@echo "Build successful. Finalizing build directory..."; \
 	rm -rf $(BUILD_DIR); \

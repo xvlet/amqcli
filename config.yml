@@ -7,28 +7,45 @@ global:
   refresh_interval: 1s          # TUI auto-refresh interval (default: 1s)
   encoding: "utf-8"             # Message body decoding charset ("utf-8", "iso-8859-1", "shift_jis", "gbk", "cp949", etc.)
   view_stats: false             # Show broker/JVM metrics on top by default
+  # ascii_mode: false           # Force ASCII rendering (auto-detected when NO_COLOR/TERM=dumb/vt/aix)
+  # default_time_delete: "3d"   # Default age in time-delete popup (e.g. "3d", "12h", "30m")
+  # thresholds:
+  #   warn_percent: 70          # Warning threshold % across tables, donuts, and runtime bars (default: 70)
+  #   crit_percent: 85          # Critical threshold % across tables, donuts, and runtime bars (default: 85)
+  # snapshot:
+  #   output_dir: "."           # Directory where snapshot files are written (default: ".")
+  #   message_preview_limit: 20 # Max message previews per queue in snapshots (default: 20)
 
 # [Environments] Target broker environment profiles
 environments:
   dev:
     # 1. Connection (Broker connection parameters)
     broker_type: "auto"         # Broker type: "auto", "classic", "artemis"
-    protocol: "stomp"           # Messaging protocol: "stomp" or "amqp"
+    protocol: "stomp"           # Messaging protocol: "stomp", "amqp", or "jolokia" (Artemis only)
     host: "${MQ_HOST:-127.0.0.1}"
     username: "${MQ_USER}"
     password: "${MQ_PASS}"
     readonly: false             # Read-only mode (blocks message send/delete/purge)
+    # danger: false             # Highlight environment badge as danger/prod (omit for "prod" heuristic)
 
     # 2. Ports & Paths (Network ports and custom URLs)
     ports:
-      stomp: "6161"             # STOMP port (default: 61613; this site uses 6161)
-      amqp: "5672"              # AMQP 1.0 port (default: 5672)
-      web: "8161"               # Jolokia Web Console port (default: 8161)
+      stomp: "${MQ_STOMP_PORT:-61613}" # STOMP port (default: 61613)
+      amqp: "${MQ_AMQP_PORT:-5672}"    # AMQP 1.0 port (default: 5672)
+      web: "${MQ_WEB_PORT:-8161}"      # Jolokia Web Console port (default: 8161)
+    # tls:
+    #   enabled: false          # Enable HTTPS / AMQPS / STOMP+SSL
+    #   ca_file: ""             # Custom CA bundle PEM path
+    #   cert_file: ""           # Optional mTLS client certificate PEM path
+    #   key_file: ""            # Optional mTLS client private key PEM path
+    #   insecure_skip_verify: false
+    #   server_name: ""
     paths:
       # stomp_url: ""           # Full STOMP URL override (ignores ports.stomp)
       # amqp_url: ""            # Full AMQP URL override (ignores ports.amqp)
       # jolokia_url: ""         # Full Jolokia URL override (for HTTPS/reverse proxies)
       # jolokia_path: ""        # Custom Jolokia endpoint path (e.g. "/console/jolokia")
+      # jolokia_origin: ""      # Explicit Origin header for strict CORS / reverse proxies
 
     # 3. Timeouts (Communication and operation timeouts)
     timeouts:
