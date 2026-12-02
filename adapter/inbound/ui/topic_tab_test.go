@@ -903,3 +903,124 @@ func TestArtemisModel_TopicDetail_RefreshNilGuard(t *testing.T) {
 		t.Errorf("expected 0 GetTopicDetail calls when selectedTopicDetail is nil, got %v", uc.detailCalls)
 	}
 }
+
+func TestClassicModel_TopicDynamicColumnWidthAndUsageToggle(t *testing.T) {
+	longName := "ActiveMQ.Advisory.Consumer.Queue.APIRCV.RTN.S.LQ"
+	uc := &mockTopicUseCase{
+		mockAdaptiveE2EUseCase: mockAdaptiveE2EUseCase{
+			brokerType: "activemq",
+			queues: []domain.Queue{
+				{Name: "TEST.Q", Pending: 1, Consumers: 2, MemoryPercentUsage: 10, MemoryUsageBytes: 4096, StoreMessageSize: 8192},
+			},
+			topics: []domain.Topic{
+				{
+					Name:               longName,
+					ConsumerCount:      2,
+					EnqueueCount:       1622,
+					DequeueCount:       1600,
+					MemoryPercentUsage: 15,
+					MemoryUsageBytes:   65536,
+					MemoryLimit:        1048576,
+					StoreMessageSize:   131072,
+				},
+			},
+		},
+	}
+
+	model := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	m, _ := model.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	app := m.(*ClassicAppModel)
+
+	// Switch to Topic tab and load long topic name
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app = m.(*ClassicAppModel)
+	m, _ = app.Update(uc.queues)
+	app = m.(*ClassicAppModel)
+	m, _ = app.Update(uc.topics)
+	app = m.(*ClassicAppModel)
+
+	// 1. Dynamic Name column widens past old 46-char cap so full advisory topic name fits
+	cols := app.topicTable.Columns()
+	if len(cols) != 4 {
+		t.Fatalf("expected 4 topic columns with viewStats=false, got %d", len(cols))
+	}
+	if cols[0].Width < len(longName) {
+		t.Errorf("expected Name column width >= %d for %q, got %d", len(longName), longName, cols[0].Width)
+	}
+	viewOff := stripANSI(app.View())
+	if !strings.Contains(viewOff, longName) {
+		t.Errorf("expected full topic name %q without truncation in wide terminal view", longName)
+	}
+	if !strings.Contains(viewOff, "[U] Usage") {
+		t.Errorf("expected [U] Usage shortcut in Classic Topic footer")
+	}
+
+	// 2. Press 'u' on Topic tab -> toggles viewStats ON, adds Memory & Disk columns, syncs Queue table
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
+	app = m.(*ClassicAppModel)
+	if !app.viewStats {
+		t.Fatalf("expected viewStats=true after pressing 'u' in Topic tab")
+	}
+	topicColsOn := app.topicTable.Columns()
+	if len(topicColsOn) != 6 {
+		t.Fatalf("expected 6 topic columns with viewStats=true, got %d", len(topicColsOn))
+	}
+	if topicColsOn[4].Title != "Memory" || topicColsOn[5].Title != "Disk" {
+		t.Errorf("unexpected usage columns: %+v", topicColsOn[4:])
+	}
+	if len(app.topicTable.Rows()) != 1 || len(app.topicTable.Rows()[0]) != 6 {
+		t.Fatalf("expected 6 cells per topic row with viewStats=true, got %+v", app.topicTable.Rows())
+	}
+	if !strings.Contains(app.topicTable.Rows()[0][4], "15%") {
+		t.Errorf("expected topic Memory cell to contain 15%%, got %q", app.topicTable.Rows()[0][4])
+	}
+	if !strings.Contains(app.topicTable.Rows()[0][5], "128.0 KB") {
+		t.Errorf("expected topic Disk cell to contain 128.0 KB, got %q", app.topicTable.Rows()[0][5])
+	}
+	// Queue table must stay synchronized with 7 columns
+	if len(app.queueTable.Columns()) != 7 || len(app.queueTable.Rows()[0]) != 7 {
+		t.Errorf("expected queueTable synced to 7 cols/cells on Topic 'u' toggle, got cols=%d cells=%d",
+			len(app.queueTable.Columns()), len(app.queueTable.Rows()[0]))
+	}
+	viewOn := stripANSI(app.View())
+	if !strings.Contains(viewOn, "System Usage:") || !strings.Contains(viewOn, "JVM Runtime:") {
+		t.Errorf("expected System Usage and JVM Runtime bars when viewStats=true on Topic view")
+	}
+
+	// 3. Narrow terminal clamps Name width safely without overflowing
+	m, _ = app.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
+	app = m.(*ClassicAppModel)
+	if w := app.topicTable.Columns()[0].Width; w < 10 || w > 110-10-86 {
+		t.Errorf("expected narrow terminal topic Name width clamped within [10, %d], got %d", 110-10-86, w)
+	}
+
+	// 4. Press 'U' again -> toggles viewStats OFF back to 4 columns
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("U")})
+	app = m.(*ClassicAppModel)
+	if app.viewStats {
+		t.Fatalf("expected viewStats=false after second 'U'")
+	}
+	if len(app.topicTable.Columns()) != 4 || len(app.queueTable.Columns()) != 5 {
+		t.Errorf("expected 4 topic cols and 5 queue cols after toggling OFF, got topic=%d queue=%d",
+			len(app.topicTable.Columns()), len(app.queueTable.Columns()))
+	}
+
+	// 5. TopicDetail renders Memory Usage, Memory Percent, and Store Size
+	app.currentState = classicStateTopicDetail
+	m, _ = app.Update(&domain.TopicDetail{
+		Name:               longName,
+		ConsumerCount:      2,
+		EnqueueCount:       1622,
+		DequeueCount:       1600,
+		MemoryUsageBytes:   65536,
+		MemoryPercentUsage: 15,
+		StoreMessageSize:   131072,
+	})
+	app = m.(*ClassicAppModel)
+	detailOut := stripANSI(app.renderTopicDetail(140, 2, 4))
+	for _, want := range []string{"Memory Usage", "64.0 KB", "Memory Percent", "15%", "Store Size", "128.0 KB"} {
+		if !strings.Contains(detailOut, want) {
+			t.Errorf("TopicDetail output missing %q:\n%s", want, detailOut)
+		}
+	}
+}

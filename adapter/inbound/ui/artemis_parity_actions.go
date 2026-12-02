@@ -405,6 +405,9 @@ func (m *ArtemisAppModel) refreshFilteredSortedTable(state artemisState) {
 		return
 	}
 
+	if m.width > 0 {
+		m.recalculateTableWidths()
+	}
 	m.syncTableSortHeaders(state)
 	rows, indices := m.applyTableFilterAndSortWithIndices(state, raw)
 	if state == artemisStateConnections {

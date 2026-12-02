@@ -18,12 +18,14 @@ const (
 )
 
 type artemisSnapshotCtx struct {
-	uc         usecase.UseCase
-	host       string
-	env        string
-	brokerInfo string
-	connStatus string
-	queueName  string
+	uc           usecase.UseCase
+	host         string
+	env          string
+	brokerInfo   string
+	connStatus   string
+	queueName    string
+	outputDir    string
+	previewLimit int
 }
 
 func (m *ArtemisAppModel) connectionStatusLabel() string {
@@ -38,13 +40,19 @@ func (m *ArtemisAppModel) connectionStatusLabel() string {
 }
 
 func (m *ArtemisAppModel) newArtemisSnapshotCtx(queueName string) artemisSnapshotCtx {
+	previewLimit := m.snapshotPreviewLimit
+	if previewLimit <= 0 {
+		previewLimit = artemisSnapshotMsgPreviewLimit
+	}
 	return artemisSnapshotCtx{
-		uc:         m.uc,
-		host:       m.host,
-		env:        m.env,
-		brokerInfo: strings.TrimSpace(m.brokerInfo),
-		connStatus: m.connectionStatusLabel(),
-		queueName:  strings.TrimSpace(queueName),
+		uc:           m.uc,
+		host:         m.host,
+		env:          m.env,
+		brokerInfo:   strings.TrimSpace(m.brokerInfo),
+		connStatus:   m.connectionStatusLabel(),
+		queueName:    strings.TrimSpace(queueName),
+		outputDir:    m.snapshotOutputDir,
+		previewLimit: previewLimit,
 	}
 }
 
@@ -64,7 +72,7 @@ func (m *ArtemisAppModel) takeFullSnapshot() tea.Cmd {
 	ctx := m.newArtemisSnapshotCtx("")
 	return func() tea.Msg {
 		now := time.Now()
-		filename := fmt.Sprintf("artemis_snapshot_%s.txt", now.Format("20060102_150405"))
+		filename := resolveSnapshotPath(ctx.outputDir, fmt.Sprintf("artemis_snapshot_%s.txt", now.Format("20060102_150405")))
 		if ctx.uc == nil {
 			return snapshotSavedMsg{err: fmt.Errorf("usecase not initialized"), filename: filename}
 		}
@@ -123,7 +131,7 @@ func (m *ArtemisAppModel) takeQueueSnapshot(queueName string) tea.Cmd {
 		}
 		now := time.Now()
 		safeQueue := sanitizeSnapshotFileToken(ctx.queueName)
-		filename := fmt.Sprintf("artemis_snapshot_%s_%s.txt", safeQueue, now.Format("20060102_150405"))
+		filename := resolveSnapshotPath(ctx.outputDir, fmt.Sprintf("artemis_snapshot_%s_%s.txt", safeQueue, now.Format("20060102_150405")))
 		if ctx.uc == nil {
 			return snapshotSavedMsg{err: fmt.Errorf("usecase not initialized"), filename: filename}
 		}
@@ -135,7 +143,7 @@ func (m *ArtemisAppModel) takeQueueSnapshot(queueName string) tea.Cmd {
 			brokerInfo = ctx.brokerInfo
 		}
 		qd, qdErr := ctx.uc.GetQueueDetail(ctx.queueName)
-		msgs, msgErr := ctx.uc.BrowseQueueWithPagination(ctx.queueName, artemisSnapshotMsgPreviewLimit, "")
+		msgs, msgErr := ctx.uc.BrowseQueueWithPagination(ctx.queueName, ctx.previewLimit, "")
 
 		uptime := resolveArtemisSnapshotUptime(jvmStats, jvmErr, brokerStats, brokerErr)
 		title := fmt.Sprintf("A R T E M I S   Q U E U E   S N A P S H O T : %s", truncateStr(ctx.queueName, 40))

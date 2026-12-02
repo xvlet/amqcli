@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 	"github.com/xvlet/amqcli/usecase"
@@ -126,10 +124,17 @@ type ClassicAppModel struct {
 	selectedQueueDetail *domain.QueueDetail
 	connections         []domain.Connection
 
-	defaultTTL    time.Duration
-	isFetching    bool
-	isLoadingMore bool
-	moreExhausted bool
+	defaultTTL            time.Duration
+	maxBrowseWindow       int
+	snapshotOutputDir     string
+	snapshotPreviewLimit  int
+	defaultTimeDeleteVal  string
+	defaultTimeDeleteUnit string
+	dangerEnv             *bool
+	asciiMode             bool
+	isFetching            bool
+	isLoadingMore         bool
+	moreExhausted         bool
 
 	searchForm       SearchFormModel
 	isFiltered       bool
@@ -152,6 +157,7 @@ func NewClassicAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	defaultTTL := 30 * time.Second
 	viewStats := false
 	browseLimit := config.DefaultBrowseLimit
+	rt := RuntimeOptions{}
 	for _, opt := range opts {
 		switch v := opt.(type) {
 		case time.Duration:
@@ -164,26 +170,44 @@ func NewClassicAppModel(uc usecase.UseCase, interval time.Duration, host string,
 			if v > 0 {
 				browseLimit = v
 			}
+		case RuntimeOptions:
+			rt = v
 		}
 	}
 
-	detectedProfile := lipgloss.ColorProfile()
-	if detectedProfile == termenv.Ascii && os.Getenv("TERM") != "" {
-		lipgloss.SetColorProfile(termenv.ANSI)
+	if rt.WarnPercent > 0 || rt.CritPercent > 0 {
+		SetThresholds(rt.WarnPercent, rt.CritPercent)
 	}
+	asciiMode := DetectTerminalCapabilities(rt.ASCIIMode, rt.NoColor)
+	maxWindow := rt.MaxBrowseWindow
+	if maxWindow <= 0 {
+		maxWindow = config.DefaultMaxBrowseWindow
+	}
+	previewLimit := rt.SnapshotPreviewLimit
+	if previewLimit <= 0 {
+		previewLimit = config.DefaultSnapshotPreviewLimit
+	}
+	tdVal, tdUnit := parseDefaultTimeDelete(rt.DefaultTimeDelete)
 
 	m := &ClassicAppModel{
-		uc:               uc,
-		refreshInterval:  interval,
-		host:             host,
-		env:              strings.ToUpper(env),
-		viewStats:        viewStats,
-		readOnly:         readOnly,
-		browseLimit:      browseLimit,
-		currentState:     classicStateList,
-		defaultTTL:       defaultTTL,
-		selectedMessages: make(map[string]bool),
-		searchForm:       NewSearchFormModel(),
+		uc:                    uc,
+		refreshInterval:       interval,
+		host:                  host,
+		env:                   strings.ToUpper(env),
+		viewStats:             viewStats,
+		readOnly:              readOnly,
+		browseLimit:           browseLimit,
+		maxBrowseWindow:       maxWindow,
+		snapshotOutputDir:     rt.SnapshotOutputDir,
+		snapshotPreviewLimit:  previewLimit,
+		defaultTimeDeleteVal:  tdVal,
+		defaultTimeDeleteUnit: tdUnit,
+		dangerEnv:             rt.DangerEnv,
+		asciiMode:             asciiMode,
+		currentState:          classicStateList,
+		defaultTTL:            defaultTTL,
+		selectedMessages:      make(map[string]bool),
+		searchForm:            NewSearchFormModel(),
 	}
 	m.initClassicTables()
 	return m
@@ -256,6 +280,10 @@ func (m *ClassicAppModel) initClassicTables() {
 		{Title: "Dequeued", Width: 10},
 		{Title: "Filter", Width: 14},
 	})
+	if m.viewStats {
+		m.resizeClassicQueueTable(110)
+		m.resizeClassicTopicAndDetailTables(110)
+	}
 }
 
 func (m *ClassicAppModel) Init() tea.Cmd {
@@ -425,10 +453,13 @@ func (m *ClassicAppModel) fetchTopicDetail(name string) tea.Cmd {
 	}
 }
 
-const classicMaxBrowseWindow = 10000
+const classicMaxBrowseWindow = config.DefaultMaxBrowseWindow
 
 func (m *ClassicAppModel) classicMaxWindow() int {
-	maxW := classicMaxBrowseWindow
+	maxW := m.maxBrowseWindow
+	if maxW <= 0 {
+		maxW = classicMaxBrowseWindow
+	}
 	if m.browseLimit > maxW {
 		maxW = m.browseLimit
 	}
@@ -673,12 +704,18 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 		m.isFetching = false
 		m.markPollSuccess()
 		m.queues = msg
+		if m.width > 0 {
+			m.recalculateTableWidths()
+		}
 		m.queueTable.SetRows(m.buildQueueRows(msg))
 		return m, nil, true
 	case []domain.Topic:
 		m.isFetching = false
 		m.markPollSuccess()
 		m.topics = msg
+		if m.width > 0 {
+			m.recalculateTableWidths()
+		}
 		m.topicTable.SetRows(m.buildTopicRows(msg))
 		if len(msg) > 0 && m.topicTable.Cursor() < 0 {
 			m.topicTable.SetCursor(0)
@@ -740,6 +777,9 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 			}
 			rows[i] = table.Row{c.Name, stripProtocol(c.RemoteAddress), activeStr, slowStr}
 		}
+		if m.width > 0 {
+			m.recalculateTableWidths()
+		}
 		m.connectionsTable.SetRows(rows)
 		return m, nil, true
 	case []domain.Message:
@@ -749,6 +789,9 @@ func (m *ClassicAppModel) handleClassicFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd
 			m.moreExhausted = false
 		}
 		m.messages = msg
+		if m.width > 0 {
+			m.recalculateTableWidths()
+		}
 		m.updateMessageTableRows()
 		if m.msgFirstLoad {
 			m.msgTable.SetCursor(0)

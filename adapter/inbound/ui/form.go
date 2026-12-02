@@ -45,7 +45,7 @@ func NewFormModel(title string, fields []string) FormModel {
 	for i := range m.inputs {
 		t := textinput.New()
 		t.Cursor.Style = cursorStyle
-		t.CharLimit = 120
+		t.CharLimit = 0
 		t.PlaceholderStyle = noStyle
 
 		if i == 0 {

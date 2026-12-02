@@ -3,7 +3,6 @@ package ui
 import (
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +11,6 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 	"github.com/xvlet/amqcli/usecase"
@@ -358,12 +355,21 @@ type ArtemisAppModel struct {
 	brokerJMXAttrFilter        string
 	brokerJMXAttrFilterActive  bool
 	jmxOpConfirmPending        bool
+
+	// Externalized runtime/UI options (Phase 2)
+	maxBrowseWindow       int
+	snapshotOutputDir     string
+	snapshotPreviewLimit  int
+	defaultTimeDeleteVal  string
+	defaultTimeDeleteUnit string
+	dangerEnv             *bool
 }
 
 // NewArtemisAppModel constructs a fully independent Artemis TUI stack.
 func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string, env string, readOnly bool, opts ...interface{}) *ArtemisAppModel {
 	defaultTTL := 30 * time.Second
 	browseLimit := config.DefaultBrowseLimit
+	rt := RuntimeOptions{}
 	for _, opt := range opts {
 		switch v := opt.(type) {
 		case time.Duration:
@@ -374,27 +380,44 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 			if v > 0 {
 				browseLimit = v
 			}
+		case RuntimeOptions:
+			rt = v
 		}
 	}
 
-	detectedProfile := lipgloss.ColorProfile()
-	if detectedProfile == termenv.Ascii && os.Getenv("TERM") != "" {
-		lipgloss.SetColorProfile(termenv.ANSI)
+	if rt.WarnPercent > 0 || rt.CritPercent > 0 {
+		SetThresholds(rt.WarnPercent, rt.CritPercent)
 	}
+	asciiMode := DetectTerminalCapabilities(rt.ASCIIMode, rt.NoColor)
+	maxWindow := rt.MaxBrowseWindow
+	if maxWindow <= 0 {
+		maxWindow = config.DefaultMaxBrowseWindow
+	}
+	previewLimit := rt.SnapshotPreviewLimit
+	if previewLimit <= 0 {
+		previewLimit = config.DefaultSnapshotPreviewLimit
+	}
+	tdVal, tdUnit := parseDefaultTimeDelete(rt.DefaultTimeDelete)
 
 	m := &ArtemisAppModel{
-		uc:                 uc,
-		refreshInterval:    interval,
-		host:               host,
-		env:                strings.ToUpper(env),
-		readOnly:           readOnly,
-		activeTab:          TabArtemis,
-		currentState:       artemisStateList,
-		diagramShowQueues:  true,
-		asciiMode:          lipgloss.ColorProfile() == termenv.Ascii,
-		defaultTTL:         defaultTTL,
-		browseLimit:        browseLimit,
-		currentBrowseLimit: browseLimit,
+		uc:                    uc,
+		refreshInterval:       interval,
+		host:                  host,
+		env:                   strings.ToUpper(env),
+		readOnly:              readOnly,
+		activeTab:             TabArtemis,
+		currentState:          artemisStateList,
+		diagramShowQueues:     true,
+		asciiMode:             asciiMode,
+		defaultTTL:            defaultTTL,
+		browseLimit:           browseLimit,
+		currentBrowseLimit:    browseLimit,
+		maxBrowseWindow:       maxWindow,
+		snapshotOutputDir:     rt.SnapshotOutputDir,
+		snapshotPreviewLimit:  previewLimit,
+		defaultTimeDeleteVal:  tdVal,
+		defaultTimeDeleteUnit: tdUnit,
+		dangerEnv:             rt.DangerEnv,
 	}
 	m.initArtemisTables()
 	m.initArtemisForms()

@@ -781,7 +781,7 @@ func (m *ArtemisAppModel) renderDiagramToolbar(frameW, baseX, startY int) string
 
 func (m *ArtemisAppModel) renderDiagramNodes(isASCII bool) []string {
 	mutedSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
-	brokerBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#9333EA")).Padding(0, 1).Render("Broker")
+	brokerBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#0284C7")).Padding(0, 1).Render("Broker")
 	nameSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)
 
 	brokerName := strings.TrimSpace(m.brokerStats.BrokerName)

@@ -13,11 +13,11 @@ import (
 // Semantic palette extensions complementing AppTheme for table cell highlights.
 const (
 	colorDLQRose      = lipgloss.Color("#fb7185")
-	colorMulticast    = lipgloss.Color("#c084fc")
+	colorMulticast    = lipgloss.Color("#2dd4bf")
 	colorBarEmpty     = lipgloss.Color("#475569")
 	colorProtoAMQP    = lipgloss.Color("#38bdf8")
 	colorProtoMQTT    = lipgloss.Color("#34d399")
-	colorProtoSTOMP   = lipgloss.Color("#a78bfa")
+	colorProtoSTOMP   = lipgloss.Color("#22d3ee")
 	colorProtoHornetQ = lipgloss.Color("#fbbf24")
 	colorProtoCore    = lipgloss.Color("#60a5fa")
 )
@@ -251,10 +251,11 @@ func styleClassicQueueCell(row table.Row, colIdx int, val string) (lipgloss.Colo
 			return AppTheme.MutedText, false, true
 		}
 		pct := extractMemoryBarPercent(val)
+		warnPct, critPct := GetThresholds()
 		switch {
-		case pct >= 85:
+		case pct >= critPct:
 			return AppTheme.Error, true, true
-		case pct >= 70:
+		case pct >= warnPct:
 			return AppTheme.Warning, false, true
 		default:
 			return AppTheme.Info, false, true
@@ -322,14 +323,15 @@ func renderClassicMemoryCell(val string, width int) (string, bool) {
 	}
 
 	pct := extractMemoryBarPercent(val)
+	warnPct, critPct := GetThresholds()
 	var fillColor, pctColor lipgloss.Color
 	pctBold := false
 	switch {
-	case pct >= 85:
+	case pct >= critPct:
 		fillColor = AppTheme.Error
 		pctColor = AppTheme.Error
 		pctBold = true
-	case pct >= 70:
+	case pct >= warnPct:
 		fillColor = AppTheme.Warning
 		pctColor = AppTheme.Warning
 	default:
@@ -450,6 +452,51 @@ func styleTopicCell(_ table.Row, colIdx int, val string) (lipgloss.Color, bool, 
 	}
 }
 
+// styleClassicTopicCell styles the ActiveMQ Classic topics table:
+// 0:Name, 1:Consumers, 2:Enqueued, 3:Dequeued, [4:Memory, 5:Disk].
+func styleClassicTopicCell(row table.Row, colIdx int, val string) (lipgloss.Color, bool, bool) {
+	switch colIdx {
+	case 4: // Memory fallback (when rich renderer is not used)
+		if strings.TrimSpace(val) == "-" {
+			return AppTheme.MutedText, false, true
+		}
+		pct := extractMemoryBarPercent(val)
+		warnPct, critPct := GetThresholds()
+		switch {
+		case pct >= critPct:
+			return AppTheme.Error, true, true
+		case pct >= warnPct:
+			return AppTheme.Warning, false, true
+		default:
+			return AppTheme.Info, false, true
+		}
+	case 5: // Disk fallback (when rich renderer is not used)
+		if strings.TrimSpace(val) == "-" {
+			return AppTheme.MutedText, false, true
+		}
+		upper := strings.ToUpper(val)
+		if strings.Contains(upper, "GB") || strings.Contains(upper, "TB") {
+			return AppTheme.Warning, false, true
+		}
+		return AppTheme.Info, false, true
+	default:
+		return styleTopicCell(row, colIdx, val)
+	}
+}
+
+// renderClassicTopicRichCell renders segment-colored Memory bars (col 4) and Disk cells (col 5)
+// for the ActiveMQ Classic topics table when viewStats is enabled.
+func renderClassicTopicRichCell(_ table.Row, colIdx int, val string, width int) (string, bool) {
+	switch colIdx {
+	case 4:
+		return renderClassicMemoryCell(val, width)
+	case 5:
+		return renderClassicDiskCell(val, width)
+	default:
+		return "", false
+	}
+}
+
 // styleArtemisAddressCell styles the 7-column Artemis Addresses table:
 // 0:Address, 1:Routing Types, 2:Queue Count, 3:Message Count,
 // 4:Address Memory Limit %, 5:Paging, 6:Address Size.
@@ -490,10 +537,11 @@ func styleArtemisAddressCell(_ table.Row, colIdx int, val string) (lipgloss.Colo
 		if !ok {
 			return AppTheme.MutedText, false, true
 		}
+		warnPct, critPct := GetThresholds()
 		switch {
-		case pct >= 85:
+		case pct >= critPct:
 			return AppTheme.Error, false, true
-		case pct >= 70:
+		case pct >= warnPct:
 			return AppTheme.Warning, false, true
 		default:
 			return AppTheme.MutedText, false, true

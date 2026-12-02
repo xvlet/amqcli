@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
@@ -119,7 +120,7 @@ func (m *ClassicAppModel) renderClassicUsageStats(dimPipe string) []string {
 
 func (m *ClassicAppModel) renderClassicConnStatus() string {
 	envStyle := lipgloss.NewStyle().Bold(true)
-	if strings.Contains(strings.ToLower(m.env), "prod") {
+	if isDangerEnvName(m.env, m.dangerEnv) {
 		envStyle = envStyle.Foreground(AppTheme.Error)
 	} else {
 		envStyle = envStyle.Foreground(AppTheme.Success)
@@ -190,7 +191,7 @@ func (m *ClassicAppModel) renderClassicMainView(frameW, baseX, bodyStartY int, t
 		m.recordTableRegion("queues", tblView, baseX, bodyStartY, 3, frameW)
 		return margin.Render(RenderTableBand(tblView, frameW))
 	case classicStateTopics:
-		tblView := RenderStyledTable(m.topicTable, styleTopicCell)
+		tblView := RenderStyledTableWithRichCells(m.topicTable, styleClassicTopicCell, renderClassicTopicRichCell)
 		m.recordTableRegion("topics", tblView, baseX, bodyStartY, 3, frameW)
 		return margin.Render(RenderTableBand(tblView, frameW))
 	case classicStateTopicDetail:
@@ -299,6 +300,7 @@ func (m *ClassicAppModel) renderShortcuts(contentW, baseX, baseY int) string {
 			{Key: "Esc/Tab", Label: "Queues"},
 			{Key: "R", Label: "Refresh"},
 			{Key: "n", Label: "Connections"},
+			{Key: "U", Label: "Usage"},
 			{Key: "o", Label: "Snapshot(Full)"},
 			{Key: "q", Label: "Quit"},
 		}
@@ -543,7 +545,9 @@ func (m *ClassicAppModel) renderTopicDetail(contentW, baseX, startY int) string 
 
 	fmt.Fprintf(&b, "%s  %s %-*s    %s topic://%s\n", indent, lbl(" Name "), col1W, td.Name, lbl(" Destination "), td.Name)
 	fmt.Fprintf(&b, "%s  %s %-*d    %s %s\n", indent, lbl(" Consumer Count "), col1W, td.ConsumerCount, lbl(" Total Enqueued "), formatWithCommas(td.EnqueueCount))
-	fmt.Fprintf(&b, "%s  %s %-*d    %s %s\n\n", indent, lbl(" Producer Count "), col1W, len(td.Producers), lbl(" Total Dequeued "), formatWithCommas(td.DequeueCount))
+	fmt.Fprintf(&b, "%s  %s %-*d    %s %s\n", indent, lbl(" Producer Count "), col1W, len(td.Producers), lbl(" Total Dequeued "), formatWithCommas(td.DequeueCount))
+	fmt.Fprintf(&b, "%s  %s %-*s    %s %d%%\n", indent, lbl(" Memory Usage "), col1W, formatBytes(td.MemoryUsageBytes), lbl(" Memory Percent "), td.MemoryPercentUsage)
+	fmt.Fprintf(&b, "%s  %s %-*s\n\n", indent, lbl(" Store Size "), col1W, formatBytes(td.StoreMessageSize))
 
 	fmt.Fprintf(&b, "%s%s\n", indent, lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary).Render(" [ Active Subscribers ] "))
 	statsStr := b.String()
@@ -609,14 +613,25 @@ func (m *ClassicAppModel) buildTopicSubscriberRows(subs []domain.Consumer) []tab
 	return rows
 }
 
-func (m *ClassicAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
-	rows := make([]table.Row, len(queues))
+func isClassicASCIITerminal() bool {
 	termEnv := strings.ToLower(os.Getenv("TERM"))
 	langEnv := strings.ToLower(os.Getenv("LANG"))
-	isASCII := (lipgloss.ColorProfile() == termenv.Ascii) ||
+	return (lipgloss.ColorProfile() == termenv.Ascii) ||
 		strings.Contains(termEnv, "vt") ||
 		strings.Contains(termEnv, "aix") ||
 		(langEnv != "" && !strings.Contains(langEnv, "utf-8") && !strings.Contains(langEnv, "utf8"))
+}
+
+func formatClassicDiskCell(storeBytes int64) string {
+	if storeBytes > 0 {
+		return fmt.Sprintf("[ %s ]", formatBytes(storeBytes))
+	}
+	return "  -"
+}
+
+func (m *ClassicAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
+	rows := make([]table.Row, len(queues))
+	isASCII := m.asciiMode || isClassicASCIITerminal()
 
 	for i, q := range queues {
 		row := table.Row{
@@ -627,12 +642,8 @@ func (m *ClassicAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
 			fmt.Sprintf("%12d", q.Dequeued),
 		}
 		if m.viewStats {
-			diskStr := "  -"
-			if q.StoreMessageSize > 0 {
-				diskStr = fmt.Sprintf("[ %s ]", formatBytes(q.StoreMessageSize))
-			}
 			memBar := makeUsageBar(float64(q.MemoryPercentUsage), q.MemoryUsageBytes, isASCII)
-			row = append(row, memBar, diskStr)
+			row = append(row, memBar, formatClassicDiskCell(q.StoreMessageSize))
 		}
 		rows[i] = row
 	}
@@ -641,15 +652,89 @@ func (m *ClassicAppModel) buildQueueRows(queues []domain.Queue) []table.Row {
 
 func (m *ClassicAppModel) buildTopicRows(topics []domain.Topic) []table.Row {
 	rows := make([]table.Row, len(topics))
+	isASCII := m.asciiMode || isClassicASCIITerminal()
+
 	for i, t := range topics {
-		rows[i] = table.Row{
+		row := table.Row{
 			t.Name,
 			fmt.Sprintf("%12d", t.ConsumerCount),
 			fmt.Sprintf("%12d", t.EnqueueCount),
 			fmt.Sprintf("%12d", t.DequeueCount),
 		}
+		if m.viewStats {
+			memBar := makeUsageBar(float64(t.MemoryPercentUsage), t.MemoryUsageBytes, isASCII)
+			row = append(row, memBar, formatClassicDiskCell(t.StoreMessageSize))
+		}
+		rows[i] = row
 	}
 	return rows
+}
+
+func computeDynamicColumnWidth(innerUsableWidth, fixedColsWidth, baseline, minW int, values []string) int {
+	maxW := innerUsableWidth - fixedColsWidth
+	if maxW < minW {
+		maxW = minW
+	}
+	desired := baseline
+	for _, val := range values {
+		if w := runewidth.StringWidth(val) + 2; w > desired {
+			desired = w
+		}
+	}
+	if desired > maxW {
+		desired = maxW
+	}
+	if desired < minW {
+		desired = minW
+	}
+	return desired
+}
+
+func computeDynamicNameWidth(innerUsableWidth, fixedColsWidth int, names []string) int {
+	return computeDynamicColumnWidth(innerUsableWidth, fixedColsWidth, 46, 10, names)
+}
+
+func distributeTwoFlexColumns(slack, baseA, baseB, minA, minB int, valsA, valsB []string) (int, int) {
+	if slack < minA+minB {
+		return minA, minB
+	}
+	desA := baseA
+	for _, v := range valsA {
+		if w := runewidth.StringWidth(v) + 2; w > desA {
+			desA = w
+		}
+	}
+	desB := baseB
+	for _, v := range valsB {
+		if w := runewidth.StringWidth(v) + 2; w > desB {
+			desB = w
+		}
+	}
+	if desA+desB <= slack {
+		return desA, desB
+	}
+	wA := int(float64(slack) * float64(desA) / float64(desA+desB))
+	wB := slack - wA
+	if wA < minA {
+		wA = minA
+		wB = slack - wA
+	}
+	if wB < minB {
+		wB = minB
+		wA = slack - wB
+	}
+	if wA < minA {
+		wA = minA
+	}
+	return wA, wB
+}
+
+func computeSeqColWidth(rowCount, minW int) int {
+	w := len(strconv.Itoa(rowCount)) + 3
+	if w < minW {
+		return minW
+	}
+	return w
 }
 
 func (m *ClassicAppModel) recalculateTableWidths() {
@@ -662,18 +747,17 @@ func (m *ClassicAppModel) recalculateTableWidths() {
 	}
 	m.resizeClassicQueueTable(innerUsableWidth)
 	m.resizeClassicMessageTable(innerUsableWidth)
+	m.resizeClassicConnectionsTable(innerUsableWidth)
 	m.resizeClassicTopicAndDetailTables(innerUsableWidth)
 }
 
 func (m *ClassicAppModel) resizeClassicQueueTable(innerUsableWidth int) {
+	queueNames := make([]string, len(m.queues))
+	for i, q := range m.queues {
+		queueNames[i] = q.Name
+	}
 	if !m.viewStats {
-		qNameW := innerUsableWidth - 58 - 2
-		if qNameW > 46 {
-			qNameW = 46
-		}
-		if qNameW < 10 {
-			qNameW = 10
-		}
+		qNameW := computeDynamicNameWidth(innerUsableWidth, 58, queueNames)
 		m.queueTable.SetColumns([]table.Column{
 			{Title: "Name", Width: qNameW},
 			{Title: fmt.Sprintf("%12s", "Pending"), Width: 12},
@@ -683,13 +767,7 @@ func (m *ClassicAppModel) resizeClassicQueueTable(innerUsableWidth int) {
 		})
 		return
 	}
-	qNameW := innerUsableWidth - 100 - 2
-	if qNameW > 46 {
-		qNameW = 46
-	}
-	if qNameW < 10 {
-		qNameW = 10
-	}
+	qNameW := computeDynamicNameWidth(innerUsableWidth, 100, queueNames)
 	m.queueTable.SetColumns([]table.Column{
 		{Title: "Name", Width: qNameW},
 		{Title: fmt.Sprintf("%12s", "Pending"), Width: 12},
@@ -702,26 +780,21 @@ func (m *ClassicAppModel) resizeClassicQueueTable(innerUsableWidth int) {
 }
 
 func (m *ClassicAppModel) resizeClassicMessageTable(innerUsableWidth int) {
-	msgSlack := innerUsableWidth - 77 - 2
+	seqW := computeSeqColWidth(len(m.messages), 7)
+	fixedW := seqW + 12 + 8 + 12 + 20 + 7*2 // 7 columns * 2 cell padding
+	msgSlack := innerUsableWidth - fixedW
 	if msgSlack < 20 {
 		msgSlack = 20
 	}
-	mIdW := int(float64(msgSlack) * 0.55)
-	mCorrW := msgSlack - mIdW
-	if mIdW > 46 {
-		mIdW = 46
+	msgIDs := make([]string, len(m.messages))
+	corrIDs := make([]string, len(m.messages))
+	for i, msg := range m.messages {
+		msgIDs[i] = msg.MessageID
+		corrIDs[i] = msg.CorrelationID
 	}
-	if mCorrW > 36 {
-		mCorrW = 36
-	}
-	if mIdW < 10 {
-		mIdW = 10
-	}
-	if mCorrW < 10 {
-		mCorrW = 10
-	}
+	mIdW, mCorrW := distributeTwoFlexColumns(msgSlack, 46, 32, 10, 10, msgIDs, corrIDs)
 	m.msgTable.SetColumns([]table.Column{
-		{Title: "SEQ", Width: 7},
+		{Title: "SEQ", Width: seqW},
 		{Title: "Message ID", Width: mIdW},
 		{Title: "Correlation ID", Width: mCorrW},
 		{Title: "Persistence", Width: 12},
@@ -731,21 +804,51 @@ func (m *ClassicAppModel) resizeClassicMessageTable(innerUsableWidth int) {
 	})
 }
 
-func (m *ClassicAppModel) resizeClassicTopicAndDetailTables(innerUsableWidth int) {
-	// Topic table resizing: 4 columns (matching Queue table 12s width & names)
-	topNameW := innerUsableWidth - 44 - 2
-	if topNameW > 46 {
-		topNameW = 46
+func (m *ClassicAppModel) resizeClassicConnectionsTable(innerUsableWidth int) {
+	fixedW := 10 + 10 + 4*2 // Active(10) + Slow(10) + 4 columns * 2 cell padding
+	connSlack := innerUsableWidth - fixedW
+	if connSlack < 30 {
+		connSlack = 30
 	}
-	if topNameW < 10 {
-		topNameW = 10
+	names := make([]string, len(m.connections))
+	addrs := make([]string, len(m.connections))
+	for i, c := range m.connections {
+		names[i] = c.Name
+		addrs[i] = stripProtocol(c.RemoteAddress)
 	}
-	m.topicTable.SetColumns([]table.Column{
-		{Title: "Name", Width: topNameW},
-		{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
-		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
-		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
+	nameW, addrW := distributeTwoFlexColumns(connSlack, 46, 32, 14, 16, names, addrs)
+	m.connectionsTable.SetColumns([]table.Column{
+		{Title: "Name", Width: nameW},
+		{Title: "Remote Address", Width: addrW},
+		{Title: "Active", Width: 10},
+		{Title: "Slow", Width: 10},
 	})
+}
+
+func (m *ClassicAppModel) resizeClassicTopicAndDetailTables(innerUsableWidth int) {
+	topicNames := make([]string, len(m.topics))
+	for i, t := range m.topics {
+		topicNames[i] = t.Name
+	}
+	if !m.viewStats {
+		topNameW := computeDynamicNameWidth(innerUsableWidth, 44, topicNames)
+		m.topicTable.SetColumns([]table.Column{
+			{Title: "Name", Width: topNameW},
+			{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
+			{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
+			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
+		})
+	} else {
+		topNameW := computeDynamicNameWidth(innerUsableWidth, 86, topicNames)
+		m.topicTable.SetColumns([]table.Column{
+			{Title: "Name", Width: topNameW},
+			{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
+			{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
+			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
+			{Title: "Memory", Width: 26},
+			{Title: "Disk", Width: 12},
+		})
+	}
 
 	m.fitClassicDetailTableColumns()
 }

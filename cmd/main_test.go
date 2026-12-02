@@ -94,6 +94,36 @@ func TestInitMessageRepository_ProtocolRouting(t *testing.T) {
 			t.Fatalf("expected error for unsupported protocol")
 		}
 	})
+
+	t.Run("empty protocol on auto broker selects amqp for artemis and stomp for classic", func(t *testing.T) {
+		cfg := config.ActiveMQConfig{
+			BrokerType: "auto",
+			Protocol:   "",
+			AmqpURL:    "amqp://127.0.0.1:5672",
+			StompURL:   "127.0.0.1:61613",
+		}
+		artRepo, artProto, err := initMessageRepository(cfg, "artemis")
+		if err != nil {
+			t.Fatalf("unexpected artemis error: %v", err)
+		}
+		if artProto != "amqp" {
+			t.Errorf("expected artemis auto protocol amqp, got %q", artProto)
+		}
+		if _, ok := artRepo.(*activemq.AmqpClient); !ok {
+			t.Fatalf("expected *activemq.AmqpClient for artemis auto, got %T", artRepo)
+		}
+
+		clsRepo, clsProto, err := initMessageRepository(cfg, "classic")
+		if err != nil {
+			t.Fatalf("unexpected classic error: %v", err)
+		}
+		if clsProto != "stomp" {
+			t.Errorf("expected classic auto protocol stomp, got %q", clsProto)
+		}
+		if _, ok := clsRepo.(*activemq.StompClient); !ok {
+			t.Fatalf("expected *activemq.StompClient for classic auto, got %T", clsRepo)
+		}
+	})
 }
 
 func TestResolveConnEndpoint(t *testing.T) {

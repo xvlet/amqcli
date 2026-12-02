@@ -130,15 +130,7 @@ func (m *ClassicAppModel) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.fetchQueueDetail(m.selectedQueue)
 		}
 	case "u", "U":
-		m.viewStats = !m.viewStats
-		m.queueTable.SetRows([]table.Row{})
-		m.recalculateTableWidths()
-		m.recalculateTableHeights()
-		m.queueTable.SetRows(m.buildQueueRows(m.queues))
-		if m.viewStats {
-			return m, tea.Batch(m.fetchBrokerStats(), m.fetchJVMStats(), m.fetchQueues())
-		}
-		return m, m.fetchQueues()
+		return m, m.toggleClassicUsageStats(false)
 	case "o", "O":
 		m.err = nil
 		m.statusNotice = "generating full diagnostic snapshot"
@@ -232,6 +224,8 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.popupForm.Init()
 	case "r", "R", "f5":
 		return m, tea.Batch(m.fetchTopics(), m.fetchBrokerStats(), m.fetchJVMStats())
+	case "u", "U":
+		return m, m.toggleClassicUsageStats(true)
 	case "o", "O":
 		m.err = nil
 		m.statusNotice = "generating full diagnostic snapshot"
@@ -245,6 +239,30 @@ func (m *ClassicAppModel) updateTopics(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.topicTable, cmd = m.topicTable.Update(msg)
 	return m, cmd
+}
+
+func (m *ClassicAppModel) toggleClassicUsageStats(refreshTopics bool) tea.Cmd {
+	m.viewStats = !m.viewStats
+	m.queueTable.SetRows([]table.Row{})
+	m.topicTable.SetRows([]table.Row{})
+	if m.width > 0 {
+		m.recalculateTableWidths()
+	} else {
+		m.resizeClassicQueueTable(110)
+		m.resizeClassicTopicAndDetailTables(110)
+	}
+	m.recalculateTableHeights()
+	m.queueTable.SetRows(m.buildQueueRows(m.queues))
+	m.topicTable.SetRows(m.buildTopicRows(m.topics))
+
+	primaryFetch := m.fetchQueues()
+	if refreshTopics {
+		primaryFetch = m.fetchTopics()
+	}
+	if m.viewStats {
+		return tea.Batch(m.fetchBrokerStats(), m.fetchJVMStats(), primaryFetch)
+	}
+	return primaryFetch
 }
 
 func (m *ClassicAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -316,8 +334,11 @@ func (m *ClassicAppModel) updateMessageList(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			m.err = fmt.Errorf("read-only mode is active")
 			return m, nil
 		}
-		m.timeDeleteVal = "3"
-		m.timeDeleteUnit = "d"
+		m.timeDeleteVal = m.defaultTimeDeleteVal
+		m.timeDeleteUnit = m.defaultTimeDeleteUnit
+		if m.timeDeleteVal == "" || m.timeDeleteUnit == "" {
+			m.timeDeleteVal, m.timeDeleteUnit = parseDefaultTimeDelete(config.DefaultTimeDelete)
+		}
 		m.timeDeleteFocus = 0
 		m.currentState = classicStateTimeDeletePopup
 		return m, nil
@@ -343,9 +364,9 @@ func (m *ClassicAppModel) maybeLoadMoreMessages() tea.Cmd {
 	if m.currentState != classicStateMessageList || m.isLoadingMore || m.moreExhausted || len(m.messages) == 0 {
 		return nil
 	}
+	filtered := m.getFilteredMessages()
 	curr := m.msgTable.Cursor()
-	total := len(m.msgTable.Rows())
-	if curr < total-5 || total < 100 {
+	if len(filtered) == 0 || curr < 0 || curr >= len(filtered) || curr < len(filtered)-5 {
 		return nil
 	}
 	var pending int64

@@ -293,6 +293,21 @@ func TestSemanticStylers(t *testing.T) {
 		if _, _, ok := styleTopicCell(row, 3, row[3]); ok {
 			t.Errorf("topic dequeued > 0 should use default text")
 		}
+
+		// Classic 6-column Topic table with Memory (col 4) and Disk (col 5)
+		row6 := table.Row{"events.topic", "4", "0", "10", "[█████████ ] 90% (9.0 MB)", "[ 1.5 GB ]"}
+		if fg, bold, _ := styleClassicTopicCell(row6, 4, row6[4]); fg != AppTheme.Error || !bold {
+			t.Errorf("classic topic Memory >= 85%%: got (%q, bold=%v)", fg, bold)
+		}
+		if fg, _, _ := styleClassicTopicCell(row6, 5, row6[5]); fg != AppTheme.Warning {
+			t.Errorf("classic topic Disk GB: got %q, want Warning", fg)
+		}
+		if rendered, ok := renderClassicTopicRichCell(row6, 4, row6[4], 26); !ok || !strings.Contains(stripANSI(rendered), "90%") {
+			t.Errorf("renderClassicTopicRichCell col 4 failed: ok=%v rendered=%q", ok, rendered)
+		}
+		if rendered, ok := renderClassicTopicRichCell(row6, 5, row6[5], 12); !ok || !strings.Contains(stripANSI(rendered), "1.5 GB") {
+			t.Errorf("renderClassicTopicRichCell col 5 failed: ok=%v rendered=%q", ok, rendered)
+		}
 	})
 
 	t.Run("Addresses", func(t *testing.T) {

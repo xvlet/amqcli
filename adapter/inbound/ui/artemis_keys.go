@@ -8,6 +8,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -1183,8 +1184,11 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 		}
 	case "p", "P":
 		if m.selectedQueue != "" {
-			m.timeDeleteVal = "30"
-			m.timeDeleteUnit = "d"
+			m.timeDeleteVal = m.defaultTimeDeleteVal
+			m.timeDeleteUnit = m.defaultTimeDeleteUnit
+			if m.timeDeleteVal == "" || m.timeDeleteUnit == "" {
+				m.timeDeleteVal, m.timeDeleteUnit = parseDefaultTimeDelete(config.DefaultTimeDelete)
+			}
 			m.timeDeleteFocus = 0
 			m.currentState = artemisStateTimeDeletePopup
 			return m, nil, true

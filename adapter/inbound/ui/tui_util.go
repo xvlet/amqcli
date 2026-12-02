@@ -136,10 +136,11 @@ func renderProgressBar(pct float64, barW int) string {
 	}
 	empty := innerW - filled
 
+	warnPct, critPct := GetThresholds()
 	var fillStyle lipgloss.Style
-	if pct >= 90.0 {
+	if pct >= critPct {
 		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Error)
-	} else if pct >= 75.0 {
+	} else if pct >= warnPct {
 		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Warning)
 	} else {
 		fillStyle = lipgloss.NewStyle().Foreground(AppTheme.Success)
@@ -948,13 +949,14 @@ func lerpRGB(a, b rgbColor, t float64) string {
 }
 
 func donutGradientEndpoints(percent float64) (rgbColor, rgbColor) {
+	warnPct, critPct := GetThresholds()
 	switch {
-	case percent >= 85.0:
+	case percent >= critPct:
 		return rgbColor{0xFB, 0x71, 0x85}, rgbColor{0xEF, 0x44, 0x44}
-	case percent >= 70.0:
+	case percent >= warnPct:
 		return rgbColor{0xFB, 0xBF, 0x24}, rgbColor{0xF9, 0x73, 0x16}
 	default:
-		return rgbColor{0x38, 0xBD, 0xF8}, rgbColor{0x63, 0x66, 0xF1}
+		return rgbColor{0x38, 0xBD, 0xF8}, rgbColor{0x2D, 0xD4, 0xBF}
 	}
 }
 
@@ -1212,7 +1214,7 @@ func FormatProtocolBadge(proto string) string {
 	case "MQTT":
 		bg = lipgloss.Color("#059669")
 	case "STOMP":
-		bg = lipgloss.Color("#7C3AED")
+		bg = lipgloss.Color("#0D9488")
 	case "HORNETQ":
 		bg = lipgloss.Color("#D97706")
 	default:

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -20,12 +21,14 @@ const (
 )
 
 type classicSnapshotCtx struct {
-	uc         usecase.UseCase
-	host       string
-	brokerInfo string
-	status     string
-	queueName  string
-	cachedQD   *domain.QueueDetail
+	uc           usecase.UseCase
+	host         string
+	brokerInfo   string
+	status       string
+	queueName    string
+	outputDir    string
+	previewLimit int
+	cachedQD     *domain.QueueDetail
 }
 
 func (m *ClassicAppModel) newClassicSnapshotCtx() classicSnapshotCtx {
@@ -36,13 +39,19 @@ func (m *ClassicAppModel) newClassicSnapshotCtx() classicSnapshotCtx {
 		cp.Producers = append([]domain.Producer(nil), m.selectedQueueDetail.Producers...)
 		cachedCopy = &cp
 	}
+	previewLimit := m.snapshotPreviewLimit
+	if previewLimit <= 0 {
+		previewLimit = classicSnapshotMsgPreviewLimit
+	}
 	return classicSnapshotCtx{
-		uc:         m.uc,
-		host:       m.host,
-		brokerInfo: m.brokerInfo,
-		status:     m.connectionStatusLabel(),
-		queueName:  m.selectedQueue,
-		cachedQD:   cachedCopy,
+		uc:           m.uc,
+		host:         m.host,
+		brokerInfo:   m.brokerInfo,
+		status:       m.connectionStatusLabel(),
+		queueName:    m.selectedQueue,
+		outputDir:    m.snapshotOutputDir,
+		previewLimit: previewLimit,
+		cachedQD:     cachedCopy,
 	}
 }
 
@@ -102,8 +111,21 @@ func sortByLowerKey[T any](items []T, keyFn func(T) string) {
 	})
 }
 
+func resolveSnapshotPath(outputDir, filename string) string {
+	dir := strings.TrimSpace(outputDir)
+	if dir == "" || dir == "." {
+		return filename
+	}
+	return filepath.Join(filepath.Clean(dir), filename)
+}
+
 func writeSnapshotFile(filename string, writeFn func(writef func(string, ...interface{}))) snapshotSavedMsg {
-	// #nosec G304 -- filename is auto-generated locally
+	if dir := filepath.Dir(filename); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return snapshotSavedMsg{err: err, filename: filename}
+		}
+	}
+	// #nosec G304 -- filename is auto-generated locally under configured snapshot output directory
 	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return snapshotSavedMsg{err: err, filename: filename}
@@ -339,7 +361,7 @@ func (m *ClassicAppModel) takeFullSnapshot() tea.Cmd {
 	ctx := m.newClassicSnapshotCtx()
 	return func() tea.Msg {
 		now := time.Now()
-		filename := fmt.Sprintf("amqcli_full_snapshot_%s.txt", now.Format("20060102_150405"))
+		filename := resolveSnapshotPath(ctx.outputDir, fmt.Sprintf("amqcli_full_snapshot_%s.txt", now.Format("20060102_150405")))
 
 		jvmStats, jvmErr := ctx.uc.GetJVMStats()
 		brokerStats, brokerErr := ctx.uc.GetBrokerStats()
@@ -492,7 +514,7 @@ func (m *ClassicAppModel) takeQueueSnapshot() tea.Cmd {
 		}
 		now := time.Now()
 		safeQueueName := sanitizeSnapshotFileToken(ctx.queueName)
-		filename := fmt.Sprintf("amqcli_snapshot_%s_%s.txt", safeQueueName, now.Format("20060102_150405"))
+		filename := resolveSnapshotPath(ctx.outputDir, fmt.Sprintf("amqcli_snapshot_%s_%s.txt", safeQueueName, now.Format("20060102_150405")))
 
 		qd, qdErr := ctx.uc.GetQueueDetail(ctx.queueName)
 		if qdErr != nil || qd == nil {
@@ -511,7 +533,7 @@ func (m *ClassicAppModel) takeQueueSnapshot() tea.Cmd {
 		if infoErr != nil || strings.TrimSpace(brokerInfo) == "" {
 			brokerInfo = ctx.brokerInfo
 		}
-		queueMsgs, msgErr := ctx.uc.BrowseQueueWithPagination(ctx.queueName, classicSnapshotMsgPreviewLimit, "")
+		queueMsgs, msgErr := ctx.uc.BrowseQueueWithPagination(ctx.queueName, ctx.previewLimit, "")
 
 		uptime := ""
 		if brokerErr == nil {

@@ -15,21 +15,19 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-var (
-	Version = "dev"
-)
-
 func main() {
 	env := flag.String("env", "dev", "Environment profile to use (e.g. dev, prod)")
 	showVersion := flag.Bool("version", false, "Print application version")
 	configPath := flag.String("config", "config.yml", "Path to configuration file")
 	readOnly := flag.Bool("readonly", false, "Enable read-only mode to prevent destructive operations")
+	asciiMode := flag.Bool("ascii", false, "Force ASCII rendering instead of Unicode/Braille box drawing")
+	noColor := flag.Bool("no-color", false, "Disable ANSI color output (also honors NO_COLOR and TERM=dumb)")
 	flag.Parse()
 
 	if *showVersion {
 		ver := config.Version
 		if ver == "" {
-			ver = Version
+			ver = "dev"
 		}
 		fmt.Printf("amqcli version %s\n", ver)
 		fmt.Printf("(Docs & Homepage: https://amqcli.pages.dev/)\n")
@@ -82,15 +80,26 @@ func main() {
 
 	// 5. Initialize TUI based on detected broker type (separate call stacks)
 	connEndpoint := resolveConnEndpoint(mqConfig, proto)
+	rtOpts := ui.RuntimeOptions{
+		MaxBrowseWindow:      mqConfig.Messaging.MaxBrowseWindow,
+		SnapshotOutputDir:    cfg.Global.Snapshot.OutputDir,
+		SnapshotPreviewLimit: cfg.Global.Snapshot.MessagePreviewLimit,
+		DefaultTimeDelete:    cfg.Global.DefaultTimeDelete,
+		WarnPercent:          cfg.Global.Thresholds.WarnPercent,
+		CritPercent:          cfg.Global.Thresholds.CritPercent,
+		DangerEnv:            mqConfig.Danger,
+		ASCIIMode:            cfg.Global.ASCIIMode || *asciiMode,
+		NoColor:              *noColor,
+	}
 
 	var model tea.Model
 	switch strings.ToLower(strings.TrimSpace(uc.BrokerType())) {
 	case "artemis":
-		artemisModel := ui.NewArtemisAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats, mqConfig.Messaging.BrowseLimit)
+		artemisModel := ui.NewArtemisAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats, mqConfig.Messaging.BrowseLimit, rtOpts)
 		artemisModel.SetStartOnStatus()
 		model = artemisModel
 	case "classic":
-		model = ui.NewClassicAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats, mqConfig.Messaging.BrowseLimit)
+		model = ui.NewClassicAppModel(uc, cfg.RefreshInterval, connEndpoint, *env, isReadOnly, mqConfig.Messaging.DefaultTTL, cfg.ViewStats, mqConfig.Messaging.BrowseLimit, rtOpts)
 	default:
 		log.Fatalf("Unsupported or undetected broker type %q", uc.BrokerType())
 	}

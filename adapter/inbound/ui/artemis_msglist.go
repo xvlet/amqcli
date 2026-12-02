@@ -13,7 +13,7 @@ import (
 	"github.com/xvlet/amqcli/domain"
 )
 
-const artemisMaxBrowseWindow = 10000
+const artemisMaxBrowseWindow = config.DefaultMaxBrowseWindow
 
 type (
 	artemisFetchErrMsg struct {
@@ -88,7 +88,10 @@ func (m *ArtemisAppModel) effectiveBrowseLimit() int {
 }
 
 func (m *ArtemisAppModel) artemisMaxWindow() int {
-	maxW := artemisMaxBrowseWindow
+	maxW := m.maxBrowseWindow
+	if maxW <= 0 {
+		maxW = artemisMaxBrowseWindow
+	}
 	if m.browseLimit > maxW {
 		maxW = m.browseLimit
 	}
@@ -211,6 +214,9 @@ func (m *ArtemisAppModel) applyArtemisMessages(msgs []domain.Message) {
 		m.currentBrowseLimit = len(msgs)
 	}
 	m.messages = msgs
+	if m.width > 0 {
+		m.recalculateTableWidths()
+	}
 	m.updateMessageTableRows()
 	if m.msgFirstLoad {
 		m.msgTable.SetCursor(0)

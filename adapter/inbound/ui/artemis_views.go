@@ -20,7 +20,7 @@ func (m *ArtemisAppModel) View() string {
 	}
 
 	envStyle := lipgloss.NewStyle().Bold(true)
-	if strings.Contains(strings.ToLower(m.env), "prod") {
+	if isDangerEnvName(m.env, m.dangerEnv) {
 		envStyle = envStyle.Foreground(AppTheme.Error)
 	} else {
 		envStyle = envStyle.Foreground(AppTheme.Success)
@@ -741,25 +741,24 @@ func (m *ArtemisAppModel) recalculateTableWidths() {
 }
 
 func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
-	fixedW := 12 + 8 + 7 + 13 + 21 + 14 + 13 // 88
-	slack := innerUsableWidth - fixedW - 20
+	fixedW := 12 + 8 + 7 + 13 + 21 + 14 + 13 + 9*2 // 7 fixed cols + 9*2 padding
+	slack := innerUsableWidth - fixedW
 	if slack < 24 {
 		slack = 24
 	}
-	qNameW := int(float64(slack) * 0.45)
-	addrW := slack - qNameW
-	if qNameW > 32 {
-		qNameW = 32
+	qNames := make([]string, len(m.queues))
+	qAddrs := make([]string, len(m.queues))
+	for i, q := range m.queues {
+		name := q.Name
+		if q.Paging {
+			name = "[PAGING] " + name
+		} else if q.Paused {
+			name = "[PAUSED] " + name
+		}
+		qNames[i] = name
+		qAddrs[i] = q.Address
 	}
-	if addrW > 32 {
-		addrW = 32
-	}
-	if qNameW < 12 {
-		qNameW = 12
-	}
-	if addrW < 12 {
-		addrW = 12
-	}
+	qNameW, addrW := distributeTwoFlexColumns(slack, 32, 28, 12, 12, qNames, qAddrs)
 
 	m.queueTable.SetColumns([]table.Column{
 		{Title: "Name", Width: qNameW},
@@ -773,16 +772,23 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		{Title: fmt.Sprintf("%13s", "Message Count"), Width: 13},
 	})
 
-	addrSlack := innerUsableWidth - (18 + 11 + 13 + 22 + 7 + 12) - 16
-	if addrSlack > 46 {
-		addrSlack = 46
+	rtW := 18
+	addrNames := make([]string, len(m.addresses))
+	for i, a := range m.addresses {
+		name := a.Name
+		if a.Paused {
+			name += " [PAUSED]"
+		}
+		addrNames[i] = name
+		if w := len(strings.Join(a.RoutingTypes, ", ")) + 2; w > rtW && w <= 26 {
+			rtW = w
+		}
 	}
-	if addrSlack < 16 {
-		addrSlack = 16
-	}
+	addrFixed := rtW + 11 + 13 + 22 + 7 + 12 + 7*2
+	addrSlack := computeDynamicColumnWidth(innerUsableWidth, addrFixed, 46, 16, addrNames)
 	m.addressesTable.SetColumns([]table.Column{
 		{Title: "Address", Width: addrSlack},
-		{Title: "Routing Types", Width: 18},
+		{Title: "Routing Types", Width: rtW},
 		{Title: fmt.Sprintf("%11s", "Queue Count"), Width: 11},
 		{Title: fmt.Sprintf("%13s", "Message Count"), Width: 13},
 		{Title: fmt.Sprintf("%22s", "Address Memory Limit %"), Width: 22},
@@ -790,13 +796,11 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		{Title: fmt.Sprintf("%12s", "Address Size"), Width: 12},
 	})
 
-	topNameW := innerUsableWidth - 44 - 2
-	if topNameW > 46 {
-		topNameW = 46
+	topicNames := make([]string, len(m.topics))
+	for i, t := range m.topics {
+		topicNames[i] = t.Name
 	}
-	if topNameW < 10 {
-		topNameW = 10
-	}
+	topNameW := computeDynamicNameWidth(innerUsableWidth, 44, topicNames)
 	m.topicTable.SetColumns([]table.Column{
 		{Title: "Name", Width: topNameW},
 		{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
@@ -804,26 +808,20 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	})
 
-	msgSlack := innerUsableWidth - (5 + 12 + 8 + 12 + 24 + 10) - 16
+	seqW := computeSeqColWidth(len(m.messages), 7)
+	msgSlack := innerUsableWidth - (seqW + 12 + 8 + 12 + 24 + 10 + 8*2)
 	if msgSlack < 20 {
 		msgSlack = 20
 	}
-	msgIDW := int(float64(msgSlack) * 0.58)
-	msgCorrW := msgSlack - msgIDW
-	if msgIDW > 46 {
-		msgIDW = 46
+	msgIDs := make([]string, len(m.messages))
+	corrIDs := make([]string, len(m.messages))
+	for i, msg := range m.messages {
+		msgIDs[i] = msg.MessageID
+		corrIDs[i] = msg.CorrelationID
 	}
-	if msgCorrW > 36 {
-		msgCorrW = 36
-	}
-	if msgIDW < 10 {
-		msgIDW = 10
-	}
-	if msgCorrW < 10 {
-		msgCorrW = 10
-	}
+	msgIDW, msgCorrW := distributeTwoFlexColumns(msgSlack, 46, 36, 10, 10, msgIDs, corrIDs)
 	m.msgTable.SetColumns([]table.Column{
-		{Title: "SEQ", Width: 5},
+		{Title: "SEQ", Width: seqW},
 		{Title: "Message ID", Width: msgIDW},
 		{Title: "Correlation ID", Width: msgCorrW},
 		{Title: "Persistence", Width: 12},
@@ -835,20 +833,22 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 }
 
 func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
+	connClientIDs := make([]string, len(m.connections))
+	for i, c := range m.connections {
+		cid := strings.TrimSpace(c.ClientID)
+		if cid == "" {
+			cid = c.Name
+		}
+		connClientIDs[i] = cid
+	}
 	if innerUsableWidth < 150 {
 		// Compact 8-column layout so standard 120-column terminals fit without right-edge clipping.
 		frameW := m.width - 4
 		if frameW < 40 {
 			frameW = 40
 		}
-		const fixedCompact = 6 + 8 + 13 + 15 + 14 + 10 + 14 // 80
-		connSlack := frameW - fixedCompact - 16
-		if connSlack > 28 {
-			connSlack = 28
-		}
-		if connSlack < 14 {
-			connSlack = 14
-		}
+		const fixedCompact = 6 + 8 + 13 + 15 + 14 + 10 + 19 + 8*2 // 101
+		connSlack := computeDynamicColumnWidth(frameW, fixedCompact, 28, 14, connClientIDs)
 		m.connectionsTable.SetColumns([]table.Column{
 			{Title: "Client ID", Width: connSlack},
 			{Title: "Users", Width: 6},
@@ -857,16 +857,11 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 			{Title: "Remote Address", Width: 15},
 			{Title: "Local Address", Width: 14},
 			{Title: "Session ID", Width: 10},
-			{Title: "Creation Time", Width: 14},
+			{Title: "Creation Time", Width: 19},
 		})
 	} else {
-		connSlack := innerUsableWidth - (12 + 10 + 13 + 22 + 20 + 14 + 28) - 18
-		if connSlack > 36 {
-			connSlack = 36
-		}
-		if connSlack < 18 {
-			connSlack = 18
-		}
+		const fixedWide = 12 + 10 + 13 + 22 + 20 + 14 + 28 + 8*2
+		connSlack := computeDynamicColumnWidth(innerUsableWidth, fixedWide, 36, 18, connClientIDs)
 		m.connectionsTable.SetColumns([]table.Column{
 			{Title: "Client ID", Width: connSlack},
 			{Title: "Users", Width: 12},
@@ -879,13 +874,11 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 		})
 	}
 
-	allConSlack := innerUsableWidth - (24 + 32 + 20 + 18 + 22) - 16
-	if allConSlack > 36 {
-		allConSlack = 36
+	consIDs := make([]string, len(m.globalConsumers))
+	for i, c := range m.globalConsumers {
+		consIDs[i] = c.ConsumerID
 	}
-	if allConSlack < 20 {
-		allConSlack = 20
-	}
+	allConSlack := computeDynamicColumnWidth(innerUsableWidth, 24+32+20+18+22+6*2, 36, 20, consIDs)
 	m.allConsumersTable.SetColumns([]table.Column{
 		{Title: "Consumer ID", Width: allConSlack},
 		{Title: "Queue Name", Width: 24},
@@ -895,13 +888,11 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 		{Title: "Remote Address", Width: 22},
 	})
 
-	allProdSlack := innerUsableWidth - (26 + 22 + 12 + 12 + 28) - 16
-	if allProdSlack > 36 {
-		allProdSlack = 36
+	prodIDs := make([]string, len(m.globalProducers))
+	for i, p := range m.globalProducers {
+		prodIDs[i] = p.ProducerID
 	}
-	if allProdSlack < 20 {
-		allProdSlack = 20
-	}
+	allProdSlack := computeDynamicColumnWidth(innerUsableWidth, 26+22+12+12+28+6*2, 36, 20, prodIDs)
 	m.allProducersTable.SetColumns([]table.Column{
 		{Title: "Producer ID", Width: allProdSlack},
 		{Title: "Destination", Width: 26},
@@ -911,13 +902,11 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 		{Title: "Connection ID", Width: 28},
 	})
 
-	sessSlack := innerUsableWidth - (28 + 14 + 10 + 10 + 20) - 16
-	if sessSlack > 36 {
-		sessSlack = 36
+	sessIDs := make([]string, len(m.sessions))
+	for i, s := range m.sessions {
+		sessIDs[i] = s.ID
 	}
-	if sessSlack < 20 {
-		sessSlack = 20
-	}
+	sessSlack := computeDynamicColumnWidth(innerUsableWidth, 28+14+10+10+20+6*2, 36, 20, sessIDs)
 	m.sessionsTable.SetColumns([]table.Column{
 		{Title: "Session ID", Width: sessSlack},
 		{Title: "Connection ID", Width: 28},
