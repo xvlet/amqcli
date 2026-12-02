@@ -355,7 +355,7 @@ func (u *activeMQInteractor) browseWithJolokiaFallback(name string, limit int, s
 		if fbErr == nil {
 			return msgs, nil
 		}
-		if primaryErr == nil {
+		if primaryErr == nil || errors.Is(primaryErr, domain.ErrUnsupported) {
 			return nil, fbErr
 		}
 		return nil, fmt.Errorf("primary browse failed: %w; jolokia fallback failed: %v", primaryErr, fbErr)
@@ -391,33 +391,86 @@ func (u *activeMQInteractor) SendToQueueWithHeaders(queueName string, correlatio
 }
 
 func (u *activeMQInteractor) BrowseOldMessages(queueName string, correlationID string) ([]domain.Message, error) {
-	return u.messageRepo.BrowseMessagesByCorrelationID(queueName, correlationID)
+	escaped := strings.ReplaceAll(correlationID, "'", "''")
+	filter := fmt.Sprintf("JMSCorrelationID='%s'", escaped)
+	return u.browseWithJolokiaFallback(queueName, u.browseLimit, filter, func() ([]domain.Message, error) {
+		return u.messageRepo.BrowseMessagesByCorrelationID(queueName, correlationID)
+	})
 }
 
 func (u *activeMQInteractor) DeleteOldMessages(queueName string, correlationID string) error {
-	return u.messageRepo.DeleteMessagesByCorrelationID(queueName, correlationID)
+	escaped := strings.ReplaceAll(correlationID, "'", "''")
+	var primaryErr error
+	if u.messageRepo != nil {
+		primaryErr = u.messageRepo.DeleteMessagesByCorrelationID(queueName, correlationID)
+		if primaryErr == nil {
+			return nil
+		}
+	}
+	canFallback := u.messageRepo == nil ||
+		strings.EqualFold(u.BrokerType(), "artemis") ||
+		errors.Is(primaryErr, domain.ErrUnsupported) ||
+		shouldFallbackSendToJolokia(primaryErr)
+	if canFallback {
+		if rem, ok := u.queueRepo.(domain.JolokiaMessageFilterRemover); ok {
+			_, fbErr := rem.RemoveMessagesByFilter(queueName, fmt.Sprintf("JMSCorrelationID = '%s'", escaped))
+			if fbErr == nil {
+				return nil
+			}
+			if primaryErr == nil || errors.Is(primaryErr, domain.ErrUnsupported) {
+				return fbErr
+			}
+			return fmt.Errorf("primary delete failed: %w; jolokia fallback failed: %v", primaryErr, fbErr)
+		}
+	}
+	if primaryErr != nil {
+		return primaryErr
+	}
+	return fmt.Errorf("message repository not initialized")
 }
 
-func (u *activeMQInteractor) DeleteMessagesByTime(queueName string, olderThanStr string) error {
+func parseOlderThanDuration(olderThanStr string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(olderThanStr)
 	var duration time.Duration
-	if strings.HasSuffix(olderThanStr, "d") || strings.HasSuffix(olderThanStr, "D") {
-		daysStr := olderThanStr[:len(olderThanStr)-1]
+	if strings.HasSuffix(trimmed, "d") || strings.HasSuffix(trimmed, "D") {
+		daysStr := trimmed[:len(trimmed)-1]
 		days, err := strconv.Atoi(daysStr)
 		if err != nil {
-			return fmt.Errorf("invalid days format: %s", olderThanStr)
+			return 0, fmt.Errorf("invalid days format: %s", olderThanStr)
 		}
 		duration = time.Duration(days) * 24 * time.Hour
-	} else if strings.HasSuffix(olderThanStr, "m") || strings.HasSuffix(olderThanStr, "h") {
-		parsed, err := time.ParseDuration(olderThanStr)
+	} else if strings.HasSuffix(trimmed, "m") || strings.HasSuffix(trimmed, "h") {
+		parsed, err := time.ParseDuration(trimmed)
 		if err != nil {
-			return fmt.Errorf("invalid time format: %s", olderThanStr)
+			return 0, fmt.Errorf("invalid time format: %s", olderThanStr)
 		}
 		duration = parsed
 	} else {
-		return fmt.Errorf("invalid format. Use '3d', '12h', '30m'")
+		return 0, fmt.Errorf("invalid format. Use '3d', '12h', '30m'")
+	}
+	if duration <= 0 {
+		return 0, fmt.Errorf("duration must be greater than zero: %s", olderThanStr)
+	}
+	return duration, nil
+}
+
+func (u *activeMQInteractor) DeleteMessagesByTime(queueName string, olderThanStr string) error {
+	duration, err := parseOlderThanDuration(olderThanStr)
+	if err != nil {
+		return err
 	}
 
 	cutoff := time.Now().Add(-duration).UnixMilli()
+	if strings.EqualFold(u.BrokerType(), "artemis") {
+		if rem, ok := u.queueRepo.(domain.JolokiaMessageFilterRemover); ok {
+			_, fbErr := rem.RemoveMessagesByFilter(queueName, fmt.Sprintf("AMQTimestamp < %d", cutoff))
+			return fbErr
+		}
+	}
+
+	if u.messageRepo == nil {
+		return fmt.Errorf("message repository not initialized")
+	}
 	selector := fmt.Sprintf("JMSTimestamp < %d", cutoff)
 	return u.messageRepo.DeleteMessagesBySelector(queueName, selector)
 }
@@ -462,6 +515,16 @@ func (u *activeMQInteractor) MoveAllMessages(queueName string, destQueue string)
 }
 
 func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID string) (body string, retErr error) {
+	if u.queueRepo == nil {
+		return "", fmt.Errorf("queue repository not initialized")
+	}
+	if strings.EqualFold(u.BrokerType(), "artemis") {
+		return u.getFullMessageBodyArtemis(queueName, messageID)
+	}
+	if u.messageRepo == nil {
+		return "", fmt.Errorf("message repository not initialized")
+	}
+
 	// Use a unique timestamp-based name to avoid conflicts
 	tempQueue := fmt.Sprintf("%s%d", u.tempQueuePrefix, time.Now().UnixNano())
 
@@ -480,10 +543,10 @@ func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID stri
 		}
 	}()
 
-	// 2. Consume the message via STOMP (fetches full payload regardless of size)
+	// 2. Consume the message via protocol client (fetches full payload regardless of size)
 	body, err = u.messageRepo.ConsumeMessageDestructive(tempQueue)
 	if err != nil {
-		return "", fmt.Errorf("failed to read full message via STOMP: %v", err)
+		return "", fmt.Errorf("failed to read full message: %v", err)
 	}
 
 	// Decode based on configured encoding
@@ -492,6 +555,106 @@ func (u *activeMQInteractor) GetFullMessageBody(queueName string, messageID stri
 		return body, fmt.Errorf("message read succeeded, but decoding with %q failed: %w", u.encoding, decErr)
 	}
 	return decoded, nil
+}
+
+func (u *activeMQInteractor) readRawBodyViaArtemisTempQueue(queueName, messageID string) (rawBody string, cleanupErr error, opErr error) {
+	tempQueue := fmt.Sprintf("%s%d", u.tempQueuePrefix, time.Now().UnixNano())
+	if err := u.queueRepo.CreateQueue(tempQueue); err != nil {
+		return "", nil, fmt.Errorf("failed to create temp queue: %w", err)
+	}
+	defer func() {
+		if delErr := u.queueRepo.DeleteQueue(tempQueue); delErr != nil {
+			cleanupErr = fmt.Errorf("message read succeeded, but failed to delete temp queue %s: %v", tempQueue, delErr)
+		}
+	}()
+
+	if err := u.queueRepo.CopyMessage(queueName, messageID, tempQueue); err != nil {
+		return "", nil, fmt.Errorf("failed to copy message to temp queue: %w", err)
+	}
+	rawBody, err := u.messageRepo.ConsumeMessageDestructive(tempQueue)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to read full message: %w", err)
+	}
+	return rawBody, nil, nil
+}
+
+func matchMessageByID(msgs []domain.Message, targetID string) (domain.Message, bool) {
+	for _, m := range msgs {
+		if strings.TrimSpace(m.MessageID) == targetID {
+			return m, true
+		}
+		if m.Properties != nil {
+			if strings.TrimSpace(m.Properties["userID"]) == targetID || strings.TrimSpace(m.Properties["JMSMessageID"]) == targetID {
+				return m, true
+			}
+		}
+	}
+	return domain.Message{}, false
+}
+
+func (u *activeMQInteractor) findMessageViaJolokia(fb domain.JolokiaMessageFallback, queueName, messageID string) (domain.Message, bool, error) {
+	trimmedID := strings.TrimSpace(messageID)
+	if _, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr != nil && trimmedID != "" {
+		escaped := strings.ReplaceAll(trimmedID, "'", "''")
+		if msgs, err := fb.BrowseQueueViaJolokia(queueName, u.browseLimit, fmt.Sprintf("AMQUserID = '%s'", escaped)); err == nil {
+			if found, ok := matchMessageByID(msgs, trimmedID); ok {
+				return found, true, nil
+			}
+		}
+	}
+
+	msgs, err := fb.BrowseQueueViaJolokia(queueName, u.browseLimit, "")
+	if err != nil {
+		return domain.Message{}, false, err
+	}
+	if found, ok := matchMessageByID(msgs, trimmedID); ok {
+		return found, true, nil
+	}
+	return domain.Message{}, false, nil
+}
+
+func (u *activeMQInteractor) getFullMessageBodyArtemis(queueName, messageID string) (string, error) {
+	var primaryErr error
+	if u.messageRepo != nil {
+		rawBody, cleanupErr, opErr := u.readRawBodyViaArtemisTempQueue(queueName, messageID)
+		if opErr == nil {
+			decoded, decErr := decodeMessageBodyStrict(rawBody, u.encoding)
+			if decErr != nil {
+				return rawBody, fmt.Errorf("message read succeeded, but decoding with %q failed: %w", u.encoding, decErr)
+			}
+			if cleanupErr != nil {
+				return decoded, cleanupErr
+			}
+			return decoded, nil
+		}
+		primaryErr = opErr
+	}
+
+	if fb, ok := u.queueRepo.(domain.JolokiaMessageFallback); ok {
+		found, matched, fbErr := u.findMessageViaJolokia(fb, queueName, messageID)
+		if fbErr != nil {
+			if primaryErr == nil {
+				return "", fbErr
+			}
+			return "", fmt.Errorf("failed to read full message: %w; jolokia browse fallback failed: %v", primaryErr, fbErr)
+		}
+		if matched {
+			decoded, decErr := decodeMessageBodyStrict(found.Body, u.encoding)
+			if decErr != nil {
+				return found.Body, fmt.Errorf("message read succeeded, but decoding with %q failed: %w", u.encoding, decErr)
+			}
+			return decoded, nil
+		}
+		if primaryErr != nil {
+			return "", fmt.Errorf("failed to read full message: %w; message %q not found via jolokia browse", primaryErr, messageID)
+		}
+		return "", fmt.Errorf("message %q not found on queue %q", messageID, queueName)
+	}
+
+	if primaryErr != nil {
+		return "", primaryErr
+	}
+	return "", fmt.Errorf("message repository not initialized")
 }
 
 // decodeMessageBodyStrict decodes payload according to the configured character encoding
@@ -544,6 +707,9 @@ func decodeMessageBody(body string, encodingName string) string {
 }
 
 func (u *activeMQInteractor) BrokerType() string {
+	if u.queueRepo == nil {
+		return ""
+	}
 	return u.queueRepo.BrokerType()
 }
 

@@ -67,7 +67,7 @@ type JmxConfig struct {
 
 type ActiveMQConfig struct {
 	BrokerType string `yaml:"broker_type"` // "auto", "classic", or "artemis" (default "auto")
-	Protocol   string `yaml:"protocol"`    // "stomp" or "amqp"
+	Protocol   string `yaml:"protocol"`    // "stomp", "amqp", or "jolokia"
 	Host       string `yaml:"host"`        // e.g. "1.234.25.133"
 	ReadOnly   bool   `yaml:"readonly"`    // environment specific readonly override
 	Username   string `yaml:"username"`
@@ -336,12 +336,27 @@ func normalizeEnvironmentConfig(key string, mq ActiveMQConfig) (ActiveMQConfig, 
 	if mq.BrokerType == "" {
 		mq.BrokerType = "auto"
 	}
+	switch mq.BrokerType {
+	case "auto", "classic", "artemis":
+	default:
+		return ActiveMQConfig{}, fmt.Errorf("environment %q has unsupported broker_type %q (expected \"auto\", \"classic\", or \"artemis\")", key, mq.BrokerType)
+	}
+
 	mq.Protocol = strings.ToLower(strings.TrimSpace(mq.Protocol))
 	if mq.Protocol == "" {
-		mq.Protocol = "stomp"
+		if mq.BrokerType == "artemis" {
+			mq.Protocol = "amqp"
+		} else {
+			mq.Protocol = "stomp"
+		}
 	}
-	if mq.Protocol != "stomp" && mq.Protocol != "amqp" {
-		return ActiveMQConfig{}, fmt.Errorf("environment %q has unsupported protocol %q (expected \"stomp\" or \"amqp\")", key, mq.Protocol)
+	switch mq.Protocol {
+	case "stomp", "amqp", "jolokia":
+	default:
+		return ActiveMQConfig{}, fmt.Errorf("environment %q has unsupported protocol %q (expected \"stomp\", \"amqp\", or \"jolokia\")", key, mq.Protocol)
+	}
+	if mq.Protocol == "jolokia" && mq.BrokerType == "classic" {
+		return ActiveMQConfig{}, fmt.Errorf("environment %q: protocol \"jolokia\" is only supported for Artemis brokers (not \"classic\")", key)
 	}
 
 	resolveEnvPorts(&mq)

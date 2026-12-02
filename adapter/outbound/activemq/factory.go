@@ -37,9 +37,9 @@ func DetectQueueRepository(cfg config.ActiveMQConfig) (domain.QueueRepository, s
 
 	host := strings.TrimSpace(cfg.Host)
 	if host != "" {
-		webPort := strings.TrimSpace(cfg.WebPort)
+		webPort := strings.TrimSpace(cfg.Ports.Web)
 		if webPort == "" {
-			webPort = strings.TrimSpace(cfg.Ports.Web)
+			webPort = strings.TrimSpace(cfg.WebPort)
 		}
 		if webPort == "" {
 			webPort = "8161"

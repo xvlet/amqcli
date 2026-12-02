@@ -656,3 +656,120 @@ environments:
 		}
 	})
 }
+
+func TestParseConfig_BrokerTypeAndProtocolRules(t *testing.T) {
+	t.Run("artemis defaults protocol to amqp when omitted", func(t *testing.T) {
+		yamlData := `
+environments:
+  art:
+    broker_type: "artemis"
+    host: "127.0.0.1"
+`
+		cfg, err := parseConfig([]byte(yamlData))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cfg.Environments["art"].Protocol; got != "amqp" {
+			t.Errorf("expected artemis default protocol amqp, got %q", got)
+		}
+	})
+
+	t.Run("classic and auto default protocol to stomp when omitted", func(t *testing.T) {
+		yamlData := `
+environments:
+  cls:
+    broker_type: "classic"
+    host: "127.0.0.1"
+  aut:
+    broker_type: "auto"
+    host: "127.0.0.1"
+  omitted:
+    host: "127.0.0.1"
+`
+		cfg, err := parseConfig([]byte(yamlData))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, name := range []string{"cls", "aut", "omitted"} {
+			if got := cfg.Environments[name].Protocol; got != "stomp" {
+				t.Errorf("env %s: expected default protocol stomp, got %q", name, got)
+			}
+		}
+		if got := cfg.Environments["omitted"].BrokerType; got != "auto" {
+			t.Errorf("expected omitted broker_type to normalize to auto, got %q", got)
+		}
+	})
+
+	t.Run("invalid broker_type fails closed", func(t *testing.T) {
+		yamlData := `
+environments:
+  bad:
+    broker_type: "rabbitmq"
+    host: "127.0.0.1"
+`
+		_, err := parseConfig([]byte(yamlData))
+		if err == nil {
+			t.Fatalf("expected error for unsupported broker_type")
+		}
+		if !strings.Contains(err.Error(), "unsupported broker_type") {
+			t.Errorf("expected unsupported broker_type error, got: %v", err)
+		}
+	})
+
+	t.Run("jolokia protocol allowed for artemis and auto", func(t *testing.T) {
+		yamlData := `
+environments:
+  art:
+    broker_type: "artemis"
+    protocol: "jolokia"
+    host: "127.0.0.1"
+  aut:
+    broker_type: "auto"
+    protocol: "JOLOKIA"
+    host: "127.0.0.1"
+`
+		cfg, err := parseConfig([]byte(yamlData))
+		if err != nil {
+			t.Fatalf("unexpected error for jolokia protocol on artemis/auto: %v", err)
+		}
+		if cfg.Environments["art"].Protocol != "jolokia" || cfg.Environments["aut"].Protocol != "jolokia" {
+			t.Errorf("expected normalized jolokia protocol, got art=%q aut=%q",
+				cfg.Environments["art"].Protocol, cfg.Environments["aut"].Protocol)
+		}
+	})
+
+	t.Run("jolokia protocol rejected for classic broker_type", func(t *testing.T) {
+		yamlData := `
+environments:
+  cls:
+    broker_type: "classic"
+    protocol: "jolokia"
+    host: "127.0.0.1"
+`
+		_, err := parseConfig([]byte(yamlData))
+		if err == nil {
+			t.Fatalf("expected error for jolokia protocol on classic broker")
+		}
+		if !strings.Contains(err.Error(), "jolokia") || !strings.Contains(err.Error(), "Artemis") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
+
+	t.Run("unsupported protocol lists stomp, amqp, jolokia", func(t *testing.T) {
+		yamlData := `
+environments:
+  bad:
+    protocol: "mqtt"
+    host: "127.0.0.1"
+`
+		_, err := parseConfig([]byte(yamlData))
+		if err == nil {
+			t.Fatalf("expected error for mqtt protocol")
+		}
+		for _, tok := range []string{"stomp", "amqp", "jolokia"} {
+			if !strings.Contains(err.Error(), tok) {
+				t.Errorf("expected error to mention %q, got: %v", tok, err)
+			}
+		}
+	})
+}

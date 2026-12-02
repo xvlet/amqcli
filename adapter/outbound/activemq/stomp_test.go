@@ -1,13 +1,16 @@
 package activemq
 
 import (
+	"errors"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-stomp/stomp/v3/frame"
 	"github.com/xvlet/amqcli/config"
+	"github.com/xvlet/amqcli/domain"
 )
 
 func TestStompClient_NewAndDefaults(t *testing.T) {
@@ -466,5 +469,287 @@ func TestStompClient_BrowseAndDelete_PropagateMsgErr(t *testing.T) {
 
 	if err := client.DeleteMessagesBySelector("ERR.Q", "BAD ==="); err == nil {
 		t.Errorf("Zero-Fake violation: expected DeleteMessagesBySelector to propagate STOMP ERROR frame, got nil")
+	}
+}
+
+func TestStompClient_BoundedDialTimeoutOnSilentServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	// Accept connection and hold it open without sending CONNECTED
+	go func() {
+		c, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		buf := make([]byte, 256)
+		_, _ = c.Read(buf)
+		time.Sleep(2 * time.Second)
+	}()
+
+	client := NewStompClient(config.ActiveMQConfig{
+		StompURL: ln.Addr().String(),
+	})
+	client.dialTimeout = 150 * time.Millisecond
+
+	start := time.Now()
+	err = client.SendMessage("TIMEOUT.Q", "", 0, "hello")
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatalf("expected timeout error from silent STOMP server")
+	}
+	if !errors.Is(err, domain.ErrProtocolConnect) {
+		t.Errorf("expected ErrProtocolConnect, got: %v", err)
+	}
+	if elapsed > 1*time.Second {
+		t.Errorf("expected bounded dial/handshake timeout (<1s), took %v", elapsed)
+	}
+}
+
+func TestStompClient_AnonymousLoginOmitsCredentials(t *testing.T) {
+	connectChan := make(chan *frame.Frame, 2)
+	sendChan := make(chan *frame.Frame, 2)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := frame.NewReader(conn)
+		writer := frame.NewWriter(conn)
+		for {
+			f, rErr := reader.Read()
+			if rErr != nil {
+				return
+			}
+			switch f.Command {
+			case frame.CONNECT, frame.STOMP:
+				connectChan <- f
+				_ = writer.Write(frame.New(frame.CONNECTED, frame.Version, "1.2", frame.Session, "anon"))
+			case frame.SEND:
+				sendChan <- f
+			case frame.DISCONNECT:
+				return
+			}
+		}
+	}()
+
+	client := NewStompClient(config.ActiveMQConfig{
+		StompURL: ln.Addr().String(),
+		// Username and Password intentionally empty
+	})
+
+	if err := client.SendMessage("/queue/DUP.GUARD.Q", "c1", 0, "anon-body"); err != nil {
+		t.Fatalf("anonymous SendMessage failed: %v", err)
+	}
+
+	select {
+	case cf := <-connectChan:
+		if _, hasLogin := cf.Header.Contains("login"); hasLogin {
+			t.Errorf("expected anonymous CONNECT frame to omit login header")
+		}
+		if _, hasPass := cf.Header.Contains("passcode"); hasPass {
+			t.Errorf("expected anonymous CONNECT frame to omit passcode header")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for CONNECT frame")
+	}
+
+	select {
+	case sf := <-sendChan:
+		if got := sf.Header.Get("destination"); got != "/queue/DUP.GUARD.Q" {
+			t.Errorf("duplicate /queue/ prefix guard failed: got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for SEND frame")
+	}
+}
+
+func TestStompClient_ArtemisModeBehavior(t *testing.T) {
+	t.Run("browse methods fail fast with ErrUnsupported without connecting", func(t *testing.T) {
+		var connCount atomic.Int32
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+		defer func() { _ = ln.Close() }()
+		go func() {
+			for {
+				c, aErr := ln.Accept()
+				if aErr != nil {
+					return
+				}
+				connCount.Add(1)
+				_ = c.Close()
+			}
+		}()
+
+		client := NewStompClient(config.ActiveMQConfig{
+			StompURL:   ln.Addr().String(),
+			BrokerType: "auto",
+		})
+		client.SetBrokerType("artemis")
+
+		if _, err := client.BrowseQueue("Q1"); !errors.Is(err, domain.ErrUnsupported) {
+			t.Errorf("BrowseQueue expected ErrUnsupported, got: %v", err)
+		}
+		if _, err := client.BrowseQueueWithPagination("Q1", 10, ""); !errors.Is(err, domain.ErrUnsupported) {
+			t.Errorf("BrowseQueueWithPagination expected ErrUnsupported, got: %v", err)
+		}
+		if _, err := client.BrowseMessagesByCorrelationID("Q1", "c'1"); !errors.Is(err, domain.ErrUnsupported) {
+			t.Errorf("BrowseMessagesByCorrelationID expected ErrUnsupported, got: %v", err)
+		}
+		if connCount.Load() != 0 {
+			t.Errorf("expected 0 TCP connections for Artemis STOMP browse, got %d", connCount.Load())
+		}
+	})
+
+	t.Run("send queue and topic use bare names and destination-type headers", func(t *testing.T) {
+		framesChan := make(chan *frame.Frame, 10)
+		addr, cleanup := startFakeStompServer(t, framesChan)
+		defer cleanup()
+
+		client := NewStompClient(config.ActiveMQConfig{
+			StompURL:   addr,
+			BrokerType: "artemis",
+		})
+
+		if err := client.SendMessage("ART.QUEUE", "c-q", 0, "q-payload"); err != nil {
+			t.Fatalf("Artemis SendMessage failed: %v", err)
+		}
+		f := <-framesChan
+		if got := f.Header.Get("destination"); got != "ART.QUEUE" {
+			t.Errorf("expected bare destination ART.QUEUE, got %q", got)
+		}
+		if got := f.Header.Get("destination-type"); got != "ANYCAST" {
+			t.Errorf("expected destination-type ANYCAST, got %q", got)
+		}
+
+		if err := client.SendTopicMessage("ART.TOPIC", "c-t", 0, "t-payload"); err != nil {
+			t.Fatalf("Artemis SendTopicMessage failed: %v", err)
+		}
+		f = <-framesChan
+		if got := f.Header.Get("destination"); got != "ART.TOPIC" {
+			t.Errorf("expected bare destination ART.TOPIC, got %q", got)
+		}
+		if got := f.Header.Get("destination-type"); got != "MULTICAST" {
+			t.Errorf("expected destination-type MULTICAST, got %q", got)
+		}
+
+		// Explicit destination-type override is respected
+		if err := client.SendMessageWithHeaders("ART.CUSTOM", "", 0, map[string]string{"destination-type": "MULTICAST"}, "custom"); err != nil {
+			t.Fatalf("Artemis custom SendMessageWithHeaders failed: %v", err)
+		}
+		f = <-framesChan
+		if got := f.Header.Get("destination-type"); got != "MULTICAST" {
+			t.Errorf("expected custom destination-type MULTICAST, got %q", got)
+		}
+	})
+
+	t.Run("delete and consume use bare queue name, escaped selector, and no prefetchSize", func(t *testing.T) {
+		subFrames := make(chan *frame.Frame, 4)
+		addr, cleanup := startCustomStompServer(t, func(writer *frame.Writer, subFrame *frame.Frame) bool {
+			subFrames <- subFrame
+			subID := subFrame.Header.Get(frame.Id)
+			msg := frame.New(frame.MESSAGE,
+				frame.Destination, subFrame.Header.Get(frame.Destination),
+				frame.Subscription, subID,
+				frame.MessageId, "m-1",
+				frame.Ack, "ack-1",
+			)
+			msg.Body = []byte("artemis-consumed-body")
+			_ = writer.Write(msg)
+			return false
+		})
+		defer cleanup()
+
+		client := NewStompClient(config.ActiveMQConfig{
+			StompURL:   addr,
+			BrokerType: "artemis",
+			Timeouts: config.TimeoutsConfig{
+				StompReceive: 300 * time.Millisecond,
+				StompDelete:  150 * time.Millisecond,
+			},
+		})
+
+		if err := client.DeleteMessagesByCorrelationID("ART.DEL.Q", "corr'quote"); err != nil {
+			t.Fatalf("DeleteMessagesByCorrelationID failed: %v", err)
+		}
+		sf := <-subFrames
+		if got := sf.Header.Get("destination"); got != "ART.DEL.Q" {
+			t.Errorf("expected bare destination ART.DEL.Q, got %q", got)
+		}
+		if got := sf.Header.Get("selector"); got != "JMSCorrelationID='corr''quote'" {
+			t.Errorf("expected escaped selector, got %q", got)
+		}
+		if _, hasPrefetch := sf.Header.Contains("activemq.prefetchSize"); hasPrefetch {
+			t.Errorf("expected no Classic activemq.prefetchSize header on Artemis delete")
+		}
+
+		body, err := client.ConsumeMessageDestructive("ART.CONSUME.Q")
+		if err != nil {
+			t.Fatalf("ConsumeMessageDestructive failed: %v", err)
+		}
+		if body != "artemis-consumed-body" {
+			t.Errorf("expected artemis-consumed-body, got %q", body)
+		}
+		sf = <-subFrames
+		if got := sf.Header.Get("destination"); got != "ART.CONSUME.Q" {
+			t.Errorf("expected bare destination ART.CONSUME.Q, got %q", got)
+		}
+		if _, hasPrefetch := sf.Header.Contains("activemq.prefetchSize"); hasPrefetch {
+			t.Errorf("expected no Classic activemq.prefetchSize header on Artemis consume")
+		}
+	})
+}
+
+func TestStompClient_ClassicSelectorEscaping(t *testing.T) {
+	subFrames := make(chan *frame.Frame, 2)
+	addr, cleanup := startCustomStompServer(t, func(writer *frame.Writer, subFrame *frame.Frame) bool {
+		subFrames <- subFrame
+		subID := subFrame.Header.Get(frame.Id)
+		endSentinel := frame.New(frame.MESSAGE,
+			frame.Destination, subFrame.Header.Get(frame.Destination),
+			frame.Subscription, subID,
+			frame.MessageId, "end",
+			"browser", "end",
+		)
+		_ = writer.Write(endSentinel)
+		return false
+	})
+	defer cleanup()
+
+	client := NewStompClient(config.ActiveMQConfig{
+		StompURL:   addr,
+		BrokerType: "classic",
+		Timeouts: config.TimeoutsConfig{
+			StompReceive: 300 * time.Millisecond,
+		},
+	})
+
+	if _, err := client.BrowseMessagesByCorrelationID("CLS.Q", "id'1"); err != nil {
+		t.Fatalf("BrowseMessagesByCorrelationID failed: %v", err)
+	}
+	sf := <-subFrames
+	if got := sf.Header.Get("destination"); got != "/queue/CLS.Q" {
+		t.Errorf("expected /queue/CLS.Q, got %q", got)
+	}
+	if got := sf.Header.Get("browser"); got != "true" {
+		t.Errorf("expected browser:true in Classic mode, got %q", got)
+	}
+	if got := sf.Header.Get("selector"); got != "JMSCorrelationID = 'id''1'" {
+		t.Errorf("expected escaped Classic selector, got %q", got)
 	}
 }

@@ -2,6 +2,7 @@ package activemq
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -13,10 +14,14 @@ import (
 	"github.com/go-stomp/stomp/v3/frame"
 )
 
+const defaultStompDialTimeout = 10 * time.Second
+
 type StompClient struct {
 	url            string
 	username       string
 	password       string
+	brokerType     string
+	dialTimeout    time.Duration
 	receiveTimeout time.Duration
 	deleteTimeout  time.Duration
 	prefetchSize   int
@@ -45,6 +50,8 @@ func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
 		url:            cfg.StompURL,
 		username:       cfg.Username,
 		password:       cfg.Password,
+		brokerType:     strings.ToLower(strings.TrimSpace(cfg.BrokerType)),
+		dialTimeout:    defaultStompDialTimeout,
 		receiveTimeout: recvTimeout,
 		deleteTimeout:  delTimeout,
 		prefetchSize:   prefetch,
@@ -52,19 +59,73 @@ func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
 	}
 }
 
-func (s *StompClient) connect() (*stomp.Conn, error) {
-	opts := []func(*stomp.Conn) error{
-		stomp.ConnOpt.Login(s.username, s.password),
-		stomp.ConnOpt.AcceptVersion(stomp.V12),
-		stomp.ConnOpt.Host(s.url),
-		stomp.ConnOpt.HeartBeat(10*time.Second, 10*time.Second),
-		stomp.ConnOpt.MsgSendTimeout(5 * time.Second),
+// SetBrokerType updates the detected broker mode ("artemis" or "classic") after auto-detection.
+func (s *StompClient) SetBrokerType(brokerType string) {
+	s.brokerType = strings.ToLower(strings.TrimSpace(brokerType))
+}
+
+func (s *StompClient) isArtemis() bool {
+	return s.brokerType == "artemis"
+}
+
+func (s *StompClient) queueDestination(queueName string) string {
+	if s.isArtemis() {
+		return strings.TrimPrefix(queueName, "/queue/")
 	}
-	conn, err := stomp.Dial("tcp", s.url, opts...)
+	if strings.HasPrefix(queueName, "/queue/") {
+		return queueName
+	}
+	return "/queue/" + strings.TrimPrefix(queueName, "/")
+}
+
+func (s *StompClient) topicDestination(topicName string) string {
+	if s.isArtemis() {
+		return strings.TrimPrefix(topicName, "/topic/")
+	}
+	if strings.HasPrefix(topicName, "/topic/") {
+		return topicName
+	}
+	return "/topic/" + strings.TrimPrefix(topicName, "/")
+}
+
+func (s *StompClient) connect() (*stomp.Conn, error) {
+	dialTimeout := s.dialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultStompDialTimeout
+	}
+	rawConn, err := net.DialTimeout("tcp", s.url, dialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
 	}
+	_ = rawConn.SetDeadline(time.Now().Add(dialTimeout))
+
+	var opts []func(*stomp.Conn) error
+	if s.username != "" || s.password != "" {
+		opts = append(opts, stomp.ConnOpt.Login(s.username, s.password))
+	}
+	opts = append(opts,
+		stomp.ConnOpt.AcceptVersion(stomp.V12),
+		stomp.ConnOpt.Host(s.url),
+		stomp.ConnOpt.HeartBeat(10*time.Second, 10*time.Second),
+		stomp.ConnOpt.MsgSendTimeout(5*time.Second),
+	)
+
+	conn, err := stomp.Connect(rawConn, opts...)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
+	}
+	_ = rawConn.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+func hasHeaderIgnoreCase(headers map[string]string, target string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildSendOpts(correlationID string, ttl time.Duration, headers ...map[string]string) []func(*frame.Frame) error {
@@ -77,26 +138,20 @@ func buildSendOpts(correlationID string, ttl time.Duration, headers ...map[strin
 		)
 	}
 
-	hasPersistent := false
-	if len(headers) > 0 && headers[0] != nil {
-		for k := range headers[0] {
-			if strings.EqualFold(k, "persistent") {
-				hasPersistent = true
-				break
-			}
-		}
+	var hdrMap map[string]string
+	if len(headers) > 0 {
+		hdrMap = headers[0]
 	}
-	if !hasPersistent {
+
+	if !hasHeaderIgnoreCase(hdrMap, "persistent") {
 		opts = append(opts, stomp.SendOpt.Header("persistent", "true"))
 	}
 
-	if len(headers) > 0 && headers[0] != nil {
-		for k, v := range headers[0] {
-			if k == "" {
-				continue
-			}
-			opts = append(opts, stomp.SendOpt.Header(k, v))
+	for k, v := range hdrMap {
+		if k == "" {
+			continue
 		}
+		opts = append(opts, stomp.SendOpt.Header(k, v))
 	}
 
 	if ttl > 0 {
@@ -119,8 +174,11 @@ func (s *StompClient) SendMessageWithHeaders(queueName string, correlationID str
 	defer func() { _ = conn.Disconnect() }()
 
 	opts := buildSendOpts(correlationID, ttl, headers)
+	if s.isArtemis() && !hasHeaderIgnoreCase(headers, "destination-type") {
+		opts = append(opts, stomp.SendOpt.Header("destination-type", "ANYCAST"))
+	}
 
-	return conn.Send("/queue/"+queueName, "text/plain", []byte(body), opts...)
+	return conn.Send(s.queueDestination(queueName), "text/plain", []byte(body), opts...)
 }
 
 func (s *StompClient) SendTopicMessage(topicName string, correlationID string, ttl time.Duration, body string) error {
@@ -135,26 +193,65 @@ func (s *StompClient) SendTopicMessageWithHeaders(topicName string, correlationI
 	defer func() { _ = conn.Disconnect() }()
 
 	opts := buildSendOpts(correlationID, ttl, headers)
-
-	dest := topicName
-	if !strings.HasPrefix(dest, "/topic/") {
-		dest = "/topic/" + strings.TrimPrefix(dest, "/")
+	if s.isArtemis() && !hasHeaderIgnoreCase(headers, "destination-type") {
+		opts = append(opts, stomp.SendOpt.Header("destination-type", "MULTICAST"))
 	}
-	return conn.Send(dest, "text/plain", []byte(body), opts...)
+
+	return conn.Send(s.topicDestination(topicName), "text/plain", []byte(body), opts...)
 }
 
 func (s *StompClient) BrowseQueue(queueName string) ([]domain.Message, error) {
+	if s.isArtemis() {
+		return nil, fmt.Errorf("STOMP browse is not supported on Artemis: %w", domain.ErrUnsupported)
+	}
 	return s.BrowseQueueWithPagination(queueName, s.browseLimit, "")
 }
 
+func stompMessageToDomain(msg *stomp.Message) domain.Message {
+	m := domain.Message{
+		Body:       string(msg.Body),
+		Properties: make(map[string]string),
+	}
+	if msg.Header == nil {
+		return m
+	}
+
+	m.MessageID = msg.Header.Get("message-id")
+	m.CorrelationID = msg.Header.Get("correlation-id")
+	m.Persistence = msg.Header.Get("persistent")
+	m.ReplyTo = msg.Header.Get("reply-to")
+	m.Type = msg.Header.Get("type")
+	m.Redelivered = strings.EqualFold(msg.Header.Get("redelivered"), "true")
+
+	if pStr := msg.Header.Get("priority"); pStr != "" {
+		if p, err := strconv.Atoi(pStr); err == nil {
+			m.Priority = p
+		}
+	}
+	if tsStr := msg.Header.Get("timestamp"); tsStr != "" {
+		if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+			m.Timestamp = time.UnixMilli(ts)
+		}
+	}
+	for i := 0; i < msg.Header.Len(); i++ {
+		k, v := msg.Header.GetAt(i)
+		m.Properties[k] = v
+	}
+	return m
+}
+
 func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, selector string) ([]domain.Message, error) {
+	if s.isArtemis() {
+		return nil, fmt.Errorf("STOMP browse is not supported on Artemis: %w", domain.ErrUnsupported)
+	}
+
 	conn, err := s.connect()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	// ActiveMQ extension: browser:true allows browsing without consuming
+	// ActiveMQ Classic extension: browser:true allows browsing without consuming
 	headers := []func(*frame.Frame) error{
 		stomp.SubscribeOpt.Header("browser", "true"),
 		stomp.SubscribeOpt.Header("activemq.prefetchSize", strconv.Itoa(s.prefetchSize)),
@@ -163,7 +260,7 @@ func (s *StompClient) BrowseQueueWithPagination(queueName string, limit int, sel
 		headers = append(headers, stomp.SubscribeOpt.Header("selector", selector))
 	}
 
-	sub, err := conn.Subscribe("/queue/"+queueName, stomp.AckClientIndividual, headers...)
+	sub, err := conn.Subscribe(s.queueDestination(queueName), stomp.AckClientIndividual, headers...)
 	if err != nil {
 		return nil, err
 	}
@@ -190,43 +287,8 @@ Loop:
 				break Loop
 			}
 
-			m := domain.Message{
-				Body:       string(msg.Body),
-				Properties: make(map[string]string),
-			}
-
-			if msg.Header != nil {
-				m.MessageID = msg.Header.Get("message-id")
-				m.CorrelationID = msg.Header.Get("correlation-id")
-				m.Persistence = msg.Header.Get("persistent")
-				m.ReplyTo = msg.Header.Get("reply-to")
-				m.Type = msg.Header.Get("type")
-				m.Redelivered = strings.EqualFold(msg.Header.Get("redelivered"), "true")
-
-				// Priority
-				if pStr := msg.Header.Get("priority"); pStr != "" {
-					if p, err := strconv.Atoi(pStr); err == nil {
-						m.Priority = p
-					}
-				}
-
-				// Timestamp (ActiveMQ stomp uses 'timestamp' header in ms)
-				if tsStr := msg.Header.Get("timestamp"); tsStr != "" {
-					if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
-						m.Timestamp = time.UnixMilli(ts)
-					}
-				}
-
-				// Map all headers to properties for metadata view
-				for i := 0; i < msg.Header.Len(); i++ {
-					k, v := msg.Header.GetAt(i)
-					m.Properties[k] = v
-				}
-			}
-
-			messages = append(messages, m)
+			messages = append(messages, stompMessageToDomain(msg))
 			count++
-			// Reset timer on each message, wait up to receiveTimeout for next message
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -243,12 +305,15 @@ Loop:
 }
 
 func (s *StompClient) BrowseMessagesByCorrelationID(queueName string, correlationID string) ([]domain.Message, error) {
-	selector := fmt.Sprintf("JMSCorrelationID = '%s'", correlationID)
+	if s.isArtemis() {
+		return nil, fmt.Errorf("STOMP browse is not supported on Artemis: %w", domain.ErrUnsupported)
+	}
+	selector := fmt.Sprintf("JMSCorrelationID = '%s'", escapeSQLSelectorValue(correlationID))
 	return s.BrowseQueueWithPagination(queueName, s.browseLimit, selector)
 }
 
 func (s *StompClient) DeleteMessagesByCorrelationID(queueName string, correlationID string) error {
-	selector := fmt.Sprintf("JMSCorrelationID='%s'", correlationID)
+	selector := fmt.Sprintf("JMSCorrelationID='%s'", escapeSQLSelectorValue(correlationID))
 	return s.DeleteMessagesBySelector(queueName, selector)
 }
 
@@ -259,9 +324,12 @@ func (s *StompClient) DeleteMessagesBySelector(queueName string, selector string
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	sub, err := conn.Subscribe("/queue/"+queueName, stomp.AckClientIndividual,
-		stomp.SubscribeOpt.Header("selector", selector),
-	)
+	var subOpts []func(*frame.Frame) error
+	if selector != "" {
+		subOpts = append(subOpts, stomp.SubscribeOpt.Header("selector", selector))
+	}
+
+	sub, err := conn.Subscribe(s.queueDestination(queueName), stomp.AckClientIndividual, subOpts...)
 	if err != nil {
 		return err
 	}
@@ -302,17 +370,15 @@ func (s *StompClient) ConsumeMessageDestructive(queueName string) (string, error
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	sub, err := conn.Subscribe("/queue/"+queueName, stomp.AckClientIndividual)
+	sub, err := conn.Subscribe(s.queueDestination(queueName), stomp.AckClientIndividual)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 
-	// Wait up to some timeout for the message
 	select {
 	case msg := <-sub.C:
 		if msg != nil && msg.Err == nil {
-			// Acknowledge to delete it
 			if ackErr := conn.Ack(msg); ackErr != nil {
 				return "", ackErr
 			}

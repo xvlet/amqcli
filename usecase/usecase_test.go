@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -662,4 +663,263 @@ func TestActiveMQUseCase_SendFallbackGuard(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mockArtemisFullRepo struct {
+	mockQueueRepo
+	events            []string
+	browseMsgs        []domain.Message
+	browseErr         error
+	lastBrowseFilter  string
+	removeFilterCalls int
+	lastRemoveFilter  string
+	removeFilterErr   error
+	copyErr           error
+	createErr         error
+	deleteErr         error
+}
+
+func (m *mockArtemisFullRepo) BrokerType() string { return "artemis" }
+
+func (m *mockArtemisFullRepo) CreateQueue(name string) error {
+	m.events = append(m.events, "CreateQueue:"+name)
+	return m.createErr
+}
+func (m *mockArtemisFullRepo) DeleteQueue(name string) error {
+	m.events = append(m.events, "DeleteQueue:"+name)
+	return m.deleteErr
+}
+func (m *mockArtemisFullRepo) CopyMessage(queueName, messageID, destQueue string) error {
+	m.events = append(m.events, "CopyMessage:"+destQueue)
+	return m.copyErr
+}
+func (m *mockArtemisFullRepo) BrowseQueueViaJolokia(queueName string, limit int, filter string) ([]domain.Message, error) {
+	m.lastBrowseFilter = filter
+	if m.browseErr != nil {
+		return nil, m.browseErr
+	}
+	return m.browseMsgs, nil
+}
+func (m *mockArtemisFullRepo) SendMessageViaJolokia(queueName, routingType, body string, headers map[string]string) error {
+	return nil
+}
+func (m *mockArtemisFullRepo) RemoveMessagesByFilter(queueName, filter string) (int, error) {
+	m.removeFilterCalls++
+	m.lastRemoveFilter = filter
+	if m.removeFilterErr != nil {
+		return 0, m.removeFilterErr
+	}
+	return 1, nil
+}
+
+type trackingMessageRepo struct {
+	mockMessageRepo
+	events        []string
+	browseErr     error
+	browseCorrErr error
+	deleteCorrErr error
+	deleteSelErr  error
+	consumeErr    error
+	consumeBody   string
+	lastSelector  string
+}
+
+func (r *trackingMessageRepo) BrowseQueue(queueName string) ([]domain.Message, error) {
+	if r.browseErr != nil {
+		return nil, r.browseErr
+	}
+	return r.mockMessageRepo.BrowseQueue(queueName)
+}
+func (r *trackingMessageRepo) BrowseMessagesByCorrelationID(queueName, correlationID string) ([]domain.Message, error) {
+	if r.browseCorrErr != nil {
+		return nil, r.browseCorrErr
+	}
+	return r.mockMessageRepo.BrowseMessagesByCorrelationID(queueName, correlationID)
+}
+func (r *trackingMessageRepo) DeleteMessagesByCorrelationID(queueName, correlationID string) error {
+	if r.deleteCorrErr != nil {
+		return r.deleteCorrErr
+	}
+	return nil
+}
+func (r *trackingMessageRepo) DeleteMessagesBySelector(queueName, selector string) error {
+	r.lastSelector = selector
+	return r.deleteSelErr
+}
+func (r *trackingMessageRepo) ConsumeMessageDestructive(queueName string) (string, error) {
+	r.events = append(r.events, "Consume:"+queueName)
+	if r.consumeErr != nil {
+		return "", r.consumeErr
+	}
+	if r.consumeBody != "" {
+		return r.consumeBody, nil
+	}
+	return "consumed-body", nil
+}
+
+func TestActiveMQUseCase_BrowseUnsupportedAndOldMessagesFallback(t *testing.T) {
+	t.Run("ErrUnsupported browse falls back cleanly and returns fbErr directly on double failure", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{browseErr: errors.New("jolokia 500")}
+		msgRepo := &trackingMessageRepo{browseErr: fmt.Errorf("STOMP browse unsupported: %w", domain.ErrUnsupported)}
+		uc := NewActiveMQUseCase(artRepo, msgRepo, "utf-8")
+
+		_, err := uc.BrowseQueue("Q1")
+		if err == nil || err.Error() != "jolokia 500" {
+			t.Fatalf("expected clean fbErr 'jolokia 500', got: %v", err)
+		}
+	})
+
+	t.Run("BrowseOldMessages nil messageRepo escapes single quotes in Jolokia filter", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{
+			browseMsgs: []domain.Message{{MessageID: "m1", CorrelationID: "a'b", Body: "ok"}},
+		}
+		uc := NewActiveMQUseCase(artRepo, nil, "utf-8")
+
+		msgs, err := uc.BrowseOldMessages("Q1", "a'b")
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("BrowseOldMessages failed: (%+v, %v)", msgs, err)
+		}
+		if artRepo.lastBrowseFilter != "JMSCorrelationID='a''b'" {
+			t.Errorf("expected escaped filter, got %q", artRepo.lastBrowseFilter)
+		}
+	})
+
+	t.Run("DeleteOldMessages falls back to JolokiaMessageFilterRemover on nil repo and Artemis errors", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{}
+		ucNil := NewActiveMQUseCase(artRepo, nil, "utf-8")
+		if err := ucNil.DeleteOldMessages("Q1", "x'y"); err != nil {
+			t.Fatalf("DeleteOldMessages nil repo failed: %v", err)
+		}
+		if artRepo.removeFilterCalls != 1 || artRepo.lastRemoveFilter != "JMSCorrelationID = 'x''y'" {
+			t.Errorf("unexpected RemoveMessagesByFilter call: count=%d filter=%q", artRepo.removeFilterCalls, artRepo.lastRemoveFilter)
+		}
+
+		artRepo2 := &mockArtemisFullRepo{}
+		msgRepo := &trackingMessageRepo{deleteCorrErr: errors.New("stomp error")}
+		ucArt := NewActiveMQUseCase(artRepo2, msgRepo, "utf-8")
+		if err := ucArt.DeleteOldMessages("Q1", "c1"); err != nil {
+			t.Fatalf("DeleteOldMessages Artemis fallback failed: %v", err)
+		}
+		if artRepo2.removeFilterCalls != 1 {
+			t.Errorf("expected 1 RemoveMessagesByFilter fallback call, got %d", artRepo2.removeFilterCalls)
+		}
+	})
+}
+
+func TestActiveMQUseCase_DeleteMessagesByTime(t *testing.T) {
+	t.Run("rejects invalid and non-positive durations", func(t *testing.T) {
+		uc := NewActiveMQUseCase(&mockArtemisFullRepo{}, nil, "utf-8")
+		for _, bad := range []string{"0d", "-2d", "0h", "-5m", "10s", "abc"} {
+			if err := uc.DeleteMessagesByTime("Q1", bad); err == nil {
+				t.Errorf("expected error for duration %q, got nil", bad)
+			}
+		}
+	})
+
+	t.Run("Artemis uses AMQTimestamp via JolokiaMessageFilterRemover", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{}
+		uc := NewActiveMQUseCase(artRepo, nil, "utf-8")
+		if err := uc.DeleteMessagesByTime("Q1", "2h"); err != nil {
+			t.Fatalf("DeleteMessagesByTime on Artemis failed: %v", err)
+		}
+		if artRepo.removeFilterCalls != 1 || !strings.HasPrefix(artRepo.lastRemoveFilter, "AMQTimestamp < ") {
+			t.Errorf("expected AMQTimestamp filter on Artemis, got count=%d filter=%q", artRepo.removeFilterCalls, artRepo.lastRemoveFilter)
+		}
+	})
+
+	t.Run("Classic uses JMSTimestamp via messageRepo", func(t *testing.T) {
+		msgRepo := &trackingMessageRepo{}
+		uc := NewActiveMQUseCase(&mockQueueRepo{}, msgRepo, "utf-8")
+		if err := uc.DeleteMessagesByTime("Q1", "3d"); err != nil {
+			t.Fatalf("DeleteMessagesByTime on Classic failed: %v", err)
+		}
+		if !strings.HasPrefix(msgRepo.lastSelector, "JMSTimestamp < ") {
+			t.Errorf("expected JMSTimestamp selector on Classic, got %q", msgRepo.lastSelector)
+		}
+	})
+}
+
+func TestActiveMQUseCase_GetFullMessageBody_ArtemisAndClassic(t *testing.T) {
+	t.Run("Artemis creates temp queue BEFORE CopyMessage and deletes after consume", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{}
+		msgRepo := &trackingMessageRepo{consumeBody: "full-artemis-payload"}
+		uc := NewActiveMQUseCase(artRepo, msgRepo, "utf-8", "TMP.")
+
+		body, err := uc.GetFullMessageBody("ORDERS", "42")
+		if err != nil {
+			t.Fatalf("GetFullMessageBody failed: %v", err)
+		}
+		if body != "full-artemis-payload" {
+			t.Errorf("expected full-artemis-payload, got %q", body)
+		}
+		if len(artRepo.events) != 3 {
+			t.Fatalf("expected 3 queueRepo events (Create, Copy, Delete), got %v", artRepo.events)
+		}
+		if !strings.HasPrefix(artRepo.events[0], "CreateQueue:TMP.") ||
+			!strings.HasPrefix(artRepo.events[1], "CopyMessage:TMP.") ||
+			!strings.HasPrefix(artRepo.events[2], "DeleteQueue:TMP.") {
+			t.Errorf("unexpected Artemis event order: %v", artRepo.events)
+		}
+		if len(msgRepo.events) != 1 || !strings.HasPrefix(msgRepo.events[0], "Consume:TMP.") {
+			t.Errorf("expected 1 Consume event on temp queue, got %v", msgRepo.events)
+		}
+	})
+
+	t.Run("Artemis nil messageRepo falls back to Jolokia browse with encoding decode", func(t *testing.T) {
+		euckrBytes := []byte{0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4}
+		artRepo := &mockArtemisFullRepo{
+			browseMsgs: []domain.Message{
+				{MessageID: "100", Body: "other"},
+				{MessageID: "200", Body: string(euckrBytes)},
+			},
+		}
+		uc := NewActiveMQUseCase(artRepo, nil, "cp949")
+
+		body, err := uc.GetFullMessageBody("ORDERS", "200")
+		if err != nil {
+			t.Fatalf("GetFullMessageBody Jolokia-only failed: %v", err)
+		}
+		if body != "안녕하세요" {
+			t.Errorf("expected decoded Korean body, got %q", body)
+		}
+	})
+
+	t.Run("Artemis falls back to Jolokia browse when protocol consume fails", func(t *testing.T) {
+		artRepo := &mockArtemisFullRepo{
+			browseMsgs: []domain.Message{
+				{MessageID: "ID:abc-1", Body: "jolokia-recovered-body"},
+			},
+		}
+		msgRepo := &trackingMessageRepo{consumeErr: errors.New("amqp disconnected")}
+		uc := NewActiveMQUseCase(artRepo, msgRepo, "utf-8", "TMP.")
+
+		body, err := uc.GetFullMessageBody("ORDERS", "ID:abc-1")
+		if err != nil {
+			t.Fatalf("expected Jolokia fallback to recover body, got err: %v", err)
+		}
+		if body != "jolokia-recovered-body" {
+			t.Errorf("expected jolokia-recovered-body, got %q", body)
+		}
+		// Temp queue must still be deleted on consume failure
+		if len(artRepo.events) != 3 || !strings.HasPrefix(artRepo.events[2], "DeleteQueue:TMP.") {
+			t.Errorf("expected temp queue cleanup on consume failure, events=%v", artRepo.events)
+		}
+	})
+
+	t.Run("Classic guards nil messageRepo and avoids hardcoded STOMP error text", func(t *testing.T) {
+		ucNil := NewActiveMQUseCase(&mockQueueRepo{}, nil, "utf-8")
+		if _, err := ucNil.GetFullMessageBody("Q1", "1"); err == nil {
+			t.Fatalf("expected error for nil messageRepo on Classic")
+		}
+
+		msgRepo := &trackingMessageRepo{consumeErr: errors.New("broker timeout")}
+		ucErr := NewActiveMQUseCase(&mockQueueRepo{}, msgRepo, "utf-8")
+		_, err := ucErr.GetFullMessageBody("Q1", "1")
+		if err == nil {
+			t.Fatalf("expected consume error")
+		}
+		if strings.Contains(err.Error(), "via STOMP") {
+			t.Errorf("error should not hardcode 'via STOMP': %v", err)
+		}
+	})
 }

@@ -131,6 +131,7 @@ type Consumer struct {
 	ConnectionID        string
 	SessionID           string
 	DestinationName     string
+	Address             string
 	RemoteAddress       string
 	PID                 string // Only populated when explicitly provided by broker metadata
 	Uptime              string // Only populated from real CreationTime when provided by broker
@@ -385,6 +386,12 @@ type QueueRepository interface {
 type JolokiaMessageFallback interface {
 	BrowseQueueViaJolokia(queueName string, limit int, filter string) ([]Message, error)
 	SendMessageViaJolokia(queueName, routingType, body string, headers map[string]string) error
+}
+
+// JolokiaMessageFilterRemover is an optional interface implemented by QueueRepository
+// adapters (such as ArtemisJolokiaClient) to delete messages matching a filter expression via Jolokia.
+type JolokiaMessageFilterRemover interface {
+	RemoveMessagesByFilter(queueName, filter string) (int, error)
 }
 
 // ConnectionsMetaProvider is an optional interface for reporting connection list

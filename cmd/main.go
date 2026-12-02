@@ -65,18 +65,10 @@ func main() {
 		log.Fatalf("Failed to initialize broker connection: %v", err)
 	}
 
-	var msgRepo domain.MessageRepository
-	proto := strings.ToLower(strings.TrimSpace(mqConfig.Protocol))
-	if proto == "" {
-		proto = "stomp"
-	}
-	switch proto {
-	case "amqp":
-		msgRepo = activemq.NewAmqpClient(mqConfig)
-	case "stomp":
-		msgRepo = activemq.NewStompClient(mqConfig)
-	default:
-		log.Fatalf("Unsupported messaging protocol %q (expected \"stomp\" or \"amqp\")", mqConfig.Protocol)
+	brokerType := strings.ToLower(strings.TrimSpace(queueRepo.BrokerType()))
+	msgRepo, proto, err := initMessageRepository(mqConfig, brokerType)
+	if err != nil {
+		log.Fatalf("%v", err)
 	}
 
 	// 3. Initialize UseCases (inject configured BrowseLimit)
@@ -89,13 +81,7 @@ func main() {
 	}
 
 	// 5. Initialize TUI based on detected broker type (separate call stacks)
-	connEndpoint := mqConfig.StompURL
-	if proto == "amqp" {
-		connEndpoint = mqConfig.AmqpURL
-	}
-	if connEndpoint == "" {
-		connEndpoint = mqConfig.Host
-	}
+	connEndpoint := resolveConnEndpoint(mqConfig, proto)
 
 	var model tea.Model
 	switch strings.ToLower(strings.TrimSpace(uc.BrokerType())) {
@@ -114,4 +100,52 @@ func main() {
 	if _, err := p.Run(); err != nil {
 		log.Fatalf("Application error: %v", err)
 	}
+}
+
+func initMessageRepository(mqConfig config.ActiveMQConfig, brokerType string) (domain.MessageRepository, string, error) {
+	bt := strings.ToLower(strings.TrimSpace(brokerType))
+	proto := strings.ToLower(strings.TrimSpace(mqConfig.Protocol))
+	if proto == "" {
+		if bt == "artemis" {
+			proto = "amqp"
+		} else {
+			proto = "stomp"
+		}
+	}
+	switch proto {
+	case "amqp":
+		amqpClient := activemq.NewAmqpClient(mqConfig)
+		amqpClient.SetBrokerType(bt)
+		return amqpClient, proto, nil
+	case "stomp":
+		stompClient := activemq.NewStompClient(mqConfig)
+		stompClient.SetBrokerType(bt)
+		return stompClient, proto, nil
+	case "jolokia":
+		if bt != "artemis" {
+			return nil, proto, fmt.Errorf("protocol \"jolokia\" is only supported for Artemis brokers (detected %q)", bt)
+		}
+		return nil, proto, nil
+	default:
+		return nil, proto, fmt.Errorf("unsupported messaging protocol %q (expected \"stomp\", \"amqp\", or \"jolokia\")", mqConfig.Protocol)
+	}
+}
+
+func resolveConnEndpoint(mqConfig config.ActiveMQConfig, proto string) string {
+	var connEndpoint string
+	switch proto {
+	case "amqp":
+		connEndpoint = mqConfig.AmqpURL
+	case "jolokia":
+		connEndpoint = mqConfig.JolokiaURL
+	default:
+		connEndpoint = mqConfig.StompURL
+	}
+	if connEndpoint == "" {
+		connEndpoint = mqConfig.Host
+	}
+	if connEndpoint == "" {
+		connEndpoint = mqConfig.JolokiaURL
+	}
+	return connEndpoint
 }
