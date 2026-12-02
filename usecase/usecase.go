@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 
 	"golang.org/x/text/encoding"
@@ -97,7 +96,7 @@ func NewActiveMQUseCase(queueRepo domain.QueueRepository, messageRepo domain.Mes
 	if len(tempQueuePrefix) > 0 && tempQueuePrefix[0] != "" {
 		prefix = tempQueuePrefix[0]
 	}
-	return NewActiveMQUseCaseWithConfig(queueRepo, messageRepo, encoding, prefix, config.DefaultBrowseLimit)
+	return NewActiveMQUseCaseWithConfig(queueRepo, messageRepo, encoding, prefix, domain.DefaultBrowseLimit)
 }
 
 // NewActiveMQUseCaseWithConfig constructs a UseCase with explicit messaging configuration (including browseLimit).
@@ -107,7 +106,7 @@ func NewActiveMQUseCaseWithConfig(queueRepo domain.QueueRepository, messageRepo 
 		prefix = "CLI.TEMP."
 	}
 	if browseLimit <= 0 {
-		browseLimit = config.DefaultBrowseLimit
+		browseLimit = domain.DefaultBrowseLimit
 	}
 	return &activeMQInteractor{
 		queueRepo:       queueRepo,
@@ -284,6 +283,18 @@ func shouldFallbackSendToJolokia(err error) bool {
 	if err == nil {
 		return false
 	}
+	msg := strings.ToLower(err.Error())
+	for _, blocked := range []string{
+		"unauthorized", "authentication", "sasl",
+		"securityexception", "security exception", "security error", "security check",
+		"amq229031", "amq229032",
+		"rejected", "access denied", "forbidden", "not authorized",
+		"bad credentials", "invalid username", "invalid password", "login failed",
+	} {
+		if strings.Contains(msg, blocked) {
+			return false
+		}
+	}
 	if errors.Is(err, domain.ErrProtocolConnect) {
 		return true
 	}
@@ -298,8 +309,7 @@ func shouldFallbackSendToJolokia(err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	for _, blocked := range []string{"timeout", "deadline exceeded", "unauthorized", "authentication", "security", "rejected", "access denied", "forbidden"} {
+	for _, blocked := range []string{"timeout", "deadline exceeded"} {
 		if strings.Contains(msg, blocked) {
 			return false
 		}
@@ -583,8 +593,15 @@ func matchMessageByID(msgs []domain.Message, targetID string) (domain.Message, b
 		if strings.TrimSpace(m.MessageID) == targetID {
 			return m, true
 		}
+		if m.Headers != nil {
+			if strings.TrimSpace(m.Headers["userID"]) == targetID || strings.TrimSpace(m.Headers["JMSMessageID"]) == targetID {
+				return m, true
+			}
+		}
 		if m.Properties != nil {
-			if strings.TrimSpace(m.Properties["userID"]) == targetID || strings.TrimSpace(m.Properties["JMSMessageID"]) == targetID {
+			if strings.TrimSpace(m.Properties["userID"]) == targetID ||
+				strings.TrimSpace(m.Properties["JMSMessageID"]) == targetID ||
+				strings.TrimSpace(m.Properties["AMQUserID"]) == targetID {
 				return m, true
 			}
 		}
@@ -596,7 +613,8 @@ func (u *activeMQInteractor) findMessageViaJolokia(fb domain.JolokiaMessageFallb
 	trimmedID := strings.TrimSpace(messageID)
 	if _, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr != nil && trimmedID != "" {
 		escaped := strings.ReplaceAll(trimmedID, "'", "''")
-		if msgs, err := fb.BrowseQueueViaJolokia(queueName, u.browseLimit, fmt.Sprintf("AMQUserID = '%s'", escaped)); err == nil {
+		filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escaped, escaped)
+		if msgs, err := fb.BrowseQueueViaJolokia(queueName, u.browseLimit, filter); err == nil {
 			if found, ok := matchMessageByID(msgs, trimmedID); ok {
 				return found, true, nil
 			}

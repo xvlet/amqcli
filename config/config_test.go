@@ -674,7 +674,7 @@ environments:
 		}
 	})
 
-	t.Run("classic and auto default protocol to stomp when omitted", func(t *testing.T) {
+	t.Run("classic defaults to stomp and auto leaves protocol empty for detection-time resolution", func(t *testing.T) {
 		yamlData := `
 environments:
   cls:
@@ -690,9 +690,12 @@ environments:
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		for _, name := range []string{"cls", "aut", "omitted"} {
-			if got := cfg.Environments[name].Protocol; got != "stomp" {
-				t.Errorf("env %s: expected default protocol stomp, got %q", name, got)
+		if got := cfg.Environments["cls"].Protocol; got != "stomp" {
+			t.Errorf("env cls: expected default protocol stomp, got %q", got)
+		}
+		for _, name := range []string{"aut", "omitted"} {
+			if got := cfg.Environments[name].Protocol; got != "" {
+				t.Errorf("env %s: expected empty protocol for auto broker_type, got %q", name, got)
 			}
 		}
 		if got := cfg.Environments["omitted"].BrokerType; got != "auto" {
@@ -772,4 +775,102 @@ environments:
 			}
 		}
 	})
+}
+
+func TestPhase2_ConfigTLSThresholdsSnapshotAndLimits(t *testing.T) {
+	yamlData := `
+global:
+  ascii_mode: true
+  default_time_delete: "12h"
+  thresholds:
+    warn_percent: 60
+    crit_percent: 80
+  snapshot:
+    output_dir: "/tmp/amqcli-snaps"
+    message_preview_limit: 50
+
+environments:
+  secure:
+    broker_type: "artemis"
+    host: "broker.corp.local"
+    danger: true
+    ports:
+      stomp: "61614"
+      amqp: "5671"
+      web: "8443"
+    tls:
+      enabled: true
+      ca_file: "/etc/ssl/ca.pem"
+      insecure_skip_verify: false
+      server_name: "broker.corp.local"
+    paths:
+      jolokia_path: "custom/jolokia"
+      jolokia_origin: "https://console.corp.local"
+    timeouts:
+      stomp_dial: 12s
+      stomp_send: 7s
+      stomp_heartbeat: 20s
+      amqp_close: 8s
+    messaging:
+      max_browse_window: 25000
+    jmx:
+      max_depth: 6
+      max_collection_size: 4000
+      max_objects: 6000
+      page_size: 250
+      max_pages: 0
+`
+	cfg, err := parseConfig([]byte(yamlData))
+	if err != nil {
+		t.Fatalf("parseConfig failed: %v", err)
+	}
+	if !cfg.Global.ASCIIMode || cfg.Global.DefaultTimeDelete != "12h" {
+		t.Errorf("unexpected global UI flags: %+v", cfg.Global)
+	}
+	if cfg.Global.Thresholds.WarnPercent != 60 || cfg.Global.Thresholds.CritPercent != 80 {
+		t.Errorf("unexpected thresholds: %+v", cfg.Global.Thresholds)
+	}
+	if cfg.Global.Snapshot.OutputDir != "/tmp/amqcli-snaps" || cfg.Global.Snapshot.MessagePreviewLimit != 50 {
+		t.Errorf("unexpected snapshot config: %+v", cfg.Global.Snapshot)
+	}
+
+	env := cfg.Environments["secure"]
+	if env.Danger == nil || !*env.Danger {
+		t.Errorf("expected danger=true, got %v", env.Danger)
+	}
+	if env.AmqpURL != "amqps://broker.corp.local:5671" {
+		t.Errorf("AmqpURL = %q, want amqps://broker.corp.local:5671", env.AmqpURL)
+	}
+	if env.JolokiaPath != "/custom/jolokia" {
+		t.Errorf("JolokiaPath = %q, want /custom/jolokia", env.JolokiaPath)
+	}
+	if env.JolokiaURL != "https://broker.corp.local:8443/custom/jolokia" {
+		t.Errorf("JolokiaURL = %q, want https://broker.corp.local:8443/custom/jolokia", env.JolokiaURL)
+	}
+	if env.JolokiaOrigin != "https://console.corp.local" {
+		t.Errorf("JolokiaOrigin = %q", env.JolokiaOrigin)
+	}
+	if env.Timeouts.StompDial != 12*time.Second || env.Timeouts.StompSend != 7*time.Second ||
+		env.Timeouts.StompHeartbeat != 20*time.Second || env.Timeouts.AmqpClose != 8*time.Second {
+		t.Errorf("unexpected timeouts: %+v", env.Timeouts)
+	}
+	if env.Messaging.MaxBrowseWindow != 25000 {
+		t.Errorf("MaxBrowseWindow = %d, want 25000", env.Messaging.MaxBrowseWindow)
+	}
+	if env.Jmx.MaxObjects != 6000 || env.Jmx.PageSize != 250 || env.Jmx.EffectiveMaxPages() != 0 {
+		t.Errorf("unexpected JMX config: %+v (effectiveMaxPages=%d)", env.Jmx, env.Jmx.EffectiveMaxPages())
+	}
+
+	// Asymmetric TLS cert_file without key_file must fail closed
+	badYAML := `
+environments:
+  badtls:
+    host: "127.0.0.1"
+    tls:
+      enabled: true
+      cert_file: "/tmp/client.crt"
+`
+	if _, err := parseConfig([]byte(badYAML)); err == nil {
+		t.Fatalf("expected error for asymmetric TLS cert_file without key_file")
+	}
 }

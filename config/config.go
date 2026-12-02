@@ -7,20 +7,47 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xvlet/amqcli/domain"
 	"gopkg.in/yaml.v3"
 )
 
 const (
 	// DefaultBrowseLimit is the single default pagination limit used across config, usecase, and UI.
-	DefaultBrowseLimit = 1000
+	DefaultBrowseLimit = domain.DefaultBrowseLimit
+	// DefaultMaxBrowseWindow is the default cap on in-memory infinite-scroll messages.
+	DefaultMaxBrowseWindow = 10000
+	// DefaultWarnPercent and DefaultCritPercent are the unified resource warning/critical thresholds.
+	DefaultWarnPercent = 70
+	DefaultCritPercent = 85
+	// DefaultSnapshotPreviewLimit is the default number of message previews captured per queue in snapshots.
+	DefaultSnapshotPreviewLimit = 20
+	// DefaultTimeDelete is the default age filter in the time-based delete popup.
+	DefaultTimeDelete = "3d"
+	// DefaultJmxPageSize and DefaultJmxMaxPages bound paged Artemis management queries.
+	DefaultJmxPageSize = 500
+	DefaultJmxMaxPages = 4
 )
 
 var Version = "dev" // Will be overridden by ldflags during build
 
+type ThresholdsConfig struct {
+	WarnPercent int `yaml:"warn_percent"`
+	CritPercent int `yaml:"crit_percent"`
+}
+
+type SnapshotConfig struct {
+	OutputDir           string `yaml:"output_dir"`
+	MessagePreviewLimit int    `yaml:"message_preview_limit"`
+}
+
 type GlobalConfig struct {
-	RefreshInterval time.Duration `yaml:"refresh_interval"`
-	Encoding        string        `yaml:"encoding"`
-	ViewStats       bool          `yaml:"view_stats"`
+	RefreshInterval   time.Duration    `yaml:"refresh_interval"`
+	Encoding          string           `yaml:"encoding"`
+	ViewStats         bool             `yaml:"view_stats"`
+	ASCIIMode         bool             `yaml:"ascii_mode"`
+	DefaultTimeDelete string           `yaml:"default_time_delete"`
+	Thresholds        ThresholdsConfig `yaml:"thresholds"`
+	Snapshot          SnapshotConfig   `yaml:"snapshot"`
 }
 
 type Config struct {
@@ -38,31 +65,61 @@ type PortsConfig struct {
 }
 
 type PathsConfig struct {
-	StompURL    string `yaml:"stomp_url"`
-	AmqpURL     string `yaml:"amqp_url"`
-	JolokiaURL  string `yaml:"jolokia_url"`
-	JolokiaPath string `yaml:"jolokia_path"`
+	StompURL      string `yaml:"stomp_url"`
+	AmqpURL       string `yaml:"amqp_url"`
+	JolokiaURL    string `yaml:"jolokia_url"`
+	JolokiaPath   string `yaml:"jolokia_path"`
+	JolokiaOrigin string `yaml:"jolokia_origin"`
+}
+
+type TLSConfig struct {
+	Enabled            bool   `yaml:"enabled"`
+	CAFile             string `yaml:"ca_file"`
+	CertFile           string `yaml:"cert_file"`
+	KeyFile            string `yaml:"key_file"`
+	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+	ServerName         string `yaml:"server_name"`
 }
 
 type TimeoutsConfig struct {
-	Jolokia      time.Duration `yaml:"jolokia"`
-	Probe        time.Duration `yaml:"probe"`
-	StompReceive time.Duration `yaml:"stomp_receive"`
-	StompDelete  time.Duration `yaml:"stomp_delete"`
-	AmqpSession  time.Duration `yaml:"amqp_session"`
-	AmqpReceive  time.Duration `yaml:"amqp_receive"`
+	Jolokia        time.Duration `yaml:"jolokia"`
+	Probe          time.Duration `yaml:"probe"`
+	StompDial      time.Duration `yaml:"stomp_dial"`
+	StompSend      time.Duration `yaml:"stomp_send"`
+	StompHeartbeat time.Duration `yaml:"stomp_heartbeat"`
+	StompReceive   time.Duration `yaml:"stomp_receive"`
+	StompDelete    time.Duration `yaml:"stomp_delete"`
+	AmqpSession    time.Duration `yaml:"amqp_session"`
+	AmqpReceive    time.Duration `yaml:"amqp_receive"`
+	AmqpClose      time.Duration `yaml:"amqp_close"`
 }
 
 type MessagingConfig struct {
 	DefaultTTL      time.Duration `yaml:"default_ttl"`
 	BrowseLimit     int           `yaml:"browse_limit"`
+	MaxBrowseWindow int           `yaml:"max_browse_window"`
 	StompPrefetch   int           `yaml:"stomp_prefetch"`
 	TempQueuePrefix string        `yaml:"temp_queue_prefix"`
 }
 
 type JmxConfig struct {
-	MaxDepth          int `yaml:"max_depth"`
-	MaxCollectionSize int `yaml:"max_collection_size"`
+	MaxDepth          int  `yaml:"max_depth"`
+	MaxCollectionSize int  `yaml:"max_collection_size"`
+	MaxObjects        int  `yaml:"max_objects"`
+	PageSize          int  `yaml:"page_size"`
+	MaxPages          *int `yaml:"max_pages"`
+}
+
+// EffectiveMaxPages returns the configured maximum pages for paged JMX list calls.
+// nil defaults to DefaultJmxMaxPages; <= 0 disables the page cap (unlimited).
+func (j JmxConfig) EffectiveMaxPages() int {
+	if j.MaxPages == nil {
+		return DefaultJmxMaxPages
+	}
+	if *j.MaxPages <= 0 {
+		return 0
+	}
+	return *j.MaxPages
 }
 
 type ActiveMQConfig struct {
@@ -70,12 +127,14 @@ type ActiveMQConfig struct {
 	Protocol   string `yaml:"protocol"`    // "stomp", "amqp", or "jolokia"
 	Host       string `yaml:"host"`        // e.g. "1.234.25.133"
 	ReadOnly   bool   `yaml:"readonly"`    // environment specific readonly override
+	Danger     *bool  `yaml:"danger"`      // explicit prod/danger UI badge override (nil = "prod" heuristic)
 	Username   string `yaml:"username"`
 	Password   string `yaml:"password"` // #nosec G117 -- plain config field, not a leaked secret
 
 	// Grouped configurations
 	Ports     PortsConfig     `yaml:"ports"`
 	Paths     PathsConfig     `yaml:"paths"`
+	TLS       TLSConfig       `yaml:"tls"`
 	Timeouts  TimeoutsConfig  `yaml:"timeouts"`
 	Messaging MessagingConfig `yaml:"messaging"`
 	Jmx       JmxConfig       `yaml:"jmx"`
@@ -88,6 +147,7 @@ type ActiveMQConfig struct {
 	AmqpURL             string        `yaml:"amqp_url"`
 	JolokiaURL          string        `yaml:"jolokia_url"`
 	JolokiaPath         string        `yaml:"jolokia_path"`
+	JolokiaOrigin       string        `yaml:"jolokia_origin"`
 	JolokiaTimeout      time.Duration `yaml:"jolokia_timeout"`
 	StompReceiveTimeout time.Duration `yaml:"stomp_receive_timeout"`
 	StompDeleteTimeout  time.Duration `yaml:"stomp_delete_timeout"`
@@ -323,12 +383,39 @@ func applyGlobalDefaults(cfg *Config) {
 	if cfg.Encoding == "" {
 		cfg.Encoding = "utf-8"
 	}
+
+	cfg.Global.DefaultTimeDelete = strings.TrimSpace(cfg.Global.DefaultTimeDelete)
+	if cfg.Global.DefaultTimeDelete == "" {
+		cfg.Global.DefaultTimeDelete = DefaultTimeDelete
+	}
+
+	if cfg.Global.Thresholds.WarnPercent <= 0 || cfg.Global.Thresholds.WarnPercent > 100 {
+		cfg.Global.Thresholds.WarnPercent = DefaultWarnPercent
+	}
+	if cfg.Global.Thresholds.CritPercent <= 0 || cfg.Global.Thresholds.CritPercent > 100 {
+		cfg.Global.Thresholds.CritPercent = DefaultCritPercent
+	}
+	if cfg.Global.Thresholds.WarnPercent > cfg.Global.Thresholds.CritPercent {
+		cfg.Global.Thresholds.WarnPercent = cfg.Global.Thresholds.CritPercent
+	}
+
+	cfg.Global.Snapshot.OutputDir = strings.TrimSpace(cfg.Global.Snapshot.OutputDir)
+	if cfg.Global.Snapshot.OutputDir == "" {
+		cfg.Global.Snapshot.OutputDir = "."
+	}
+	if cfg.Global.Snapshot.MessagePreviewLimit <= 0 {
+		cfg.Global.Snapshot.MessagePreviewLimit = DefaultSnapshotPreviewLimit
+	}
 }
 
 func normalizeEnvironmentConfig(key string, mq ActiveMQConfig) (ActiveMQConfig, error) {
 	// Reject asymmetric credentials where only one of username or password is set.
 	if (mq.Username == "") != (mq.Password == "") {
 		return ActiveMQConfig{}, fmt.Errorf("environment %q has incomplete credentials: both username and password must be set or both omitted", key)
+	}
+	// Reject asymmetric mTLS client certificate configuration.
+	if (strings.TrimSpace(mq.TLS.CertFile) == "") != (strings.TrimSpace(mq.TLS.KeyFile) == "") {
+		return ActiveMQConfig{}, fmt.Errorf("environment %q has incomplete TLS client certificate: both cert_file and key_file must be set or both omitted", key)
 	}
 
 	// Normalize broker type and messaging protocol regardless of whether Host or explicit URLs are used.
@@ -344,14 +431,15 @@ func normalizeEnvironmentConfig(key string, mq ActiveMQConfig) (ActiveMQConfig, 
 
 	mq.Protocol = strings.ToLower(strings.TrimSpace(mq.Protocol))
 	if mq.Protocol == "" {
-		if mq.BrokerType == "artemis" {
+		switch mq.BrokerType {
+		case "artemis":
 			mq.Protocol = "amqp"
-		} else {
+		case "classic":
 			mq.Protocol = "stomp"
 		}
 	}
 	switch mq.Protocol {
-	case "stomp", "amqp", "jolokia":
+	case "", "stomp", "amqp", "jolokia":
 	default:
 		return ActiveMQConfig{}, fmt.Errorf("environment %q has unsupported protocol %q (expected \"stomp\", \"amqp\", or \"jolokia\")", key, mq.Protocol)
 	}
@@ -401,6 +489,13 @@ func resolveEnvPorts(mq *ActiveMQConfig) {
 }
 
 func resolveEnvPaths(mq *ActiveMQConfig) {
+	httpScheme := "http"
+	amqpScheme := "amqp"
+	if mq.TLS.Enabled {
+		httpScheme = "https"
+		amqpScheme = "amqps"
+	}
+
 	// 2. Paths & URLs resolution (derive from Host only when Host is set)
 	stompURL := mq.Paths.StompURL
 	if stompURL == "" {
@@ -417,17 +512,27 @@ func resolveEnvPaths(mq *ActiveMQConfig) {
 		amqpURL = mq.AmqpURL
 	}
 	if amqpURL == "" && mq.Host != "" {
-		amqpURL = fmt.Sprintf("amqp://%s:%s", mq.Host, mq.Ports.Amqp)
+		amqpURL = fmt.Sprintf("%s://%s:%s", amqpScheme, mq.Host, mq.Ports.Amqp)
 	}
 	mq.Paths.AmqpURL = amqpURL
 	mq.AmqpURL = amqpURL
 
-	jolokiaPath := mq.Paths.JolokiaPath
+	jolokiaPath := strings.TrimSpace(mq.Paths.JolokiaPath)
 	if jolokiaPath == "" {
-		jolokiaPath = mq.JolokiaPath
+		jolokiaPath = strings.TrimSpace(mq.JolokiaPath)
+	}
+	if jolokiaPath != "" && !strings.HasPrefix(jolokiaPath, "/") {
+		jolokiaPath = "/" + jolokiaPath
 	}
 	mq.Paths.JolokiaPath = jolokiaPath
 	mq.JolokiaPath = jolokiaPath
+
+	jolokiaOrigin := strings.TrimSpace(mq.Paths.JolokiaOrigin)
+	if jolokiaOrigin == "" {
+		jolokiaOrigin = strings.TrimSpace(mq.JolokiaOrigin)
+	}
+	mq.Paths.JolokiaOrigin = jolokiaOrigin
+	mq.JolokiaOrigin = jolokiaOrigin
 
 	jolokiaURL := mq.Paths.JolokiaURL
 	if jolokiaURL == "" {
@@ -435,11 +540,11 @@ func resolveEnvPaths(mq *ActiveMQConfig) {
 	}
 	if jolokiaURL == "" && mq.Host != "" {
 		if jolokiaPath != "" {
-			jolokiaURL = fmt.Sprintf("http://%s:%s%s", mq.Host, mq.Ports.Web, jolokiaPath)
+			jolokiaURL = fmt.Sprintf("%s://%s:%s%s", httpScheme, mq.Host, mq.Ports.Web, jolokiaPath)
 		} else if strings.EqualFold(mq.BrokerType, "artemis") {
-			jolokiaURL = fmt.Sprintf("http://%s:%s/console/jolokia", mq.Host, mq.Ports.Web)
+			jolokiaURL = fmt.Sprintf("%s://%s:%s/console/jolokia", httpScheme, mq.Host, mq.Ports.Web)
 		} else if strings.EqualFold(mq.BrokerType, "classic") {
-			jolokiaURL = fmt.Sprintf("http://%s:%s/api/jolokia", mq.Host, mq.Ports.Web)
+			jolokiaURL = fmt.Sprintf("%s://%s:%s/api/jolokia", httpScheme, mq.Host, mq.Ports.Web)
 		}
 	}
 	mq.Paths.JolokiaURL = jolokiaURL
@@ -448,54 +553,69 @@ func resolveEnvPaths(mq *ActiveMQConfig) {
 
 func resolveEnvTimeouts(mq *ActiveMQConfig) {
 	// 3. Timeouts resolution (always applied, including URL-only configs)
-	if mq.Timeouts.Jolokia == 0 {
+	if mq.Timeouts.Jolokia <= 0 {
 		mq.Timeouts.Jolokia = mq.JolokiaTimeout
 	}
-	if mq.Timeouts.Jolokia == 0 {
+	if mq.Timeouts.Jolokia <= 0 {
 		mq.Timeouts.Jolokia = 10 * time.Second
 	}
 	mq.JolokiaTimeout = mq.Timeouts.Jolokia
 
-	if mq.Timeouts.Probe == 0 {
+	if mq.Timeouts.Probe <= 0 {
 		mq.Timeouts.Probe = 2 * time.Second
 	}
+	if mq.Timeouts.StompDial <= 0 {
+		mq.Timeouts.StompDial = 10 * time.Second
+	}
+	if mq.Timeouts.StompSend <= 0 {
+		mq.Timeouts.StompSend = 5 * time.Second
+	}
+	if mq.Timeouts.StompHeartbeat <= 0 {
+		mq.Timeouts.StompHeartbeat = 10 * time.Second
+	}
 
-	if mq.Timeouts.StompReceive == 0 {
+	if mq.Timeouts.StompReceive <= 0 {
 		mq.Timeouts.StompReceive = mq.StompReceiveTimeout
 	}
-	if mq.Timeouts.StompReceive == 0 {
+	if mq.Timeouts.StompReceive <= 0 {
 		mq.Timeouts.StompReceive = 2 * time.Second
 	}
 	mq.StompReceiveTimeout = mq.Timeouts.StompReceive
 
-	if mq.Timeouts.StompDelete == 0 {
+	if mq.Timeouts.StompDelete <= 0 {
 		mq.Timeouts.StompDelete = mq.StompDeleteTimeout
 	}
-	if mq.Timeouts.StompDelete == 0 {
+	if mq.Timeouts.StompDelete <= 0 {
 		mq.Timeouts.StompDelete = 1 * time.Second
 	}
 	mq.StompDeleteTimeout = mq.Timeouts.StompDelete
 
-	if mq.Timeouts.AmqpSession == 0 {
+	if mq.Timeouts.AmqpSession <= 0 {
 		mq.Timeouts.AmqpSession = 5 * time.Second
 	}
-	if mq.Timeouts.AmqpReceive == 0 {
+	if mq.Timeouts.AmqpReceive <= 0 {
 		mq.Timeouts.AmqpReceive = 2 * time.Second
+	}
+	if mq.Timeouts.AmqpClose <= 0 {
+		mq.Timeouts.AmqpClose = 5 * time.Second
 	}
 }
 
 func resolveEnvMessagingAndJMX(mq *ActiveMQConfig) {
 	// 4. Messaging & Limits resolution
-	if mq.Messaging.DefaultTTL == 0 {
+	if mq.Messaging.DefaultTTL <= 0 {
 		mq.Messaging.DefaultTTL = mq.DefaultTTL
 	}
-	if mq.Messaging.DefaultTTL == 0 {
+	if mq.Messaging.DefaultTTL <= 0 {
 		mq.Messaging.DefaultTTL = 30 * time.Second
 	}
 	mq.DefaultTTL = mq.Messaging.DefaultTTL
 
 	if mq.Messaging.BrowseLimit <= 0 {
 		mq.Messaging.BrowseLimit = DefaultBrowseLimit
+	}
+	if mq.Messaging.MaxBrowseWindow <= 0 {
+		mq.Messaging.MaxBrowseWindow = DefaultMaxBrowseWindow
 	}
 	if mq.Messaging.StompPrefetch <= 0 {
 		mq.Messaging.StompPrefetch = 10000
@@ -510,6 +630,16 @@ func resolveEnvMessagingAndJMX(mq *ActiveMQConfig) {
 	}
 	if mq.Jmx.MaxCollectionSize <= 0 {
 		mq.Jmx.MaxCollectionSize = 10000
+	}
+	if mq.Jmx.MaxObjects <= 0 {
+		mq.Jmx.MaxObjects = mq.Jmx.MaxCollectionSize
+	}
+	if mq.Jmx.PageSize <= 0 {
+		mq.Jmx.PageSize = DefaultJmxPageSize
+	}
+	if mq.Jmx.MaxPages == nil {
+		defaultPages := DefaultJmxMaxPages
+		mq.Jmx.MaxPages = &defaultPages
 	}
 }
 

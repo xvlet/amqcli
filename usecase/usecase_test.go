@@ -626,6 +626,8 @@ func TestActiveMQUseCase_SendFallbackGuard(t *testing.T) {
 		{name: "context deadline exceeded", err: context.DeadlineExceeded},
 		{name: "post-send timeout text", err: errors.New("timeout waiting for broker receipt")},
 		{name: "unauthorized rejection", err: errors.New("AMQ229032: User is unauthorized")},
+		{name: "wrapped SASL auth error", err: fmt.Errorf("%w: SASL authentication failed", domain.ErrProtocolConnect)},
+		{name: "wrapped ActiveMQSecurityException", err: fmt.Errorf("%w: ActiveMQSecurityException: AMQ229031", domain.ErrProtocolConnect)},
 		{name: "broker rejected", err: errors.New("message rejected by broker policy")},
 		{name: "unknown generic error fails closed", err: errors.New("unexpected protocol frame error")},
 	}
@@ -920,6 +922,59 @@ func TestActiveMQUseCase_GetFullMessageBody_ArtemisAndClassic(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "via STOMP") {
 			t.Errorf("error should not hardcode 'via STOMP': %v", err)
+		}
+	})
+
+	t.Run("Artemis Jolokia fallback matches userID and JMSMessageID headers and builds OR filter", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			target string
+			msg    domain.Message
+		}{
+			{
+				name:   "Headers userID",
+				target: "ID:user-123",
+				msg: domain.Message{
+					MessageID: "9001",
+					Headers:   map[string]string{"userID": "ID:user-123"},
+					Body:      "matched-by-userID-header",
+				},
+			},
+			{
+				name:   "Headers JMSMessageID",
+				target: "ID:jms-456",
+				msg: domain.Message{
+					MessageID: "9002",
+					Headers:   map[string]string{"JMSMessageID": "ID:jms-456"},
+					Body:      "matched-by-jms-header",
+				},
+			},
+			{
+				name:   "Properties AMQUserID",
+				target: "ID:amq-789",
+				msg: domain.Message{
+					MessageID:  "9003",
+					Properties: map[string]string{"AMQUserID": "ID:amq-789"},
+					Body:       "matched-by-amq-prop",
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				artRepo := &mockArtemisFullRepo{browseMsgs: []domain.Message{tc.msg}}
+				uc := NewActiveMQUseCase(artRepo, nil, "utf-8")
+				body, err := uc.GetFullMessageBody("ORDERS", tc.target)
+				if err != nil {
+					t.Fatalf("GetFullMessageBody(%s) failed: %v", tc.target, err)
+				}
+				if body != tc.msg.Body {
+					t.Errorf("body = %q, want %q", body, tc.msg.Body)
+				}
+				if !strings.Contains(artRepo.lastBrowseFilter, "JMSMessageID = '"+tc.target+"'") ||
+					!strings.Contains(artRepo.lastBrowseFilter, "AMQUserID = '"+tc.target+"'") {
+					t.Errorf("unexpected Jolokia filter: %q", artRepo.lastBrowseFilter)
+				}
+			})
 		}
 	})
 }

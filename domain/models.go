@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// DefaultBrowseLimit is the single default pagination limit used across domain, config, usecase, and UI.
+const DefaultBrowseLimit = 1000
+
 // ErrProtocolConnect indicates a pre-send broker protocol (STOMP/AMQP) connection
 // failure where falling back to an alternate transport (e.g. Jolokia) cannot duplicate delivery.
 var ErrProtocolConnect = errors.New("protocol connection failed")
@@ -218,10 +221,14 @@ type Address struct {
 }
 
 type Topic struct {
-	Name          string
-	EnqueueCount  int64
-	DequeueCount  int64
-	ConsumerCount int64
+	Name               string
+	EnqueueCount       int64
+	DequeueCount       int64
+	ConsumerCount      int64
+	MemoryPercentUsage int   // Topic Memory Usage Percentage
+	MemoryUsageBytes   int64 // Actual memory bytes used
+	MemoryLimit        int64 // Topic memory limit
+	StoreMessageSize   int64 // Actual disk bytes used by persistent messages
 }
 
 // Producer represents an ActiveMQ message producer client
@@ -240,12 +247,15 @@ type Producer struct {
 
 // TopicDetail represents extended statistics and active clients of a Topic
 type TopicDetail struct {
-	Name          string
-	ConsumerCount int64
-	EnqueueCount  int64
-	DequeueCount  int64
-	Subscribers   []Consumer
-	Producers     []Producer
+	Name               string
+	ConsumerCount      int64
+	EnqueueCount       int64
+	DequeueCount       int64
+	MemoryUsageBytes   int64
+	MemoryPercentUsage int
+	StoreMessageSize   int64
+	Subscribers        []Consumer
+	Producers          []Producer
 }
 
 // Session represents an active client session on the broker
