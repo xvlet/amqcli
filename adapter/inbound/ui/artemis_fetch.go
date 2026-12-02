@@ -8,141 +8,148 @@ import (
 
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 )
 
 func (m *ArtemisAppModel) fetchQueues() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		q, err := m.uc.GetQueues()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		q, err := uc.GetQueues()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return q
 	}
 }
 
 func (m *ArtemisAppModel) fetchTopics() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		t, err := m.uc.GetTopics()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		t, err := uc.GetTopics()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return t
 	}
 }
 
 func (m *ArtemisAppModel) fetchAddresses() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		addrs, err := m.uc.GetAddresses()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		addrs, err := uc.GetAddresses()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return addrs
 	}
 }
 
 func (m *ArtemisAppModel) fetchBrokerStats() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
-			return fmt.Errorf("usecase not initialized")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		stats, err := m.uc.GetBrokerStats()
+		stats, err := uc.GetBrokerStats()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return brokerStatsMsg(stats)
 	}
 }
 
 func (m *ArtemisAppModel) fetchJVMStats() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
-			return fmt.Errorf("usecase not initialized")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		stats, err := m.uc.GetJVMStats()
+		stats, err := uc.GetJVMStats()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return jvmStatsMsg(stats)
 	}
 }
 
 func (m *ArtemisAppModel) fetchBrokerInfo() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
-			return fmt.Errorf("usecase not initialized")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		info, err := m.uc.GetBrokerInfo()
+		info, err := uc.GetBrokerInfo()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return brokerInfoMsg(info)
 	}
 }
 
 func (m *ArtemisAppModel) fetchBrokerStatus() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
-			return fmt.Errorf("usecase not initialized")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		st, err := m.uc.GetBrokerStatus()
+		st, err := uc.GetBrokerStatus()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return artemisBrokerStatusMsg(st)
 	}
 }
 
 func (m *ArtemisAppModel) fetchAcceptors() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
-			return fmt.Errorf("usecase not initialized")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		accs, err := m.uc.GetAcceptors()
+		accs, err := uc.GetAcceptors()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return artemisAcceptorsMsg(accs)
 	}
 }
 
 func (m *ArtemisAppModel) fetchQueueDetail(name string) tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		qd, err := m.uc.GetQueueDetail(name)
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		qd, err := uc.GetQueueDetail(name)
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
-		return qd
-	}
-}
-
-func (m *ArtemisAppModel) fetchMessages() tea.Cmd {
-	return func() tea.Msg {
-		if m.selectedQueue == "" {
-			return nil
-		}
-		limit := m.browseLimit
-		if limit <= 0 {
-			limit = config.DefaultBrowseLimit
-		}
-		msgs, err := m.uc.BrowseQueueWithPagination(m.selectedQueue, limit, "")
-		if err != nil {
-			return err
-		}
-		return msgs
+		return artemisQueueDetailMsg{queue: name, detail: qd}
 	}
 }
 
 type globalConsumersMsg []domain.Consumer
 
 func (m *ArtemisAppModel) fetchConnections() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		c, err := m.uc.GetConnections()
-		if err != nil {
-			return err
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		total, truncated, warning, known := m.uc.GetConnectionsMeta()
+		c, err := uc.GetConnections()
+		if err != nil {
+			return artemisFetchErrMsg{err: err}
+		}
+		total, truncated, warning, known := uc.GetConnectionsMeta()
 		return connectionsWithMetaMsg{
 			connections: c,
 			total:       total,
@@ -154,38 +161,51 @@ func (m *ArtemisAppModel) fetchConnections() tea.Cmd {
 }
 
 func (m *ArtemisAppModel) fetchConsumers() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		consumers, err := m.uc.GetAllConsumers()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		consumers, err := uc.GetAllConsumers()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return globalConsumersMsg(consumers)
 	}
 }
 
 func (m *ArtemisAppModel) fetchGlobalProducers() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		producers, err := m.uc.GetAllProducers()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		producers, err := uc.GetAllProducers()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return producers
 	}
 }
 
 func (m *ArtemisAppModel) fetchSessions() tea.Cmd {
+	uc := m.uc
+	connID := m.selectedConnectionID
 	return func() tea.Msg {
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
 		var sessions []domain.Session
 		var err error
-		if m.selectedConnectionID != "" {
-			sessions, err = m.uc.GetSessionsByConnection(m.selectedConnectionID)
+		if connID != "" {
+			sessions, err = uc.GetSessionsByConnection(connID)
 		} else {
-			sessions, err = m.uc.GetSessions()
+			sessions, err = uc.GetSessions()
 		}
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
-		return sessions
+		return artemisSessionsMsg{connectionID: connID, sessions: sessions}
 	}
 }
 
@@ -195,59 +215,84 @@ func (m *ArtemisAppModel) fetchQueueJMXOps(queueName, routingType string) tea.Cm
 	}
 	if strings.TrimSpace(routingType) == "" {
 		return func() tea.Msg {
-			return fmt.Errorf("cannot list JMX operations for queue %q: routing type is unknown", queueName)
+			return artemisActionErrMsg{err: fmt.Errorf("cannot list JMX operations for queue %q: routing type is unknown", queueName)}
 		}
 	}
+	uc := m.uc
 	return func() tea.Msg {
-		ops, err := m.uc.ListJMXOperations("queue", queueName, routingType)
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		ops, err := uc.ListJMXOperations("queue", queueName, routingType)
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return artemisJMXOpsMsg{targetType: "queue", name: queueName, ops: ops}
 	}
 }
 
 func (m *ArtemisAppModel) fetchBrokerJMXOps() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		ops, err := m.uc.ListJMXOperations("broker", "", "")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		ops, err := uc.ListJMXOperations("broker", "", "")
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return brokerJMXOpsMsg(ops)
 	}
 }
 
 func (m *ArtemisAppModel) fetchSystemProperties() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		props, err := m.uc.GetSystemProperties()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		props, err := uc.GetSystemProperties()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return sysPropsMsg(props)
 	}
 }
 
 func (m *ArtemisAppModel) fetchThreads() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		threads, err := m.uc.GetThreads()
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		threads, err := uc.GetThreads()
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return threadsMsg(threads)
 	}
 }
 
 func (m *ArtemisAppModel) executeJMXOperationCmd(targetType, queueName, routingType, opSignature string, args []interface{}) tea.Cmd {
+	uc := m.uc
+	argsCopy := append([]interface{}(nil), args...)
 	return func() tea.Msg {
-		res, err := m.uc.ExecuteJMXOperation(targetType, queueName, routingType, opSignature, args)
+		if uc == nil {
+			return jmxOpResultMsg{
+				targetType: targetType,
+				title:      opSignature,
+				err:        fmt.Errorf("usecase not initialized"),
+			}
+		}
+		res, err := uc.ExecuteJMXOperation(targetType, queueName, routingType, opSignature, argsCopy)
 		displayName := opSignature
 		if idx := strings.Index(displayName, "("); idx >= 0 {
 			displayName = displayName[:idx]
 		}
 		title := displayName + "()"
-		if len(args) > 0 {
-			argStrs := make([]string, len(args))
-			for i, a := range args {
+		if len(argsCopy) > 0 {
+			argStrs := make([]string, len(argsCopy))
+			for i, a := range argsCopy {
 				argStrs[i] = fmt.Sprintf("%v", a)
 			}
 			title = fmt.Sprintf("%s(%s)", displayName, strings.Join(argStrs, ", "))
@@ -262,12 +307,16 @@ func (m *ArtemisAppModel) executeJMXOperationCmd(targetType, queueName, routingT
 }
 
 func (m *ArtemisAppModel) fetchTopicDetail(name string) tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		td, err := m.uc.GetTopicDetail(name)
-		if err != nil {
-			return err
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		return td
+		td, err := uc.GetTopicDetail(name)
+		if err != nil {
+			return artemisFetchErrMsg{err: err}
+		}
+		return artemisTopicDetailMsg{topic: name, detail: td}
 	}
 }
 

@@ -315,7 +315,7 @@ func TestHeaderAndFooterLayoutPlacement(t *testing.T) {
 		}
 
 		// 3. Lower band 1 (between dividers 3 and 4): Views switcher ONLY (9-view web-console order)
-		for _, want := range []string{"Views [Tab]:", "[H] Status", "[N] Connections", "[E] Sessions", "[O] Producers", "[U] Consumers", "[A] Addresses", "Queues", "[T] Topics", "[B] Broker Diagram"} {
+		for _, want := range []string{"Views [Tab]:", "[H] Status", "[N] Connections", "[e] Sessions", "[O] Producers", "[U] Consumers", "[A] Addresses", "Queues", "[T] Topics", "[B] Broker Diagram"} {
 			if !strings.Contains(viewsBand, want) {
 				t.Errorf("expected bottom Views band to contain %q, got:\n%s", want, viewsBand)
 			}

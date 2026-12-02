@@ -358,8 +358,8 @@ func TestArtemisModel_TopicControls_CRUD(t *testing.T) {
 		t.Fatalf("expected artemisStateTopics after create submit, got %v", app.currentState)
 	}
 
-	// 3. Test Send To Topic popup ('s')
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// 3. Test Send To Topic popup ('S')
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	app = m.(*ArtemisAppModel)
 	if app.currentState != artemisStateSendToTopic {
 		t.Fatalf("expected artemisStateSendToTopic, got %v", app.currentState)
@@ -371,7 +371,7 @@ func TestArtemisModel_TopicControls_CRUD(t *testing.T) {
 		t.Fatalf("expected return to artemisStateTopics on Cancel, got %v", app.currentState)
 	}
 	// Re-open and submit Send To Topic
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
 	app = m.(*ArtemisAppModel)
 	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	app = m.(*ArtemisAppModel)

@@ -32,11 +32,12 @@ func newTopologyTable() table.Model {
 }
 
 func (m *ArtemisAppModel) fetchTopologyResources() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		if m.uc == nil {
+		if uc == nil {
 			return topologyResourcesErrMsg{err: fmt.Errorf("usecase not initialized")}
 		}
-		res, err := m.uc.GetTopologyResources()
+		res, err := uc.GetTopologyResources()
 		if err != nil {
 			return topologyResourcesErrMsg{err: err}
 		}

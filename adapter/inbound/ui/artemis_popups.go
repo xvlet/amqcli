@@ -50,20 +50,32 @@ func (m *ArtemisAppModel) updatePopup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *ArtemisAppModel) moveOrCopyReturnState() artemisState {
+	if m.popupReturnState == artemisStateMessageList {
+		m.selectedMessage = nil
+		return artemisStateMessageList
+	}
+	return artemisStateMessageDetail
+}
+
 func (m *ArtemisAppModel) handlePopupCancel() (tea.Model, tea.Cmd) {
 	switch m.currentState {
 	case artemisStateMoveMessage, artemisStateCopyMessage:
-		m.currentState = artemisStateMessageDetail
+		m.currentState = m.moveOrCopyReturnState()
 	case artemisStateConfirmRetryAll, artemisStateConfirmMoveAll:
-		m.currentState = artemisStateList
+		if m.popupReturnState == artemisStateMessageList {
+			m.currentState = artemisStateMessageList
+		} else {
+			m.currentState = artemisStateList
+		}
 	case artemisStateExpireMessages, artemisStateConfirmExpireAll:
-		if m.auxReturnState == artemisStateMessageList {
+		if m.popupReturnState == artemisStateMessageList || m.auxReturnState == artemisStateMessageList {
 			m.currentState = artemisStateMessageList
 		} else {
 			m.currentState = artemisStateList
 		}
 	case artemisStateChangePriority:
-		if m.auxReturnState == artemisStateMessageDetail {
+		if m.popupReturnState == artemisStateMessageDetail || m.auxReturnState == artemisStateMessageDetail {
 			m.currentState = artemisStateMessageDetail
 		} else {
 			m.currentState = artemisStateMessageList
@@ -79,6 +91,7 @@ func (m *ArtemisAppModel) handlePopupCancel() (tea.Model, tea.Cmd) {
 			m.currentState = artemisStateConnections
 		}
 	case artemisStateCreateTopic, artemisStateSendToTopic, artemisStateConfirmDeleteTopic:
+		m.sendTopicTarget = ""
 		m.currentState = artemisStateTopics
 	case artemisStateJMXOpExec:
 		m.currentState = artemisStateList
@@ -92,7 +105,7 @@ func (m *ArtemisAppModel) handlePopupCancel() (tea.Model, tea.Cmd) {
 
 func (m *ArtemisAppModel) handlePopupSubmit(vals []string) (tea.Model, tea.Cmd) {
 	switch m.currentState {
-	case artemisStateCreateQueue, artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateSendTo,
+	case artemisStateConfirmPurge, artemisStateConfirmDelete, artemisStateSendTo,
 		artemisStateConfirmRetryAll, artemisStateConfirmMoveAll, artemisStateConfirmPauseResume, artemisStateConfirmResetCounter:
 		return m.handleQueuePopupSubmit(vals)
 	case artemisStateMoveMessage, artemisStateCopyMessage, artemisStateExpireMessages, artemisStateConfirmExpireAll, artemisStateChangePriority:
@@ -109,14 +122,6 @@ func (m *ArtemisAppModel) handlePopupSubmit(vals []string) (tea.Model, tea.Cmd) 
 
 func (m *ArtemisAppModel) handleQueuePopupSubmit(vals []string) (tea.Model, tea.Cmd) {
 	switch m.currentState {
-	case artemisStateCreateQueue:
-		if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
-			if err := m.uc.CreateQueue(strings.TrimSpace(vals[0])); err != nil {
-				m.setActionErr(err)
-			} else {
-				m.setNotice("queue '%s' created successfully", vals[0])
-			}
-		}
 	case artemisStateConfirmPurge:
 		if len(vals) > 0 && strings.TrimSpace(vals[0]) == m.selectedQueue {
 			if err := m.uc.PurgeQueue(m.selectedQueue); err != nil {
@@ -135,11 +140,10 @@ func (m *ArtemisAppModel) handleQueuePopupSubmit(vals []string) (tea.Model, tea.
 		}
 	case artemisStateSendTo:
 		if len(vals) >= 3 {
-			ttl := m.defaultTTL
-			if vals[1] != "" {
-				if ttlSec, err := strconv.Atoi(vals[1]); err == nil && ttlSec >= 0 {
-					ttl = time.Duration(ttlSec) * time.Second
-				}
+			ttl, ttlErr := parseArtemisTTLInput(vals[1], m.defaultTTL)
+			if ttlErr != nil {
+				m.setActionErr(ttlErr)
+				return m, nil
 			}
 			corrID, headers, body := ExtractHeadersAndBody(vals[0], vals[2])
 			var err error
@@ -160,6 +164,10 @@ func (m *ArtemisAppModel) handleQueuePopupSubmit(vals []string) (tea.Model, tea.
 		} else {
 			m.setNotice("%d message(s) retried in '%s'", retried, m.selectedQueue)
 		}
+		if m.popupReturnState == artemisStateMessageList {
+			m.currentState = artemisStateMessageList
+			return m, tea.Batch(m.fetchMessages(), m.fetchQueues())
+		}
 	case artemisStateConfirmMoveAll:
 		if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
 			destQueue := strings.TrimSpace(vals[0])
@@ -168,6 +176,10 @@ func (m *ArtemisAppModel) handleQueuePopupSubmit(vals []string) (tea.Model, tea.
 			} else {
 				m.setNotice("%d message(s) moved from '%s' to '%s'", moved, m.selectedQueue, destQueue)
 			}
+		}
+		if m.popupReturnState == artemisStateMessageList {
+			m.currentState = artemisStateMessageList
+			return m, tea.Batch(m.fetchMessages(), m.fetchQueues())
 		}
 	case artemisStateConfirmPauseResume:
 		return m.submitQueuePauseResume()
@@ -241,15 +253,15 @@ func (m *ArtemisAppModel) handleMessagePopupSubmit(vals []string) (tea.Model, te
 			msgID := m.selectedMessage.MessageID
 			if err := m.uc.MoveMessage(m.selectedQueue, msgID, destQueue); err != nil {
 				m.setActionErr(err)
-				m.currentState = artemisStateMessageDetail
+				m.currentState = m.moveOrCopyReturnState()
 				return m, nil
 			}
 			m.setNotice("message '%s' moved to '%s'", msgID, destQueue)
 			m.currentState = artemisStateMessageList
 			m.selectedMessage = nil
-			return m, m.fetchMessages()
+			return m, tea.Batch(m.fetchMessages(), m.fetchQueues())
 		}
-		m.currentState = artemisStateMessageDetail
+		m.currentState = m.moveOrCopyReturnState()
 		return m, nil
 	case artemisStateCopyMessage:
 		if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" && m.selectedMessage != nil {
@@ -257,15 +269,15 @@ func (m *ArtemisAppModel) handleMessagePopupSubmit(vals []string) (tea.Model, te
 			msgID := m.selectedMessage.MessageID
 			if err := m.uc.CopyMessage(m.selectedQueue, msgID, destQueue); err != nil {
 				m.setActionErr(err)
-				m.currentState = artemisStateMessageDetail
+				m.currentState = m.moveOrCopyReturnState()
 				return m, nil
 			}
 			m.setNotice("message '%s' copied to '%s'", msgID, destQueue)
 			m.currentState = artemisStateMessageList
 			m.selectedMessage = nil
-			return m, m.fetchMessages()
+			return m, tea.Batch(m.fetchMessages(), m.fetchQueues())
 		}
-		m.currentState = artemisStateMessageDetail
+		m.currentState = m.moveOrCopyReturnState()
 		return m, nil
 	case artemisStateExpireMessages:
 		if m.readOnly {
@@ -390,20 +402,21 @@ func (m *ArtemisAppModel) handleTopicPopupSubmit(vals []string) (tea.Model, tea.
 		}
 	case artemisStateSendToTopic:
 		if len(vals) >= 3 {
-			ttl := m.defaultTTL
-			if vals[1] != "" {
-				if ttlSec, err := strconv.Atoi(vals[1]); err == nil && ttlSec >= 0 {
-					ttl = time.Duration(ttlSec) * time.Second
-				}
+			ttl, ttlErr := parseArtemisTTLInput(vals[1], m.defaultTTL)
+			if ttlErr != nil {
+				m.setActionErr(ttlErr)
+				return m, nil
 			}
 			corrID, headers, body := ExtractHeadersAndBody(vals[0], vals[2])
-			selectedTopic := ""
-			cursor := m.topicTable.Cursor()
-			if cursor < 0 && len(m.topics) > 0 {
-				cursor = 0
+			selectedTopic := m.sendTopicTarget
+			m.sendTopicTarget = ""
+			if selectedTopic == "" {
+				selectedTopic, _ = m.selectedTopicNameAtCursor()
 			}
-			if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
-				selectedTopic = m.topics[cursor].Name
+			if selectedTopic == "" {
+				m.setActionErr(fmt.Errorf("no topic selected to send message"))
+				m.currentState = artemisStateTopics
+				return m, nil
 			}
 			var err error
 			if len(headers) > 0 {
@@ -462,6 +475,14 @@ func (m *ArtemisAppModel) handleAddressPopupSubmit(vals []string) (tea.Model, te
 				return m, nil
 			}
 			corrID, headers, body := ExtractHeadersAndBody(vals[1], vals[2])
+			for k, v := range headers {
+				if strings.EqualFold(strings.TrimSpace(k), "ttl") {
+					if _, ttlErr := parseArtemisTTLInput(v, m.defaultTTL); ttlErr != nil {
+						m.setActionErr(ttlErr)
+						return m, nil
+					}
+				}
+			}
 			if corrID != "" {
 				if headers == nil {
 					headers = make(map[string]string)
@@ -607,10 +628,11 @@ func (m *ArtemisAppModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterType = t
 		m.filterKeyword = k
 		m.isFiltered = (strings.TrimSpace(k) != "")
+		m.resetMessageBrowseWindow()
 		m.currentState = artemisStateMessageList
 		m.updateMessageTableRows()
 		m.msgTable.GotoTop()
-		return m, nil
+		return m, m.fetchMessages()
 	}
 	return m, nil
 }
@@ -635,17 +657,39 @@ func (m *ArtemisAppModel) updateConfirmMultiDelete(msg tea.KeyMsg) (tea.Model, t
 			}
 			m.selectedMessages = make(map[string]bool)
 
+			queueName := m.selectedQueue
+			limit := m.currentMessageFetchLimit()
+			selector := m.currentBrowseSelector()
+			uc := m.uc
 			return m, func() tea.Msg {
+				if uc == nil {
+					return artemisActionErrMsg{err: fmt.Errorf("usecase not initialized")}
+				}
 				var errs []error
 				for _, id := range targets {
-					if err := m.uc.DeleteMessage(m.selectedQueue, id); err != nil {
+					if err := uc.DeleteMessage(queueName, id); err != nil {
 						errs = append(errs, err)
 					}
 				}
-				if len(errs) > 0 {
-					return fmt.Errorf("failed to delete %d of %d messages: %v", len(errs), len(targets), errs[len(errs)-1])
+				res := artemisMsgActionDoneMsg{
+					queue: queueName,
 				}
-				return m.fetchMessages()()
+				if msgs, browseErr := uc.BrowseQueueWithPagination(queueName, limit, selector); browseErr == nil {
+					res.msgs = msgs
+					res.hasMsgs = true
+				} else if len(errs) == 0 {
+					res.fetchErr = browseErr
+				}
+				if queues, qErr := uc.GetQueues(); qErr == nil && len(queues) > 0 {
+					res.queues = queues
+					res.hasQueues = true
+				}
+				if len(errs) > 0 {
+					res.actionErr = fmt.Errorf("failed to delete %d of %d messages: %v", len(errs), len(targets), errs[len(errs)-1])
+				} else {
+					res.notice = fmt.Sprintf("deleted %d message(s)", len(targets))
+				}
+				return res
 			}
 		}
 		m.currentState = artemisStateMessageList
@@ -674,6 +718,9 @@ func (m *ArtemisAppModel) updateQueueInfo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "r", "R":
 		return m, m.fetchQueueDetail(m.selectedQueue)
+	case "o", "O":
+		m.setNotice("generating queue diagnostic snapshot")
+		return m, m.takeQueueSnapshot(m.selectedQueue)
 	}
 	var cmd tea.Cmd
 	if m.queueDetailTab == 0 {
@@ -690,6 +737,7 @@ func (m *ArtemisAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		return m, tea.Quit
 	case "esc":
 		m.currentState = artemisStateTopics
+		m.selectedTopic = ""
 		return m, nil
 	case "tab", "1", "2", "left", "right":
 		hasProducers := m.selectedTopicDetail != nil && len(m.selectedTopicDetail.Producers) > 0
@@ -698,6 +746,9 @@ func (m *ArtemisAppModel) updateTopicDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 	case "r", "R":
 		if m.selectedTopicDetail != nil {
 			return m, m.fetchTopicDetail(m.selectedTopicDetail.Name)
+		}
+		if m.selectedTopic != "" {
+			return m, m.fetchTopicDetail(m.selectedTopic)
 		}
 		return m, nil
 	}
@@ -843,7 +894,8 @@ func (m *ArtemisAppModel) isModalActive() bool {
 		artemisStateConfirmDeleteAddress,
 		artemisStateJMXAttrEdit,
 		artemisStateSearch,
-		artemisStateConfirmMultiDelete:
+		artemisStateConfirmMultiDelete,
+		artemisStateTimeDeletePopup:
 		return true
 	}
 	if m.activeTab == TabArtemis && m.currentState == artemisStateBrokerDiagram && m.diagramFilterActive {
@@ -853,6 +905,12 @@ func (m *ArtemisAppModel) isModalActive() bool {
 		return true
 	}
 	if m.activeTab == TabRuntime && m.runtimeSubTab == runtimeSubSysProps && m.sysPropsFiltering {
+		return true
+	}
+	if m.activeTab == TabArtemisJMX && m.artemisJMXSubTab == jmxSubAttributes && m.artemisJMXAttrFilterActive {
+		return true
+	}
+	if m.activeTab == TabJMX && m.brokerJMXSubTab == jmxSubAttributes && m.brokerJMXAttrFilterActive {
 		return true
 	}
 	return false
@@ -1022,6 +1080,14 @@ func (m *ArtemisAppModel) focusTableRegion(id string) {
 		m.topicDetailTab = 1
 		m.topicProducersTable.Focus()
 		m.topicSubscribersTable.Blur()
+	case "sessionConsumers":
+		m.sessionDetailTab = 0
+		m.sessionConsumersTable.Focus()
+		m.sessionProducersTable.Blur()
+	case "sessionProducers":
+		m.sessionDetailTab = 1
+		m.sessionProducersTable.Focus()
+		m.sessionConsumersTable.Blur()
 	}
 }
 
@@ -1074,6 +1140,9 @@ func (m *ArtemisAppModel) handleMouseWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd
 			target.MoveUp(scrollStep)
 		} else {
 			target.MoveDown(scrollStep)
+			if target == &m.msgTable && m.activeTab == TabArtemis && m.currentState == artemisStateMessageList {
+				return m, m.maybeLoadMoreMessages()
+			}
 		}
 	}
 	return m, nil
@@ -1090,7 +1159,9 @@ func (m *ArtemisAppModel) handleMouseZoneClick(id string) (tea.Model, tea.Cmd) {
 		}
 		m.jmxOpResultOpen = false
 		m.threadDetailOpen = false
-		if m.currentState == artemisStateQueueInfo || m.currentState == artemisStateTopicDetail {
+		if m.currentState == artemisStateQueueInfo ||
+			m.currentState == artemisStateTopicDetail ||
+			m.currentState == artemisStateSessionDetail {
 			m.currentState = artemisStateList
 		}
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('1' + idx)}})

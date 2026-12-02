@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/table"
@@ -31,7 +32,7 @@ func (m *ArtemisAppModel) View() string {
 	if m.brokerInfo != "" {
 		brokerInfoStr = fmt.Sprintf(" [%s]", m.brokerInfo)
 	}
-	if m.connErr != nil || (m.err != nil && !isTransientUIError(m.err)) {
+	if m.isDisconnected() {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Error).Render(fmt.Sprintf("%s Disconnected", m.host))
 	} else if !m.hasConnected {
 		connPart = envStr + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Warning).Render(fmt.Sprintf("%s Connecting...", m.host))
@@ -43,6 +44,9 @@ func (m *ArtemisAppModel) View() string {
 
 	const baseX = 2
 	topLeft := m.renderTopNav(baseX, 1)
+	if m.readOnly {
+		topLeft += "  " + lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Warning).Render("[READ-ONLY]")
+	}
 	if ctx := m.renderHeaderContext(); ctx != "" {
 		dimPipe := lipgloss.NewStyle().Foreground(AppTheme.MutedText).Render("  |  ")
 		topLeft += dimPipe + ctx
@@ -100,14 +104,18 @@ func (m *ArtemisAppModel) renderHeaderContext() string {
 	case TabRuntime:
 		return titleStyleLocal.Render("Runtime: JVM & System Metrics")
 	case TabArtemisJMX:
-		qName := m.selectedQueue
-		if qName == "" && len(m.queues) > 0 {
-			qName = m.queues[0].Name
+		tt, name, _ := m.currentArtemisJMXTarget()
+		label := "Queue Inspection"
+		switch tt {
+		case "address":
+			label = "Address Inspection"
+		case "acceptor":
+			label = "Acceptor Inspection"
 		}
-		if qName != "" {
-			return titleStyleLocal.Render(fmt.Sprintf("Queue Inspection: %s", qName))
+		if name != "" {
+			return titleStyleLocal.Render(fmt.Sprintf("%s: %s", label, name))
 		}
-		return titleStyleLocal.Render("Queue Inspection")
+		return titleStyleLocal.Render(label)
 	case TabJMX:
 		return titleStyleLocal.Render("Broker Diagnostics")
 	case TabArtemis:
@@ -115,8 +123,8 @@ func (m *ArtemisAppModel) renderHeaderContext() string {
 	default:
 		switch m.currentState {
 		case artemisStateTopicDetail:
-			topicName := ""
-			if m.selectedTopicDetail != nil {
+			topicName := m.selectedTopic
+			if m.selectedTopicDetail != nil && m.selectedTopicDetail.Name != "" {
 				topicName = m.selectedTopicDetail.Name
 			}
 			return titleStyleLocal.Render(fmt.Sprintf("Topic Info: %s", topicName))
@@ -135,6 +143,9 @@ func (m *ArtemisAppModel) renderHeaderContext() string {
 				filterInfo = lipgloss.NewStyle().Foreground(AppTheme.ActiveItem).Render(
 					fmt.Sprintf(" [Filter: %s (%s)]", m.filterKeyword, m.filterType),
 				)
+			}
+			if pending, found := m.selectedQueuePendingCount(); found && pending > 0 {
+				return titleStyleLocal.Render(fmt.Sprintf("Browsing Messages: %s (%d / %d pending)", m.selectedQueue, len(m.getFilteredMessages()), pending)) + filterInfo
 			}
 			return titleStyleLocal.Render(fmt.Sprintf("Browsing Messages: %s (%d messages)", m.selectedQueue, len(m.getFilteredMessages()))) + filterInfo
 		case artemisStateMessageDetail:
@@ -178,7 +189,7 @@ func (m *ArtemisAppModel) renderBottomTabs(frameW, baseX, baseY int) string {
 		views := []ShortcutItem{
 			{Key: "H", Label: "Status"},
 			{Key: "N", Label: "Connections"},
-			{Key: "E", Label: "Sessions"},
+			{Key: "e", Label: "Sessions"},
 			{Key: "O", Label: "Producers"},
 			{Key: "U", Label: "Consumers"},
 			{Key: "A", Label: "Addresses"},
@@ -251,8 +262,7 @@ func (m *ArtemisAppModel) renderArtemisTabBody(frameW, baseX, bodyStartY int, ma
 		return renderTableWithExtras("queues", tblView, m.renderInlineTableFilterBar(artemisStateList, frameW))
 	case artemisStateTopics:
 		tblView := RenderStyledTable(m.topicTable, styleTopicCell)
-		m.recordTableRegion("topics", tblView, baseX, bodyStartY, frameW, true)
-		return margin.Render(RenderTableBand(tblView, frameW))
+		return renderTableWithExtras("topics", tblView, m.renderInlineTableFilterBar(artemisStateTopics, frameW))
 	case artemisStateTopicDetail:
 		return margin.Render(topDiv + "\n" + m.renderTopicDetail(frameW, baseX, bodyStartY+1))
 	case artemisStateAddresses:
@@ -288,6 +298,8 @@ func (m *ArtemisAppModel) renderArtemisTabBody(frameW, baseX, bodyStartY int, ma
 		return margin.Render(topDiv + "\n" + m.searchForm.View())
 	case artemisStateConfirmMultiDelete:
 		return margin.Render(topDiv + "\n" + m.renderConfirmMultiDelete())
+	case artemisStateTimeDeletePopup:
+		return margin.Render(topDiv + "\n" + m.viewTimeDeletePopup())
 	case artemisStateQueueInfo:
 		return margin.Render(topDiv + "\n" + m.renderQueueInfoAt(frameW, baseX, bodyStartY+1))
 	default:
@@ -309,8 +321,13 @@ func (m *ArtemisAppModel) renderArtemisMessageDetailBody(frameW int, margin lipg
 	fmt.Fprintf(&b, "Priority:      %d\n", m.selectedMessage.Priority)
 	fmt.Fprintf(&b, "Timestamp:     %s\n\n", m.selectedMessage.Timestamp.String())
 	fmt.Fprintf(&b, "--- Properties ---\n")
-	for k, v := range m.selectedMessage.Properties {
-		fmt.Fprintf(&b, "%s: %s\n", k, v)
+	propKeys := make([]string, 0, len(m.selectedMessage.Properties))
+	for k := range m.selectedMessage.Properties {
+		propKeys = append(propKeys, k)
+	}
+	sort.Strings(propKeys)
+	for _, k := range propKeys {
+		fmt.Fprintf(&b, "%s: %s\n", k, m.selectedMessage.Properties[k])
 	}
 	fmt.Fprintf(&b, "\n--- Payload ---\n%s\n", m.selectedMessage.Body)
 	m.viewport.SetContent(wrapText(b.String(), frameW-4))
@@ -435,8 +452,27 @@ func (m *ArtemisAppModel) runtimeShortcutItems() []ShortcutItem {
 
 func (m *ArtemisAppModel) artemisJMXShortcutItems() []ShortcutItem {
 	if m.currentState == artemisStateJMXOpExec {
+		if m.jmxOpConfirmPending {
+			return []ShortcutItem{
+				{Key: "y", Label: "Confirm"},
+				{Key: "n/Esc", Label: "Cancel"},
+			}
+		}
 		return []ShortcutItem{
 			{Key: "Enter", Label: "Execute"},
+			{Key: "Tab", Label: "Next Field"},
+			{Key: "Esc", Label: "Cancel"},
+		}
+	}
+	if m.currentState == artemisStateJMXAttrEdit {
+		if m.jmxEditConfirmStep {
+			return []ShortcutItem{
+				{Key: "y/Enter", Label: "Confirm"},
+				{Key: "n/Esc", Label: "Cancel"},
+			}
+		}
+		return []ShortcutItem{
+			{Key: "Enter", Label: "Submit"},
 			{Key: "Tab", Label: "Next Field"},
 			{Key: "Esc", Label: "Cancel"},
 		}
@@ -478,15 +514,36 @@ func (m *ArtemisAppModel) artemisJMXShortcutItems() []ShortcutItem {
 		}
 		if m.currentArtemisJMXTargetType() == "queue" && m.inspectedQueueName() != "" {
 			items = append(items, ShortcutItem{Key: "o", Label: "Snapshot(Queue)"})
+		} else {
+			items = append(items, ShortcutItem{Key: "o", Label: "Snapshot(Full)"})
 		}
 		return append(items, ShortcutItem{Key: "Esc", Label: "Back"}, ShortcutItem{Key: "q", Label: "Quit"})
 	}
 }
 
 func (m *ArtemisAppModel) brokerJMXShortcutItems() []ShortcutItem {
-	if m.currentState == artemisStateJMXOpExec || m.currentState == artemisStateJMXAttrEdit {
+	if m.currentState == artemisStateJMXOpExec {
+		if m.jmxOpConfirmPending {
+			return []ShortcutItem{
+				{Key: "y", Label: "Confirm"},
+				{Key: "n/Esc", Label: "Cancel"},
+			}
+		}
 		return []ShortcutItem{
 			{Key: "Enter", Label: "Execute"},
+			{Key: "Tab", Label: "Next Field"},
+			{Key: "Esc", Label: "Cancel"},
+		}
+	}
+	if m.currentState == artemisStateJMXAttrEdit {
+		if m.jmxEditConfirmStep {
+			return []ShortcutItem{
+				{Key: "y/Enter", Label: "Confirm"},
+				{Key: "n/Esc", Label: "Cancel"},
+			}
+		}
+		return []ShortcutItem{
+			{Key: "Enter", Label: "Submit"},
 			{Key: "Tab", Label: "Next Field"},
 			{Key: "Esc", Label: "Cancel"},
 		}
@@ -531,7 +588,8 @@ func (m *ArtemisAppModel) artemisMainShortcutItems() []ShortcutItem {
 	case artemisStateStatus:
 		return []ShortcutItem{
 			{Key: "↑/↓", Label: "Scroll"}, {Key: "v", Label: "Toggle Network"}, {Key: "t", Label: "Topology"},
-			{Key: "R", Label: "Refresh"}, {Key: "Esc", Label: "Queues"}, {Key: "q", Label: "Quit"},
+			{Key: "W", Label: "Snapshot"}, {Key: "R", Label: "Refresh"}, {Key: "Esc", Label: "Queues"},
+			{Key: "q", Label: "Quit"},
 		}
 	case artemisStateBrokerDiagram:
 		return []ShortcutItem{
@@ -545,17 +603,19 @@ func (m *ArtemisAppModel) artemisMainShortcutItems() []ShortcutItem {
 			{Key: "S", Label: "Send"}, {Key: "D", Label: "Delete"}, {Key: "p", Label: "Purge"},
 			{Key: "P", Label: "Pause"}, {Key: "E", Label: "Expire"}, {Key: "R", Label: "Reset"},
 			{Key: "M", Label: "MoveAll"}, {Key: "Y", Label: "RetryAll"}, {Key: "/", Label: "Filter"},
-			{Key: "s", Label: "Sort"}, {Key: "r", Label: "Refresh"}, {Key: "q", Label: "Quit"},
+			{Key: "s", Label: "Sort"}, {Key: "W", Label: "Snapshot"}, {Key: "r", Label: "Refresh"},
+			{Key: "q", Label: "Quit"},
 		}
 	case artemisStateTopics:
 		return []ShortcutItem{
 			{Key: "Enter", Label: "View Sub/Prod"}, {Key: "C", Label: "Create"}, {Key: "S", Label: "Send"},
-			{Key: "D", Label: "Delete"}, {Key: "Esc", Label: "Queues"}, {Key: "R", Label: "Refresh"},
-			{Key: "q", Label: "Quit"},
+			{Key: "D", Label: "Delete"}, {Key: "/", Label: "Filter"}, {Key: "s", Label: "Sort"},
+			{Key: "Esc", Label: "Queues"}, {Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
 		}
 	case artemisStateTopicDetail:
 		return []ShortcutItem{
-			{Key: "Esc", Label: "Back"}, {Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
+			{Key: "Esc", Label: "Back"}, {Key: "Tab", Label: "Switch Sub/Prod"},
+			{Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
 		}
 	case artemisStateAddresses:
 		return []ShortcutItem{
@@ -601,8 +661,8 @@ func (m *ArtemisAppModel) artemisClientAndMsgShortcutItems() []ShortcutItem {
 			{Key: "Esc", Label: "Back"}, {Key: "Enter", Label: "Detail"}, {Key: "C", Label: "Copy"},
 			{Key: "m", Label: "Move"}, {Key: "M", Label: "MoveAll"}, {Key: "Y", Label: "RetryAll"},
 			{Key: "E", Label: "Expire"}, {Key: "H", Label: "Priority"}, {Key: "D", Label: "Delete"},
-			{Key: "/", Label: "Search"}, {Key: "Space", Label: "Select"}, {Key: "R", Label: "Refresh"},
-			{Key: "q", Label: "Quit"},
+			{Key: "P", Label: "TimeDelete"}, {Key: "/", Label: "Search"}, {Key: "Space", Label: "Select"},
+			{Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
 		}
 	case artemisStateMessageDetail:
 		return []ShortcutItem{
@@ -613,7 +673,7 @@ func (m *ArtemisAppModel) artemisClientAndMsgShortcutItems() []ShortcutItem {
 	case artemisStateQueueInfo:
 		return []ShortcutItem{
 			{Key: "Esc", Label: "Back"}, {Key: "Tab", Label: "Switch Con/Prod"},
-			{Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
+			{Key: "O", Label: "Snapshot"}, {Key: "R", Label: "Refresh"}, {Key: "q", Label: "Quit"},
 		}
 	default:
 		return []ShortcutItem{{Key: "Esc", Label: "Cancel"}}
@@ -743,6 +803,35 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
 		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 	})
+
+	msgSlack := innerUsableWidth - (5 + 12 + 8 + 12 + 24 + 10) - 16
+	if msgSlack < 20 {
+		msgSlack = 20
+	}
+	msgIDW := int(float64(msgSlack) * 0.58)
+	msgCorrW := msgSlack - msgIDW
+	if msgIDW > 46 {
+		msgIDW = 46
+	}
+	if msgCorrW > 36 {
+		msgCorrW = 36
+	}
+	if msgIDW < 10 {
+		msgIDW = 10
+	}
+	if msgCorrW < 10 {
+		msgCorrW = 10
+	}
+	m.msgTable.SetColumns([]table.Column{
+		{Title: "SEQ", Width: 5},
+		{Title: "Message ID", Width: msgIDW},
+		{Title: "Correlation ID", Width: msgCorrW},
+		{Title: "Persistence", Width: 12},
+		{Title: "Priority", Width: 8},
+		{Title: "Redelivered", Width: 12},
+		{Title: "Timestamp", Width: 24},
+		{Title: "Action", Width: 10},
+	})
 }
 
 func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
@@ -839,8 +928,60 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	})
 }
 
-func (m *ArtemisAppModel) resizeDetailTables(_ int) {
+func (m *ArtemisAppModel) resizeDetailTables(innerUsableWidth int) {
 	m.fitArtemisDetailTableColumns()
+
+	sessConSlack := innerUsableWidth - (20 + 22 + 20) - 12
+	if sessConSlack < 28 {
+		sessConSlack = 28
+	}
+	scIDW := sessConSlack / 2
+	scQueueW := sessConSlack - scIDW
+	if scIDW > 32 {
+		scIDW = 32
+	}
+	if scQueueW > 32 {
+		scQueueW = 32
+	}
+	if scIDW < 14 {
+		scIDW = 14
+	}
+	if scQueueW < 14 {
+		scQueueW = 14
+	}
+	m.sessionConsumersTable.SetColumns([]table.Column{
+		{Title: "Consumer ID", Width: scIDW},
+		{Title: "Queue Name", Width: scQueueW},
+		{Title: "Filter", Width: 20},
+		{Title: "Remote Address", Width: 22},
+		{Title: "Creation Time", Width: 20},
+	})
+
+	sessProdSlack := innerUsableWidth - (22 + 10 + 16) - 12
+	if sessProdSlack < 28 {
+		sessProdSlack = 28
+	}
+	spIDW := sessProdSlack / 2
+	spDestW := sessProdSlack - spIDW
+	if spIDW > 32 {
+		spIDW = 32
+	}
+	if spDestW > 32 {
+		spDestW = 32
+	}
+	if spIDW < 14 {
+		spIDW = 14
+	}
+	if spDestW < 14 {
+		spDestW = 14
+	}
+	m.sessionProducersTable.SetColumns([]table.Column{
+		{Title: "Producer ID", Width: spIDW},
+		{Title: "Destination", Width: spDestW},
+		{Title: "Remote Address", Width: 22},
+		{Title: fmt.Sprintf("%10s", "Sent"), Width: 10},
+		{Title: "User", Width: 16},
+	})
 }
 
 func (m *ArtemisAppModel) fitArtemisDetailTableColumns() {
@@ -973,6 +1114,8 @@ func (m *ArtemisAppModel) recalculateTableHeights() {
 	m.queueProducersTable.SetHeight(dualH)
 	m.topicSubscribersTable.SetHeight(dualH)
 	m.topicProducersTable.SetHeight(dualH)
+	m.sessionConsumersTable.SetHeight(dualH)
+	m.sessionProducersTable.SetHeight(dualH)
 }
 
 func (m *ArtemisAppModel) renderConfirmMultiDelete() string {

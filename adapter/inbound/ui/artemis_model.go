@@ -71,6 +71,7 @@ const (
 	artemisStateConfirmExpireAll
 	artemisStateChangePriority
 	artemisStateJMXAttrEdit
+	artemisStateTimeDeletePopup
 )
 
 // isGenericPopupState reports whether s is driven by the shared m.popupForm modal.
@@ -197,6 +198,8 @@ type ArtemisAppModel struct {
 	selectedQueue       string
 	selectedQueueDetail *domain.QueueDetail
 
+	selectedTopic         string
+	sendTopicTarget       string
 	selectedTopicDetail   *domain.TopicDetail
 	topicSubscribersTable table.Model
 	topicProducersTable   table.Model
@@ -204,9 +207,15 @@ type ArtemisAppModel struct {
 	topicDetailTab        int // 0: Subscribers, 1: Producers
 	queueDetailTab        int // 0: Consumers, 1: Producers
 
-	messages        []domain.Message
-	selectedMessage *domain.Message
-	msgTable        table.Model
+	messages           []domain.Message
+	selectedMessage    *domain.Message
+	msgTable           table.Model
+	isLoadingMore      bool
+	moreExhausted      bool
+	currentBrowseLimit int
+	timeDeleteVal      string
+	timeDeleteUnit     string
+	timeDeleteFocus    int
 
 	brokerStats domain.BrokerStats
 	jvmStats    domain.JVMStats
@@ -217,6 +226,7 @@ type ArtemisAppModel struct {
 	host              string
 	lastUpdated       time.Time
 	err               error
+	errIsAction       bool
 	connErr           error
 	statusNotice      string
 	hasConnected      bool
@@ -224,13 +234,14 @@ type ArtemisAppModel struct {
 	jvmStatsValid     bool
 	brokerStatusValid bool
 
-	currentState  artemisState
-	viewport      viewport.Model
-	viewportReady bool
-	msgFirstLoad  bool
-	defaultTTL    time.Duration
-	browseLimit   int
-	isFetching    bool
+	currentState     artemisState
+	popupReturnState artemisState
+	viewport         viewport.Model
+	viewportReady    bool
+	msgFirstLoad     bool
+	defaultTTL       time.Duration
+	browseLimit      int
+	isFetching       bool
 
 	popupForm        FormModel
 	confirmTarget    string
@@ -372,17 +383,18 @@ func NewArtemisAppModel(uc usecase.UseCase, interval time.Duration, host string,
 	}
 
 	m := &ArtemisAppModel{
-		uc:                uc,
-		refreshInterval:   interval,
-		host:              host,
-		env:               strings.ToUpper(env),
-		readOnly:          readOnly,
-		activeTab:         TabArtemis,
-		currentState:      artemisStateList,
-		diagramShowQueues: true,
-		asciiMode:         lipgloss.ColorProfile() == termenv.Ascii,
-		defaultTTL:        defaultTTL,
-		browseLimit:       browseLimit,
+		uc:                 uc,
+		refreshInterval:    interval,
+		host:               host,
+		env:                strings.ToUpper(env),
+		readOnly:           readOnly,
+		activeTab:          TabArtemis,
+		currentState:       artemisStateList,
+		diagramShowQueues:  true,
+		asciiMode:          lipgloss.ColorProfile() == termenv.Ascii,
+		defaultTTL:         defaultTTL,
+		browseLimit:        browseLimit,
+		currentBrowseLimit: browseLimit,
 	}
 	m.initArtemisTables()
 	m.initArtemisForms()
@@ -559,7 +571,7 @@ func (m *ArtemisAppModel) initArtemisForms() {
 func (m *ArtemisAppModel) markConnected() {
 	m.hasConnected = true
 	m.connErr = nil
-	if m.err != nil && !isTransientUIError(m.err) {
+	if m.err != nil && !m.errIsAction && !isTransientUIError(m.err) {
 		m.err = nil
 	}
 	m.lastUpdated = time.Now()
@@ -568,11 +580,26 @@ func (m *ArtemisAppModel) markConnected() {
 func (m *ArtemisAppModel) setNotice(format string, args ...interface{}) {
 	m.statusNotice = fmt.Sprintf(format, args...)
 	m.err = nil
+	m.errIsAction = false
 }
 
 func (m *ArtemisAppModel) setActionErr(err error) {
 	m.err = err
+	m.errIsAction = true
 	m.statusNotice = ""
+}
+
+func (m *ArtemisAppModel) markFetchErr(err error) {
+	m.err = err
+	m.errIsAction = false
+	m.statusNotice = ""
+	if !isTransientUIError(err) {
+		m.connErr = err
+	}
+}
+
+func (m *ArtemisAppModel) isDisconnected() bool {
+	return m.connErr != nil || (m.err != nil && !m.errIsAction && !isTransientUIError(m.err))
 }
 
 func formatUptimeMillis(ms int64) string {
@@ -692,12 +719,20 @@ func (m *ArtemisAppModel) handleWindowSizeMsg(msg tea.WindowSizeMsg) {
 	if vpH < 8 {
 		vpH = 8
 	}
+	mainVPW := msg.Width - 4
+	if mainVPW < 20 {
+		mainVPW = 20
+	}
+	mainVPH := msg.Height - 14
+	if mainVPH < 6 {
+		mainVPH = 6
+	}
 	if !m.viewportReady {
-		m.viewport = viewport.New(m.width-4, m.height-14)
+		m.viewport = viewport.New(mainVPW, mainVPH)
 		m.viewportReady = true
 	} else {
-		m.viewport.Width = msg.Width - 4
-		m.viewport.Height = msg.Height - 14
+		m.viewport.Width = mainVPW
+		m.viewport.Height = mainVPH
 	}
 	m.jmxOpResultViewport.Width = vpW
 	m.jmxOpResultViewport.Height = vpH
@@ -726,8 +761,9 @@ func (m *ArtemisAppModel) handleWindowSizeMsg(msg tea.WindowSizeMsg) {
 func (m *ArtemisAppModel) handleTickMsg() (tea.Model, tea.Cmd) {
 	nextTickCmd := m.tickRefresh()
 	m.statusNotice = ""
-	if isTransientUIError(m.err) {
+	if m.errIsAction || isTransientUIError(m.err) {
 		m.err = nil
+		m.errIsAction = false
 	}
 	if m.isFetching {
 		return m, nextTickCmd
@@ -743,6 +779,7 @@ func (m *ArtemisAppModel) handleTickMsg() (tea.Model, tea.Cmd) {
 		if m.selectedTopicDetail != nil {
 			return m, tea.Batch(m.fetchTopicDetail(m.selectedTopicDetail.Name), nextTickCmd, m.fetchBrokerStats())
 		}
+		m.isFetching = false
 		return m, nextTickCmd
 	case artemisStateAddresses:
 		return m, tea.Batch(m.fetchAddresses(), nextTickCmd, m.fetchBrokerStats())
@@ -769,7 +806,7 @@ func (m *ArtemisAppModel) handleTickMsg() (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 	case artemisStateMessageList:
-		return m, tea.Batch(m.fetchMessages(), nextTickCmd, m.fetchBrokerStats())
+		return m, tea.Batch(m.fetchMessages(), m.fetchQueues(), nextTickCmd, m.fetchBrokerStats())
 	case artemisStateQueueInfo:
 		return m, tea.Batch(m.fetchQueueDetail(m.selectedQueue), nextTickCmd, m.fetchBrokerStats())
 	default:
@@ -833,14 +870,21 @@ func (m *ArtemisAppModel) handleTickListState(nextTickCmd tea.Cmd) tea.Cmd {
 
 func (m *ArtemisAppModel) handleActionResultMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
+	case artemisActionErrMsg:
+		m.setActionErr(msg.err)
+		m.isFetching = false
+		return m, nil, true
+	case artemisFetchErrMsg:
+		m.markFetchErr(msg.err)
+		m.isFetching = false
+		return m, nil, true
 	case error:
-		m.err = msg
-		m.statusNotice = ""
-		if !isTransientUIError(msg) {
-			m.connErr = msg
-		}
+		m.markFetchErr(msg)
 		m.isFetching = false
 		return m, nil, true // Crucial: Do NOT call tickRefresh() here! tickMsg already manages the tick loop.
+	case artemisMsgActionDoneMsg:
+		m.handleArtemisMsgActionDoneMsg(msg)
+		return m, nil, true
 	case topologyResourcesErrMsg:
 		m.isFetching = false
 		m.topologyErr = msg.err
@@ -893,10 +937,7 @@ func (m *ArtemisAppModel) handleResourceFetchMsg(msg tea.Msg) (tea.Model, tea.Cm
 		m.isFetching = false
 		m.markConnected()
 		m.topics = msg
-		m.topicTable.SetRows(m.buildTopicRows(msg))
-		if len(msg) > 0 && m.topicTable.Cursor() < 0 {
-			m.topicTable.SetCursor(0)
-		}
+		m.refreshFilteredSortedTable(artemisStateTopics)
 		return m, nil, true
 	case []domain.Address:
 		m.isFetching = false
@@ -951,6 +992,14 @@ func (m *ArtemisAppModel) handleResourceFetchMsg(msg tea.Msg) (tea.Model, tea.Cm
 			}
 			return m, nil, true
 		}
+	case artemisSessionsMsg:
+		m.isFetching = false
+		if m.currentState == artemisStateSessions && msg.connectionID == m.selectedConnectionID {
+			m.markConnected()
+			m.sessions = msg.sessions
+			m.refreshFilteredSortedTable(artemisStateSessions)
+		}
+		return m, nil, true
 	case []domain.Session:
 		if m.currentState == artemisStateSessions {
 			m.isFetching = false
@@ -1020,17 +1069,19 @@ func (m *ArtemisAppModel) handleBrokerStatsFetchMsg(msg tea.Msg) bool {
 
 func (m *ArtemisAppModel) handleDetailFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case *domain.QueueDetail:
+	case artemisQueueDetailMsg:
 		m.isFetching = false
-		m.markConnected()
-		m.selectedQueueDetail = msg
-		if msg != nil {
-			m.recordQueueChartSample(msg)
-			m.consumersTable.SetRows(buildQueueDetailConsumerRows(msg.Consumers))
-			m.queueProducersTable.SetRows(m.buildProducerRows(msg.Producers))
-			syncDetailTabWithSecondary(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, len(msg.Producers) > 0)
-			m.fitArtemisDetailTableColumns()
+		expected := m.selectedQueue
+		if m.activeTab == TabArtemisJMX {
+			expected = m.inspectedQueueName()
 		}
+		if expected != "" && msg.queue != expected {
+			return m, nil, true
+		}
+		m.applyQueueDetail(msg.detail)
+		return m, nil, true
+	case *domain.QueueDetail:
+		m.applyQueueDetail(msg)
 		return m, nil, true
 	case artemisJMXOpsMsg:
 		m.isFetching = false
@@ -1090,29 +1141,56 @@ func (m *ArtemisAppModel) handleDetailFetchMsg(msg tea.Msg) (tea.Model, tea.Cmd,
 			m.threadsTable.SetCursor(0)
 		}
 		return m, nil, true
-	case *domain.TopicDetail:
+	case artemisTopicDetailMsg:
 		m.isFetching = false
-		m.markConnected()
-		m.selectedTopicDetail = msg
-		if msg != nil {
-			m.topicSubscribersTable.SetRows(m.buildTopicSubscriberRows(msg.Subscribers))
-			m.topicProducersTable.SetRows(m.buildProducerRows(msg.Producers))
-			syncDetailTabWithSecondary(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, len(msg.Producers) > 0)
-			m.fitArtemisDetailTableColumns()
+		if m.selectedTopic != "" && msg.topic != m.selectedTopic {
+			return m, nil, true
 		}
+		m.applyTopicDetail(msg.detail)
+		return m, nil, true
+	case *domain.TopicDetail:
+		m.applyTopicDetail(msg)
+		return m, nil, true
+	case artemisMessagesMsg:
+		m.isFetching = false
+		if msg.queue != m.selectedQueue {
+			return m, nil, true
+		}
+		m.applyArtemisMessages(msg.msgs)
+		return m, nil, true
+	case artemisMoreMessagesMsg:
+		m.handleArtemisMoreMessages(msg)
 		return m, nil, true
 	case []domain.Message:
-		m.isFetching = false
-		m.markConnected()
-		m.messages = msg
-		m.updateMessageTableRows()
-		if m.msgFirstLoad {
-			m.msgTable.SetCursor(0)
-			m.msgFirstLoad = false
-		}
+		m.applyArtemisMessages(msg)
 		return m, nil, true
 	}
 	return m, nil, false
+}
+
+func (m *ArtemisAppModel) applyQueueDetail(qd *domain.QueueDetail) {
+	m.isFetching = false
+	m.markConnected()
+	m.selectedQueueDetail = qd
+	if qd != nil {
+		m.recordQueueChartSample(qd)
+		m.consumersTable.SetRows(buildQueueDetailConsumerRows(qd.Consumers))
+		m.queueProducersTable.SetRows(m.buildProducerRows(qd.Producers))
+		syncDetailTabWithSecondary(&m.queueDetailTab, &m.consumersTable, &m.queueProducersTable, len(qd.Producers) > 0)
+		m.fitArtemisDetailTableColumns()
+	}
+}
+
+func (m *ArtemisAppModel) applyTopicDetail(td *domain.TopicDetail) {
+	m.isFetching = false
+	m.markConnected()
+	m.selectedTopicDetail = td
+	if td != nil {
+		m.topicSubscribersTable.SetRows(m.buildTopicSubscriberRows(td.Subscribers))
+		m.topicProducersTable.SetRows(m.buildProducerRows(td.Producers))
+		syncDetailTabWithSecondary(&m.topicDetailTab, &m.topicSubscribersTable, &m.topicProducersTable, len(td.Producers) > 0)
+		m.fitArtemisDetailTableColumns()
+	}
 }
 
 func buildQueueDetailConsumerRows(consumers []domain.Consumer) []table.Row {
@@ -1347,60 +1425,6 @@ func (m *ArtemisAppModel) buildTopicRows(topics []domain.Topic) []table.Row {
 	return rows
 }
 
-func (m *ArtemisAppModel) getFilteredMessages() []domain.Message {
-	if !m.isFiltered || strings.TrimSpace(m.filterKeyword) == "" {
-		return m.messages
-	}
-	var filtered []domain.Message
-	keyword := strings.ToLower(strings.TrimSpace(m.filterKeyword))
-	for _, msg := range m.messages {
-		target := msg.CorrelationID
-		if m.filterType == SearchTypeMessageID {
-			target = msg.MessageID
-		}
-		if strings.Contains(strings.ToLower(target), keyword) {
-			filtered = append(filtered, msg)
-		}
-	}
-	return filtered
-}
-
-func (m *ArtemisAppModel) updateMessageTableRows() {
-	displayMsgs := m.getFilteredMessages()
-	rows := make([]table.Row, len(displayMsgs))
-	for i, message := range displayMsgs {
-		persistStr := strings.TrimSpace(message.Persistence)
-		if persistStr == "" {
-			persistStr = "-"
-		}
-		redelivStr := "false"
-		if message.Redelivered {
-			redelivStr = "true"
-		}
-		seqNum := strconv.Itoa(i + 1)
-		if m.selectedMessages != nil && m.selectedMessages[message.MessageID] {
-			seqNum = "v " + seqNum
-		} else {
-			seqNum = "  " + seqNum
-		}
-		tsStr := "-"
-		if !message.Timestamp.IsZero() {
-			tsStr = message.Timestamp.Format("2006-01-02 15:04:05")
-		}
-		rows[i] = table.Row{
-			seqNum,
-			message.MessageID,
-			message.CorrelationID,
-			persistStr,
-			strconv.Itoa(message.Priority),
-			redelivStr,
-			tsStr,
-			"Detail",
-		}
-	}
-	m.msgTable.SetRows(rows)
-}
-
 func (m *ArtemisAppModel) buildProducerRows(producers []domain.Producer) []table.Row {
 	rows := make([]table.Row, len(producers))
 	for i, p := range producers {
@@ -1583,114 +1607,6 @@ func isTransientUIError(err error) bool {
 		}
 	}
 	return false
-}
-
-func formatJMXOperationSignature(op domain.JMXOperation) string {
-	if len(op.Args) == 0 {
-		return op.Name + "()"
-	}
-	argTypes := make([]string, len(op.Args))
-	for i, arg := range op.Args {
-		argTypes[i] = strings.TrimSpace(arg.Type)
-	}
-	return op.Name + "(" + strings.Join(argTypes, ",") + ")"
-}
-
-func isReadOnlyJMXOperation(opName string) bool {
-	lower := strings.ToLower(strings.TrimSpace(opName))
-	return strings.HasPrefix(lower, "get") ||
-		strings.HasPrefix(lower, "list") ||
-		strings.HasPrefix(lower, "is") ||
-		strings.HasPrefix(lower, "count")
-}
-
-func convertJMXArg(raw, javaType string) (interface{}, error) {
-	trimmed := strings.TrimSpace(raw)
-	switch strings.TrimSpace(javaType) {
-	case "int", "java.lang.Integer":
-		v, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return nil, fmt.Errorf("expected int, got %q", raw)
-		}
-		return v, nil
-	case "long", "java.lang.Long":
-		v, err := strconv.ParseInt(trimmed, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("expected long, got %q", raw)
-		}
-		return v, nil
-	case "short", "java.lang.Short":
-		v, err := strconv.ParseInt(trimmed, 10, 16)
-		if err != nil {
-			return nil, fmt.Errorf("expected short, got %q", raw)
-		}
-		return int16(v), nil
-	case "byte", "java.lang.Byte":
-		v, err := strconv.ParseInt(trimmed, 10, 8)
-		if err != nil {
-			return nil, fmt.Errorf("expected byte, got %q", raw)
-		}
-		return int8(v), nil
-	case "boolean", "java.lang.Boolean":
-		v, err := strconv.ParseBool(strings.ToLower(trimmed))
-		if err != nil {
-			return nil, fmt.Errorf("expected boolean (true/false), got %q", raw)
-		}
-		return v, nil
-	case "double", "float", "java.lang.Double", "java.lang.Float":
-		v, err := strconv.ParseFloat(trimmed, 64)
-		if err != nil {
-			return nil, fmt.Errorf("expected number, got %q", raw)
-		}
-		return v, nil
-	default:
-		return raw, nil
-	}
-}
-
-func shortJavaType(t string) string {
-	t = strings.TrimSpace(t)
-	if t == "" {
-		return "void"
-	}
-	if strings.HasPrefix(t, "[L") && strings.HasSuffix(t, ";") {
-		inner := t[2 : len(t)-1]
-		return shortJavaType(inner) + "[]"
-	}
-	if idx := strings.LastIndex(t, "."); idx >= 0 && idx < len(t)-1 {
-		return t[idx+1:]
-	}
-	return t
-}
-
-func (m *ArtemisAppModel) buildJMXOpsRows(ops []domain.JMXOperation) []table.Row {
-	rows := make([]table.Row, len(ops))
-	for i, op := range ops {
-		params := "()"
-		if len(op.Args) > 0 {
-			parts := make([]string, len(op.Args))
-			for j, a := range op.Args {
-				st := shortJavaType(a.Type)
-				if a.Name != "" {
-					parts[j] = st + " " + a.Name
-				} else {
-					parts[j] = st
-				}
-			}
-			params = "(" + strings.Join(parts, ", ") + ")"
-		}
-		desc := strings.TrimSpace(op.Desc)
-		if desc == "" {
-			desc = "-"
-		}
-		rows[i] = table.Row{
-			op.Name,
-			params,
-			shortJavaType(op.ReturnType),
-			desc,
-		}
-	}
-	return rows
 }
 
 func (m *ArtemisAppModel) getFilteredSysProps() []domain.SystemProperty {

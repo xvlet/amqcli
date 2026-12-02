@@ -68,6 +68,7 @@ type artemisSortState struct {
 func isFilterableArtemisTableState(s artemisState) bool {
 	switch s {
 	case artemisStateList,
+		artemisStateTopics,
 		artemisStateAddresses,
 		artemisStateConnections,
 		artemisStateSessions,
@@ -125,6 +126,8 @@ func (m *ArtemisAppModel) tableForFilterableState(state artemisState) *table.Mod
 	switch state {
 	case artemisStateList:
 		return &m.queueTable
+	case artemisStateTopics:
+		return &m.topicTable
 	case artemisStateAddresses:
 		return &m.addressesTable
 	case artemisStateConnections:
@@ -380,6 +383,9 @@ func (m *ArtemisAppModel) refreshFilteredSortedTable(state artemisState) {
 	case artemisStateList:
 		raw = m.buildQueueRows(m.queues)
 		tbl = &m.queueTable
+	case artemisStateTopics:
+		raw = m.buildTopicRows(m.topics)
+		tbl = &m.topicTable
 	case artemisStateAddresses:
 		raw = m.buildAddressRows(m.addresses)
 		tbl = &m.addressesTable

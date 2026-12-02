@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/xvlet/amqcli/domain"
@@ -154,26 +155,34 @@ func (m *ArtemisAppModel) fetchArtemisJMXAttributes() tea.Cmd {
 	if targetType == "queue" && strings.TrimSpace(routingType) == "" {
 		return nil
 	}
+	uc := m.uc
 	return func() tea.Msg {
-		attrs, err := m.uc.GetJMXAttributes(targetType, name, routingType)
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		attrs, err := uc.GetJMXAttributes(targetType, name, routingType)
 		if err != nil {
 			if errors.Is(err, domain.ErrUnsupported) {
 				return artemisJMXAttrsMsg{targetType: targetType, name: name}
 			}
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return artemisJMXAttrsMsg{targetType: targetType, name: name, attrs: attrs}
 	}
 }
 
 func (m *ArtemisAppModel) fetchBrokerJMXAttributes() tea.Cmd {
+	uc := m.uc
 	return func() tea.Msg {
-		attrs, err := m.uc.GetJMXAttributes("broker", "", "")
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		attrs, err := uc.GetJMXAttributes("broker", "", "")
 		if err != nil {
 			if errors.Is(err, domain.ErrUnsupported) {
 				return brokerJMXAttrsMsg(nil)
 			}
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return brokerJMXAttrsMsg(attrs)
 	}
@@ -187,10 +196,14 @@ func (m *ArtemisAppModel) fetchArtemisJMXOps() tea.Cmd {
 	if targetType == "queue" {
 		return m.fetchQueueJMXOps(name, routingType)
 	}
+	uc := m.uc
 	return func() tea.Msg {
-		ops, err := m.uc.ListJMXOperations(targetType, name, routingType)
+		if uc == nil {
+			return artemisFetchErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		ops, err := uc.ListJMXOperations(targetType, name, routingType)
 		if err != nil {
-			return err
+			return artemisFetchErrMsg{err: err}
 		}
 		return artemisJMXOpsMsg{targetType: targetType, name: name, ops: ops}
 	}
@@ -546,4 +559,112 @@ func (m *ArtemisAppModel) renderArtemisJMXTargetBanner() string {
 		renderKind("address", "Address"),
 		renderKind("acceptor", "Acceptor"),
 		mutedSt.Render("([t] Type, [[/]] Item)"))
+}
+
+func formatJMXOperationSignature(op domain.JMXOperation) string {
+	if len(op.Args) == 0 {
+		return op.Name + "()"
+	}
+	argTypes := make([]string, len(op.Args))
+	for i, arg := range op.Args {
+		argTypes[i] = strings.TrimSpace(arg.Type)
+	}
+	return op.Name + "(" + strings.Join(argTypes, ",") + ")"
+}
+
+func isReadOnlyJMXOperation(opName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(opName))
+	return strings.HasPrefix(lower, "get") ||
+		strings.HasPrefix(lower, "list") ||
+		strings.HasPrefix(lower, "is") ||
+		strings.HasPrefix(lower, "count")
+}
+
+func convertJMXArg(raw, javaType string) (interface{}, error) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.TrimSpace(javaType) {
+	case "int", "java.lang.Integer":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("expected int, got %q", raw)
+		}
+		return v, nil
+	case "long", "java.lang.Long":
+		v, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected long, got %q", raw)
+		}
+		return v, nil
+	case "short", "java.lang.Short":
+		v, err := strconv.ParseInt(trimmed, 10, 16)
+		if err != nil {
+			return nil, fmt.Errorf("expected short, got %q", raw)
+		}
+		return int16(v), nil
+	case "byte", "java.lang.Byte":
+		v, err := strconv.ParseInt(trimmed, 10, 8)
+		if err != nil {
+			return nil, fmt.Errorf("expected byte, got %q", raw)
+		}
+		return int8(v), nil
+	case "boolean", "java.lang.Boolean":
+		v, err := strconv.ParseBool(strings.ToLower(trimmed))
+		if err != nil {
+			return nil, fmt.Errorf("expected boolean (true/false), got %q", raw)
+		}
+		return v, nil
+	case "double", "float", "java.lang.Double", "java.lang.Float":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected number, got %q", raw)
+		}
+		return v, nil
+	default:
+		return raw, nil
+	}
+}
+
+func shortJavaType(t string) string {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return "void"
+	}
+	if strings.HasPrefix(t, "[L") && strings.HasSuffix(t, ";") {
+		inner := t[2 : len(t)-1]
+		return shortJavaType(inner) + "[]"
+	}
+	if idx := strings.LastIndex(t, "."); idx >= 0 && idx < len(t)-1 {
+		return t[idx+1:]
+	}
+	return t
+}
+
+func (m *ArtemisAppModel) buildJMXOpsRows(ops []domain.JMXOperation) []table.Row {
+	rows := make([]table.Row, len(ops))
+	for i, op := range ops {
+		params := "()"
+		if len(op.Args) > 0 {
+			parts := make([]string, len(op.Args))
+			for j, a := range op.Args {
+				st := shortJavaType(a.Type)
+				if a.Name != "" {
+					parts[j] = st + " " + a.Name
+				} else {
+					parts[j] = st
+				}
+			}
+			params = "(" + strings.Join(parts, ", ") + ")"
+		}
+		desc := strings.TrimSpace(op.Desc)
+		if desc == "" {
+			desc = "-"
+		}
+		rows[i] = table.Row{
+			op.Name,
+			params,
+			shortJavaType(op.ReturnType),
+			desc,
+		}
+	}
+	return rows
 }

@@ -616,22 +616,32 @@ func TestTier1_F12_BrokerDiagnosticsDynamicMBeanTitle(t *testing.T) {
 
 // F13: Legacy View Cleanup
 func TestTier1_F13_LegacyViewCleanup(t *testing.T) {
-	// Verify that view_artemis.go source does not contain hardcoded ID="102" or Broker="0.0.0.0"
-	content, err := os.ReadFile("../../adapter/inbound/ui/view_artemis.go")
-	if err != nil {
-		content, err = os.ReadFile("adapter/inbound/ui/view_artemis.go")
+	// Verify that current Artemis UI source files contain zero legacy hardcoded ID="102" or broker="0.0.0.0"
+	targets := []string{
+		"adapter/inbound/ui/artemis_views.go",
+		"adapter/inbound/ui/artemis_parity_actions.go",
+		"adapter/inbound/ui/artemis_model.go",
 	}
-	if err != nil {
-		t.Logf("Notice: could not locate view_artemis.go for source inspection: %v", err)
-		return
+	checked := 0
+	for _, rel := range targets {
+		content, err := os.ReadFile("../../" + rel)
+		if err != nil {
+			content, err = os.ReadFile(rel)
+		}
+		if err != nil {
+			t.Fatalf("failed to read %s for legacy view cleanup check: %v", rel, err)
+		}
+		checked++
+		src := string(content)
+		if strings.Contains(src, `{"ID", "102"}`) {
+			t.Errorf("%s still contains hardcoded legacy ID 102", rel)
+		}
+		if strings.Contains(src, `broker="0.0.0.0"`) {
+			t.Errorf("%s still contains hardcoded legacy broker 0.0.0.0", rel)
+		}
 	}
-
-	src := string(content)
-	if strings.Contains(src, `{"ID", "102"}`) {
-		t.Logf("Notice: view_artemis.go contains hardcoded ID 102 (pending worker_m1 cleanup)")
-	}
-	if strings.Contains(src, `broker="0.0.0.0"`) {
-		t.Logf("Notice: view_artemis.go contains hardcoded broker 0.0.0.0 (pending worker_m1 cleanup)")
+	if checked != len(targets) {
+		t.Fatalf("expected to inspect %d files, inspected %d", len(targets), checked)
 	}
 }
 
@@ -825,14 +835,26 @@ func TestTier1_F20_OutboundResumeAddress(t *testing.T) {
 
 // F21: Domain & UseCase Port Additions (P1)
 func TestTier1_F21_DomainAndUseCasePortsP1(t *testing.T) {
-	// Verify P1 capability interfaces
-	var repo domain.QueueRepository
-	var uc usecase.UseCase
+	broker := NewMockArtemisBroker()
+	defer broker.Close()
 
-	_, repoPause := interface{}(repo).(QueuePauser)
-	_, ucPause := interface{}(uc).(QueuePauser)
+	cfg := config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: broker.URL}
+	client := activemq.NewArtemisJolokiaClient(cfg)
+	var repo domain.QueueRepository = client
+	uc := usecase.NewActiveMQUseCase(repo, nil, "utf-8")
 
-	t.Logf("P1 interface capabilities check: repoPause=%t, ucPause=%t", repoPause, ucPause)
+	if _, ok := interface{}(repo).(QueuePauser); !ok {
+		t.Fatalf("expected QueueRepository implementation to satisfy QueuePauser")
+	}
+	if _, ok := interface{}(uc).(QueuePauser); !ok {
+		t.Fatalf("expected UseCase implementation to satisfy QueuePauser")
+	}
+	if _, ok := interface{}(repo).(QueueCounterResetter); !ok {
+		t.Fatalf("expected QueueRepository implementation to satisfy QueueCounterResetter")
+	}
+	if _, ok := interface{}(uc).(AddressPauser); !ok {
+		t.Fatalf("expected UseCase implementation to satisfy AddressPauser")
+	}
 }
 
 // F22: TUI Pause/Resume Modal & Keybinding
@@ -846,12 +868,21 @@ func TestTier1_F22_TUIPauseResumeModalAndKeybinding(t *testing.T) {
 
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE"}})
+	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE", RoutingType: "ANYCAST"}})
 
-	// Press 'P' (or 'p')
+	// Press 'P' -> opens Pause confirmation modal
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("P")})
 	view := mod.(*ui.ArtemisAppModel).View()
-	t.Logf("Keybinding P response view length: %d", len(view))
+	if !strings.Contains(view, "Pause queue ORDER.QUEUE?") {
+		t.Fatalf("expected Pause confirmation modal for ORDER.QUEUE, got:\n%s", view)
+	}
+
+	// Confirm with 'y' -> executes PauseQueue against broker
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_ = runTeaCmd(mod, cmd)
+	if !broker.Queues["ORDER.QUEUE"].Paused {
+		t.Errorf("expected ORDER.QUEUE to be paused on broker after confirming modal")
+	}
 }
 
 // F23: TUI Reset Counter Modal & Keybinding
@@ -865,12 +896,22 @@ func TestTier1_F23_TUIResetCounterModalAndKeybinding(t *testing.T) {
 
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
 	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE"}})
+	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE", RoutingType: "ANYCAST"}})
 
-	// Press 'R'
+	// Press 'R' -> opens Reset Counter confirmation modal
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
 	view := mod.(*ui.ArtemisAppModel).View()
-	t.Logf("Keybinding R response view length: %d", len(view))
+	if !strings.Contains(view, "Reset message counter for queue ORDER.QUEUE?") {
+		t.Fatalf("expected Reset Counter confirmation modal for ORDER.QUEUE, got:\n%s", view)
+	}
+
+	// Confirm with 'y' -> resets counters on broker
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_ = runTeaCmd(mod, cmd)
+	q := broker.Queues["ORDER.QUEUE"]
+	if q.MessagesAcknowledged != 0 || q.MessagesExpired != 0 {
+		t.Errorf("expected ORDER.QUEUE counters reset to 0, got ack=%d exp=%d", q.MessagesAcknowledged, q.MessagesExpired)
+	}
 }
 
 // F24: TUI Queue Table [PAUSED] Tag
@@ -883,13 +924,12 @@ func TestTier1_F24_TUIQueueTablePausedTag(t *testing.T) {
 	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
 
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
-	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	// Provide a queue with Paused = true if field exists
-	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE"}})
+	mod, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	mod, _ = mod.Update([]domain.Queue{{Name: "ORDER.QUEUE", Address: "ORDER.QUEUE", RoutingType: "ANYCAST", Paused: true}})
 
 	view := mod.(*ui.ArtemisAppModel).View()
-	if !strings.Contains(view, "ORDER.QUEUE") {
-		t.Errorf("Queue list view should contain queue name:\n%s", view)
+	if !strings.Contains(view, "[PAUSED]") || !strings.Contains(view, "ORDER.QUEUE") {
+		t.Errorf("Queue list view should render [PAUSED] tag alongside ORDER.QUEUE:\n%s", view)
 	}
 }
 
@@ -983,13 +1023,26 @@ func TestTier1_F28_OutboundCloseConsumer(t *testing.T) {
 
 // F29: Domain & UseCase Ports Additions (P2)
 func TestTier1_F29_DomainAndUseCasePortsP2(t *testing.T) {
-	var repo domain.QueueRepository
-	var uc usecase.UseCase
+	broker := NewMockArtemisBroker()
+	defer broker.Close()
 
-	_, repoConn := interface{}(repo).(ConnectionCloser)
-	_, ucConn := interface{}(uc).(ConnectionCloser)
+	cfg := config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: broker.URL}
+	client := activemq.NewArtemisJolokiaClient(cfg)
+	var repo domain.QueueRepository = client
+	uc := usecase.NewActiveMQUseCase(repo, nil, "utf-8")
 
-	t.Logf("P2 interface capabilities check: repoConn=%t, ucConn=%t", repoConn, ucConn)
+	if _, ok := interface{}(repo).(ConnectionCloser); !ok {
+		t.Fatalf("expected QueueRepository implementation to satisfy ConnectionCloser")
+	}
+	if _, ok := interface{}(uc).(ConnectionCloser); !ok {
+		t.Fatalf("expected UseCase implementation to satisfy ConnectionCloser")
+	}
+	if _, ok := interface{}(repo).(ConsumerCloser); !ok {
+		t.Fatalf("expected QueueRepository implementation to satisfy ConsumerCloser")
+	}
+	if _, ok := interface{}(uc).(ConsumerCloser); !ok {
+		t.Fatalf("expected UseCase implementation to satisfy ConsumerCloser")
+	}
 }
 
 // F30: TUI Disconnect Confirmation Modal
@@ -1002,12 +1055,27 @@ func TestTier1_F30_TUIDisconnectConfirmationModal(t *testing.T) {
 	uc := usecase.NewActiveMQUseCase(client, nil, "utf-8")
 
 	m := ui.NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
-	mod, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	mod, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 
-	// Toggle connections subview if key 'n' is mapped
-	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	// Switch to Connections view ('n') and load connections from broker
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	mod = runTeaCmd(mod, cmd)
+
+	// Press 'x' on selected connection -> opens Disconnect confirmation modal
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	view := mod.(*ui.ArtemisAppModel).View()
-	t.Logf("Keybinding n view length: %d", len(view))
+	if !strings.Contains(view, "disconnect client") {
+		t.Fatalf("expected disconnect client confirmation modal, got:\n%s", view)
+	}
+
+	// Confirm with 'y' -> closes selected connection on broker
+	beforeCount := len(broker.Connections)
+	mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_ = runTeaCmd(mod, cmd)
+	if len(broker.Connections) != beforeCount-1 {
+		t.Errorf("expected connection count to drop from %d to %d after disconnect confirm, got %d",
+			beforeCount, beforeCount-1, len(broker.Connections))
+	}
 }
 
 // F31: E2E Test Suite & Adversarial Hardening

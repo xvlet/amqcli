@@ -59,6 +59,9 @@ func (m *ArtemisAppModel) handleOverlayKey(msg tea.KeyMsg, keyStr string) (tea.M
 	case artemisStateConfirmMultiDelete:
 		model, cmd := m.updateConfirmMultiDelete(msg)
 		return model, cmd, true
+	case artemisStateTimeDeletePopup:
+		model, cmd := m.updateTimeDeletePopup(msg)
+		return model, cmd, true
 	case artemisStateQueueInfo:
 		model, cmd := m.updateQueueInfo(msg)
 		return model, cmd, true
@@ -251,6 +254,9 @@ func (m *ArtemisAppModel) handleGlobalNavKey(keyStr string) (tea.Model, tea.Cmd,
 		}
 		m.setNotice("generating diagnostic snapshot")
 		return m, m.takeSnapshot(), true
+	case "W", "ctrl+s":
+		m.setNotice("generating diagnostic snapshot")
+		return m, m.takeFullSnapshot(), true
 	}
 	return m, nil, false
 }
@@ -355,12 +361,14 @@ func (m *ArtemisAppModel) handleGlobalEscKey() (tea.Model, tea.Cmd) {
 		if m.isFiltered {
 			m.isFiltered = false
 			m.filterKeyword = ""
+			m.resetMessageBrowseWindow()
 			m.updateMessageTableRows()
 			return m, m.fetchMessages()
 		}
 		m.currentState = artemisStateList
 		m.selectedQueue = ""
 		m.selectedMessages = make(map[string]bool)
+		m.resetMessageBrowseWindow()
 		return m, m.fetchQueues()
 	}
 	if m.currentState == artemisStateSessions && m.selectedConnectionID != "" {
@@ -427,6 +435,9 @@ func (m *ArtemisAppModel) refreshArtemisMainStateCmd() tea.Cmd {
 		return m.fetchSessions()
 	case artemisStateTopics:
 		return m.fetchTopics()
+	case artemisStateMessageList:
+		m.resetMessageBrowseWindow()
+		return tea.Batch(m.fetchMessages(), m.fetchQueues())
 	case artemisStateStatus:
 		cmds := []tea.Cmd{m.fetchBrokerStatus(), m.fetchAcceptors(), m.fetchBrokerStats()}
 		if m.topologyExpanded {
@@ -581,6 +592,7 @@ func (m *ArtemisAppModel) handleQueueListKey(msg tea.KeyMsg, keyStr string) (tea
 			m.selectedMessages = make(map[string]bool)
 			m.isFiltered = false
 			m.filterKeyword = ""
+			m.resetMessageBrowseWindow()
 			return m, m.fetchMessages()
 		}
 	case "c", "C", "S", "E", "Y", "M", "p", "P", "R", "d", "D":
@@ -595,7 +607,7 @@ func (m *ArtemisAppModel) handleQueueListKey(msg tea.KeyMsg, keyStr string) (tea
 
 func (m *ArtemisAppModel) handleQueueListWriteKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 	if m.readOnly {
-		m.err = fmt.Errorf("read-only mode is active")
+		m.setActionErr(fmt.Errorf("read-only mode is active"))
 		return m, nil, true
 	}
 	if keyStr == "c" || keyStr == "C" {
@@ -618,16 +630,19 @@ func (m *ArtemisAppModel) handleQueueListWriteKey(keyStr string) (tea.Model, tea
 	case "E":
 		m.selectedQueue = qName
 		m.auxReturnState = artemisStateList
+		m.popupReturnState = artemisStateList
 		m.currentState = artemisStateExpireMessages
 		m.popupForm = NewFormModel(fmt.Sprintf("Expire Messages in '%s'", m.selectedQueue), []string{"Filter (optional, blank = all)"})
 		return m, m.popupForm.Init(), true
 	case "Y":
 		m.selectedQueue = qName
+		m.popupReturnState = artemisStateList
 		m.currentState = artemisStateConfirmRetryAll
 		m.popupForm = NewFormModel(fmt.Sprintf("Retry ALL messages in '%s' back to original queues? (y/n)", m.selectedQueue), []string{})
 		return m, m.popupForm.Init(), true
 	case "M":
 		m.selectedQueue = qName
+		m.popupReturnState = artemisStateList
 		m.currentState = artemisStateConfirmMoveAll
 		m.popupForm = NewFormModel(fmt.Sprintf("Move ALL Messages from [%s]", m.selectedQueue), []string{"Destination Queue Name"})
 		return m, m.popupForm.Init(), true
@@ -666,15 +681,31 @@ func (m *ArtemisAppModel) handleQueueListWriteKey(keyStr string) (tea.Model, tea
 	return m, nil, false
 }
 
+func (m *ArtemisAppModel) selectedTopicNameAtCursor() (string, bool) {
+	if row := m.topicTable.SelectedRow(); len(row) > 0 && strings.TrimSpace(row[0]) != "" {
+		return strings.TrimSpace(row[0]), true
+	}
+	cursor := m.topicTable.Cursor()
+	if cursor < 0 && len(m.topics) > 0 {
+		cursor = 0
+	}
+	if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
+		return m.topics[cursor].Name, true
+	}
+	return "", false
+}
+
 func (m *ArtemisAppModel) handleTopicListKey(msg tea.KeyMsg, keyStr string) (tea.Model, tea.Cmd) {
 	switch keyStr {
+	case "/":
+		m.getTableFilter(artemisStateTopics).active = true
+		return m, nil
+	case "s":
+		m.cycleTableSort(artemisStateTopics)
+		return m, nil
 	case "enter", "p", "P":
-		cursor := m.topicTable.Cursor()
-		if cursor < 0 && len(m.topics) > 0 {
-			cursor = 0
-		}
-		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
-			topicName := m.topics[cursor].Name
+		if topicName, ok := m.selectedTopicNameAtCursor(); ok {
+			m.selectedTopic = topicName
 			m.currentState = artemisStateTopicDetail
 			if keyStr == "enter" {
 				m.topicDetailTab = 0
@@ -686,41 +717,36 @@ func (m *ArtemisAppModel) handleTopicListKey(msg tea.KeyMsg, keyStr string) (tea
 		}
 	case "c", "C", "alt+c":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		m.currentState = artemisStateCreateTopic
 		m.popupForm = NewFormModel("Create Topic", []string{"Topic Name"})
 		return m, m.popupForm.Init()
-	case "s", "S", "alt+s":
+	case "S", "alt+s":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
-		selectedTopic := ""
-		cursor := m.topicTable.Cursor()
-		if cursor < 0 && len(m.topics) > 0 {
-			cursor = 0
+		selectedTopic, ok := m.selectedTopicNameAtCursor()
+		if !ok || selectedTopic == "" {
+			m.setActionErr(fmt.Errorf("no topic selected to send message"))
+			return m, nil
 		}
-		if len(m.topics) > 0 && cursor >= 0 && cursor < len(m.topics) {
-			selectedTopic = m.topics[cursor].Name
-		}
+		m.sendTopicTarget = selectedTopic
 		m.currentState = artemisStateSendToTopic
 		m.popupForm = NewFormModel("Send Message to "+selectedTopic, []string{"CorrelationID", "TTL (seconds)", "Message Body"})
 		return m, m.popupForm.Init()
 	case "d", "D", "alt+d":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
-		cursor := m.topicTable.Cursor()
-		if cursor < 0 && len(m.topics) > 0 {
-			cursor = 0
-		}
-		if len(m.topics) == 0 || cursor < 0 || cursor >= len(m.topics) {
+		topicName, ok := m.selectedTopicNameAtCursor()
+		if !ok || topicName == "" {
 			return m, nil
 		}
-		m.confirmTarget = m.topics[cursor].Name
+		m.confirmTarget = topicName
 		m.currentState = artemisStateConfirmDeleteTopic
 		m.popupForm = NewFormModel(fmt.Sprintf("Delete Topic: %s\nType topic name to confirm", m.confirmTarget), []string{"Topic Name"})
 		return m, m.popupForm.Init()
@@ -757,11 +783,7 @@ func (m *ArtemisAppModel) handleAddressListKey(msg tea.KeyMsg, keyStr string) (t
 
 func (m *ArtemisAppModel) handleAddressListWriteKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 	if m.readOnly {
-		if keyStr == "S" {
-			m.setActionErr(fmt.Errorf("read-only mode is active"))
-		} else {
-			m.err = fmt.Errorf("read-only mode is active")
-		}
+		m.setActionErr(fmt.Errorf("read-only mode is active"))
 		return m, nil, true
 	}
 	switch keyStr {
@@ -866,7 +888,7 @@ func (m *ArtemisAppModel) handleConnectionsKey(msg tea.KeyMsg, keyStr string) (t
 		}
 	case "x", "X", "d", "D":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if connID, ok := m.selectedConnectionIDAtCursor(); ok {
@@ -898,7 +920,7 @@ func (m *ArtemisAppModel) handleConsumersKey(msg tea.KeyMsg, keyStr string) (tea
 		return m, nil
 	case "x", "X", "d", "D":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if row := m.allConsumersTable.SelectedRow(); len(row) > 0 {
@@ -966,7 +988,7 @@ func (m *ArtemisAppModel) handleSessionsKey(msg tea.KeyMsg, keyStr string) (tea.
 		}
 	case "d", "D", "x", "X":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if sess, ok := m.selectedSessionAtCursor(); ok {
@@ -1022,19 +1044,63 @@ func (m *ArtemisAppModel) handleMessageListKey(msg tea.KeyMsg, keyStr string) (t
 				return m, nil
 			}
 		}
-	case "d", "D", "c", "C", "m", "M", "Y", "E", "H":
+		return m, nil
+	case "d", "D", "c", "C", "m", "M", "Y", "E", "H", "p", "P":
 		if model, cmd, handled := m.handleMessageListWriteKey(keyStr); handled {
 			return model, cmd
 		}
 	}
 	var cmd tea.Cmd
 	m.msgTable, cmd = m.msgTable.Update(msg)
+	if loadMoreCmd := m.maybeLoadMoreMessages(); loadMoreCmd != nil {
+		return m, tea.Batch(cmd, loadMoreCmd)
+	}
 	return m, cmd
+}
+
+func (m *ArtemisAppModel) singleMessageActionCmd(msgID string, retry bool, returnToList bool) tea.Cmd {
+	queueName := m.selectedQueue
+	limit := m.currentMessageFetchLimit()
+	selector := m.currentBrowseSelector()
+	uc := m.uc
+	return func() tea.Msg {
+		if uc == nil {
+			return artemisActionErrMsg{err: fmt.Errorf("usecase not initialized")}
+		}
+		var err error
+		var notice string
+		if retry {
+			err = uc.RetryMessage(queueName, msgID)
+			notice = fmt.Sprintf("message '%s' retried", msgID)
+		} else {
+			err = uc.DeleteMessage(queueName, msgID)
+			notice = fmt.Sprintf("message '%s' deleted", msgID)
+		}
+		if err != nil {
+			return artemisActionErrMsg{err: err}
+		}
+		res := artemisMsgActionDoneMsg{
+			queue:        queueName,
+			notice:       notice,
+			returnToList: returnToList,
+		}
+		if msgs, browseErr := uc.BrowseQueueWithPagination(queueName, limit, selector); browseErr == nil {
+			res.msgs = msgs
+			res.hasMsgs = true
+		} else {
+			res.fetchErr = browseErr
+		}
+		if queues, qErr := uc.GetQueues(); qErr == nil && len(queues) > 0 {
+			res.queues = queues
+			res.hasQueues = true
+		}
+		return res
+	}
 }
 
 func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 	if m.readOnly {
-		m.err = fmt.Errorf("read-only mode is active")
+		m.setActionErr(fmt.Errorf("read-only mode is active"))
 		return m, nil, true
 	}
 	switch keyStr {
@@ -1055,12 +1121,7 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 			cursor := m.msgTable.Cursor()
 			if cursor >= 0 && cursor < len(dispMsgs) {
 				msgID := dispMsgs[cursor].MessageID
-				return m, func() tea.Msg {
-					if err := m.uc.DeleteMessage(m.selectedQueue, msgID); err != nil {
-						return err
-					}
-					return m.fetchMessages()()
-				}, true
+				return m, m.singleMessageActionCmd(msgID, false, false), true
 			}
 		}
 	case "c", "C", "m":
@@ -1068,7 +1129,9 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 		if row := m.msgTable.SelectedRow(); row != nil && len(dispMsgs) > 0 {
 			cursor := m.msgTable.Cursor()
 			if cursor >= 0 && cursor < len(dispMsgs) {
-				m.selectedMessage = &dispMsgs[cursor]
+				copied := dispMsgs[cursor]
+				m.selectedMessage = &copied
+				m.popupReturnState = artemisStateMessageList
 				if keyStr == "m" {
 					m.currentState = artemisStateMoveMessage
 					m.popupForm = NewFormModel("Move Message", []string{"Destination Queue Name"})
@@ -1081,12 +1144,14 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 		}
 	case "M":
 		if m.selectedQueue != "" {
+			m.popupReturnState = artemisStateMessageList
 			m.currentState = artemisStateConfirmMoveAll
 			m.popupForm = NewFormModel(fmt.Sprintf("Move ALL Messages from [%s]", m.selectedQueue), []string{"Destination Queue Name"})
 			return m, m.popupForm.Init(), true
 		}
 	case "Y":
 		if m.selectedQueue != "" {
+			m.popupReturnState = artemisStateMessageList
 			m.currentState = artemisStateConfirmRetryAll
 			m.popupForm = NewFormModel(fmt.Sprintf("Retry ALL messages in '%s' back to original queues? (y/n)", m.selectedQueue), []string{})
 			return m, m.popupForm.Init(), true
@@ -1094,6 +1159,7 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 	case "E":
 		if m.selectedQueue != "" {
 			m.auxReturnState = artemisStateMessageList
+			m.popupReturnState = artemisStateMessageList
 			m.currentState = artemisStateExpireMessages
 			m.popupForm = NewFormModel(fmt.Sprintf("Expire Messages in '%s'", m.selectedQueue), []string{"Filter (optional, blank = all)"})
 			return m, m.popupForm.Init(), true
@@ -1106,6 +1172,7 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 				copied := dispMsgs[cursor]
 				m.selectedMessage = &copied
 				m.auxReturnState = artemisStateMessageList
+				m.popupReturnState = artemisStateMessageList
 				m.currentState = artemisStateChangePriority
 				m.popupForm = NewFormModel(fmt.Sprintf("Change Priority for '%s'", copied.MessageID), []string{"New Priority (0-9)"})
 				if len(m.popupForm.inputs) > 0 {
@@ -1113,6 +1180,14 @@ func (m *ArtemisAppModel) handleMessageListWriteKey(keyStr string) (tea.Model, t
 				}
 				return m, m.popupForm.Init(), true
 			}
+		}
+	case "p", "P":
+		if m.selectedQueue != "" {
+			m.timeDeleteVal = "30"
+			m.timeDeleteUnit = "d"
+			m.timeDeleteFocus = 0
+			m.currentState = artemisStateTimeDeletePopup
+			return m, nil, true
 		}
 	}
 	return m, nil, false
@@ -1122,11 +1197,12 @@ func (m *ArtemisAppModel) handleMessageDetailKey(msg tea.KeyMsg, keyStr string) 
 	switch keyStr {
 	case "H":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if m.selectedMessage != nil {
 			m.auxReturnState = artemisStateMessageDetail
+			m.popupReturnState = artemisStateMessageDetail
 			m.currentState = artemisStateChangePriority
 			m.popupForm = NewFormModel(fmt.Sprintf("Change Priority for '%s'", m.selectedMessage.MessageID), []string{"New Priority (0-9)"})
 			if len(m.popupForm.inputs) > 0 {
@@ -1145,55 +1221,41 @@ func (m *ArtemisAppModel) handleMessageDetailKey(msg tea.KeyMsg, keyStr string) 
 		return m, nil
 	case "C":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if m.selectedMessage != nil {
+			m.popupReturnState = artemisStateMessageDetail
 			m.currentState = artemisStateCopyMessage
 			m.popupForm = NewFormModel("Copy Message", []string{"Destination Queue Name"})
 			return m, m.popupForm.Init()
 		}
 	case "d", "D":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if m.selectedMessage != nil {
-			msgID := m.selectedMessage.MessageID
-			return m, func() tea.Msg {
-				if err := m.uc.DeleteMessage(m.selectedQueue, msgID); err != nil {
-					return err
-				}
-				m.currentState = artemisStateMessageList
-				m.selectedMessage = nil
-				return m.fetchMessages()()
-			}
+			return m, m.singleMessageActionCmd(m.selectedMessage.MessageID, false, true)
 		}
 	case "m", "M":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if m.selectedMessage != nil {
+			m.popupReturnState = artemisStateMessageDetail
 			m.currentState = artemisStateMoveMessage
 			m.popupForm = NewFormModel("Move Message", []string{"Destination Queue Name"})
 			return m, m.popupForm.Init()
 		}
 	case "r", "R":
 		if m.readOnly {
-			m.err = fmt.Errorf("read-only mode is active")
+			m.setActionErr(fmt.Errorf("read-only mode is active"))
 			return m, nil
 		}
 		if m.selectedMessage != nil {
-			msgID := m.selectedMessage.MessageID
-			return m, func() tea.Msg {
-				if err := m.uc.RetryMessage(m.selectedQueue, msgID); err != nil {
-					return err
-				}
-				m.currentState = artemisStateMessageList
-				m.selectedMessage = nil
-				return m.fetchMessages()()
-			}
+			return m, m.singleMessageActionCmd(m.selectedMessage.MessageID, true, true)
 		}
 	}
 	var cmd tea.Cmd
