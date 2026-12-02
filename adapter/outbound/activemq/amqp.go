@@ -2,8 +2,10 @@ package activemq
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -13,7 +15,7 @@ import (
 	"github.com/Azure/go-amqp"
 )
 
-const amqpCloseTimeout = 5 * time.Second
+const defaultAmqpCloseTimeout = 5 * time.Second
 
 type AmqpClient struct {
 	url            string
@@ -22,7 +24,10 @@ type AmqpClient struct {
 	brokerType     string
 	sessionTimeout time.Duration
 	receiveTimeout time.Duration
+	closeTimeout   time.Duration
 	browseLimit    int
+	tlsConfig      *tls.Config
+	tlsErr         error
 }
 
 func NewAmqpClient(cfg config.ActiveMQConfig) *AmqpClient {
@@ -34,19 +39,31 @@ func NewAmqpClient(cfg config.ActiveMQConfig) *AmqpClient {
 	if recvTimeout <= 0 {
 		recvTimeout = 2 * time.Second
 	}
+	closeTimeout := cfg.Timeouts.AmqpClose
+	if closeTimeout <= 0 {
+		closeTimeout = defaultAmqpCloseTimeout
+	}
 	bLimit := cfg.Messaging.BrowseLimit
 	if bLimit <= 0 {
-		bLimit = 1000
+		bLimit = domain.DefaultBrowseLimit
 	}
+	amqpURL := strings.TrimSpace(cfg.Paths.AmqpURL)
+	if amqpURL == "" {
+		amqpURL = strings.TrimSpace(cfg.AmqpURL)
+	}
+	tlsCfg, tlsErr := buildTLSConfig(cfg.TLS)
 
 	return &AmqpClient{
-		url:            cfg.AmqpURL,
+		url:            amqpURL,
 		username:       cfg.Username,
 		password:       cfg.Password,
 		brokerType:     strings.ToLower(strings.TrimSpace(cfg.BrokerType)),
 		sessionTimeout: sessTimeout,
 		receiveTimeout: recvTimeout,
+		closeTimeout:   closeTimeout,
 		browseLimit:    bLimit,
+		tlsConfig:      tlsCfg,
+		tlsErr:         tlsErr,
 	}
 }
 
@@ -64,21 +81,68 @@ func (a *AmqpClient) buildConnOptions() *amqp.ConnOptions {
 	if a.username != "" || a.password != "" {
 		opts.SASLType = amqp.SASLTypePlain(a.username, a.password)
 	}
+	if a.tlsConfig != nil {
+		opts.TLSConfig = a.tlsConfig
+	}
 	return opts
 }
 
+func isAuthOrSecurityConnectErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"unauthorized", "authentication", "sasl",
+		"securityexception", "security exception", "security error", "security check",
+		"amq229031", "amq229032",
+		"forbidden", "access denied", "not authorized",
+		"bad credentials", "invalid username", "invalid password",
+		"login failed", "rejected",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *AmqpClient) connect(ctx context.Context) (*amqp.Conn, error) {
+	if a.tlsErr != nil {
+		return nil, a.tlsErr
+	}
 	conn, err := amqp.Dial(ctx, a.url, a.buildConnOptions())
 	if err != nil {
+		if isAuthOrSecurityConnectErr(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
 	}
 	return conn, nil
 }
 
-func closeAmqpWithTimeout(closeFn func(context.Context) error) {
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), amqpCloseTimeout)
+func (a *AmqpClient) closeWithTimeout(closeFn func(context.Context) error) {
+	timeout := a.closeTimeout
+	if timeout <= 0 {
+		timeout = defaultAmqpCloseTimeout
+	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), timeout)
 	defer closeCancel()
 	_ = closeFn(closeCtx)
+}
+
+func (a *AmqpClient) acceptMessageWithTimeout(receiver *amqp.Receiver, msg *amqp.Message) error {
+	timeout := a.receiveTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	acceptCtx, acceptCancel := context.WithTimeout(context.Background(), timeout)
+	defer acceptCancel()
+	return receiver.AcceptMessage(acceptCtx, msg)
 }
 
 func escapeSQLSelectorValue(v string) string {
@@ -241,14 +305,14 @@ func (a *AmqpClient) sendToTarget(name string, isTopic bool, correlationID strin
 	if err != nil {
 		return err
 	}
-	defer closeAmqpWithTimeout(session.Close)
+	defer a.closeWithTimeout(session.Close)
 
 	target, senderOpts := a.resolveTarget(name, isTopic)
 	sender, err := session.NewSender(ctx, target, senderOpts)
 	if err != nil {
 		return err
 	}
-	defer closeAmqpWithTimeout(sender.Close)
+	defer a.closeWithTimeout(sender.Close)
 
 	msg := buildAmqpMessage(correlationID, ttl, headers, body)
 	return sender.Send(ctx, msg, nil)
@@ -274,6 +338,50 @@ func (a *AmqpClient) BrowseQueue(queueName string) ([]domain.Message, error) {
 	return a.BrowseQueueWithPagination(queueName, a.browseLimit, "")
 }
 
+const (
+	amqpDefaultBrowseCredit int32 = 100
+	amqpMaxBrowseCredit     int32 = 200
+)
+
+func (a *AmqpClient) newBrowseReceiverOptions(limit int, selector string) *amqp.ReceiverOptions {
+	credit := amqpDefaultBrowseCredit
+	if limit > 0 {
+		if limit >= int(amqpMaxBrowseCredit) {
+			credit = amqpMaxBrowseCredit
+		} else {
+			// #nosec G115 -- limit is explicitly bounded to (0, amqpMaxBrowseCredit)
+			credit = int32(limit)
+		}
+	}
+	recvOpts := &amqp.ReceiverOptions{
+		SourceDistributionMode:    amqp.SourceDistributionModeCopy,
+		RequestedSenderSettleMode: amqp.SenderSettleModeSettled.Ptr(),
+		Credit:                    credit,
+	}
+	if a.isArtemis() {
+		recvOpts.SourceCapabilities = []string{"queue"}
+	}
+	if selector != "" {
+		recvOpts.Filters = []amqp.LinkFilter{
+			amqp.NewLinkFilter("apache.org:selector-filter:string", 0x0000468C00000004, selector),
+		}
+	}
+	return recvOpts
+}
+
+func (a *AmqpClient) newQueueReceiverOptions(selector string) *amqp.ReceiverOptions {
+	recvOpts := &amqp.ReceiverOptions{}
+	if a.isArtemis() {
+		recvOpts.SourceCapabilities = []string{"queue"}
+	}
+	if selector != "" {
+		recvOpts.Filters = []amqp.LinkFilter{
+			amqp.NewLinkFilter("apache.org:selector-filter:string", 0x0000468C00000004, selector),
+		}
+	}
+	return recvOpts
+}
+
 func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, selector string) ([]domain.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), a.sessionTimeout)
 	defer cancel()
@@ -288,28 +396,19 @@ func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, sele
 	if err != nil {
 		return nil, err
 	}
-	defer closeAmqpWithTimeout(session.Close)
+	defer a.closeWithTimeout(session.Close)
 
-	recvOpts := &amqp.ReceiverOptions{
-		SourceDistributionMode: amqp.SourceDistributionModeCopy,
-	}
-	if selector != "" {
-		recvOpts.Filters = []amqp.LinkFilter{
-			amqp.NewLinkFilter("apache.org:selector-filter:string", 0x0000468C00000004, selector),
-		}
-	}
-
-	receiver, err := session.NewReceiver(ctx, queueName, recvOpts)
+	receiver, err := session.NewReceiver(ctx, queueName, a.newBrowseReceiverOptions(limit, selector))
 	if err != nil {
 		return nil, fmt.Errorf("failed to attach AMQP browse receiver: %w", err)
 	}
-	defer closeAmqpWithTimeout(receiver.Close)
+	defer a.closeWithTimeout(receiver.Close)
 
 	var messages []domain.Message
 	count := 0
 
 	for limit <= 0 || count < limit {
-		msgCtx, msgCancel := context.WithTimeout(ctx, a.receiveTimeout)
+		msgCtx, msgCancel := context.WithTimeout(context.Background(), a.receiveTimeout)
 		msg, err := receiver.Receive(msgCtx, nil)
 		msgCancel()
 
@@ -319,6 +418,12 @@ func (a *AmqpClient) BrowseQueueWithPagination(queueName string, limit int, sele
 			}
 			return nil, fmt.Errorf("amqp browse receive error: %w", err)
 		}
+
+		// Settle copy-mode deliveries so unsettled brokers replenish link credit;
+		// go-amqp treats AcceptMessage as a no-op if the broker already pre-settled.
+		settleCtx, settleCancel := context.WithTimeout(context.Background(), a.receiveTimeout)
+		_ = receiver.AcceptMessage(settleCtx, msg)
+		settleCancel()
 
 		messages = append(messages, amqpMessageToDomain(msg))
 		count++
@@ -351,20 +456,13 @@ func (a *AmqpClient) DeleteMessagesBySelector(queueName string, selector string)
 	if err != nil {
 		return err
 	}
-	defer closeAmqpWithTimeout(session.Close)
+	defer a.closeWithTimeout(session.Close)
 
-	recvOpts := &amqp.ReceiverOptions{}
-	if selector != "" {
-		recvOpts.Filters = []amqp.LinkFilter{
-			amqp.NewLinkFilter("apache.org:selector-filter:string", 0x0000468C00000004, selector),
-		}
-	}
-
-	receiver, err := session.NewReceiver(ctx, queueName, recvOpts)
+	receiver, err := session.NewReceiver(ctx, queueName, a.newQueueReceiverOptions(selector))
 	if err != nil {
 		return fmt.Errorf("failed to attach AMQP receiver with selector filter: %w", err)
 	}
-	defer closeAmqpWithTimeout(receiver.Close)
+	defer a.closeWithTimeout(receiver.Close)
 
 	for {
 		msgCtx, msgCancel := context.WithTimeout(context.Background(), a.receiveTimeout)
@@ -378,7 +476,7 @@ func (a *AmqpClient) DeleteMessagesBySelector(queueName string, selector string)
 			return fmt.Errorf("amqp delete receive error: %w", rErr)
 		}
 
-		if err := receiver.AcceptMessage(context.Background(), msg); err != nil {
+		if err := a.acceptMessageWithTimeout(receiver, msg); err != nil {
 			return err
 		}
 	}
@@ -400,13 +498,17 @@ func (a *AmqpClient) ConsumeMessageDestructive(queueName string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	defer closeAmqpWithTimeout(session.Close)
+	defer a.closeWithTimeout(session.Close)
 
-	receiver, err := session.NewReceiver(ctx, queueName, nil)
+	var recvOpts *amqp.ReceiverOptions
+	if a.isArtemis() {
+		recvOpts = a.newQueueReceiverOptions("")
+	}
+	receiver, err := session.NewReceiver(ctx, queueName, recvOpts)
 	if err != nil {
 		return "", err
 	}
-	defer closeAmqpWithTimeout(receiver.Close)
+	defer a.closeWithTimeout(receiver.Close)
 
 	msgCtx, msgCancel := context.WithTimeout(ctx, a.receiveTimeout)
 	defer msgCancel()
@@ -416,7 +518,7 @@ func (a *AmqpClient) ConsumeMessageDestructive(queueName string) (string, error)
 		return "", err
 	}
 
-	if aErr := receiver.AcceptMessage(context.Background(), msg); aErr != nil {
+	if aErr := a.acceptMessageWithTimeout(receiver, msg); aErr != nil {
 		return "", aErr
 	}
 	return extractAmqpBody(msg), nil

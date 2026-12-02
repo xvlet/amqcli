@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -59,8 +60,8 @@ func parseArtemisConnectionCreationTime(raw interface{}) (int64, string) {
 }
 
 const (
-	artemisConnPageSize = 500
-	artemisConnMaxPages = 4 // cap at 2,000 connections to bound memory/latency
+	artemisConnPageSize = config.DefaultJmxPageSize
+	artemisConnMaxPages = config.DefaultJmxMaxPages
 )
 
 type artemisConnJSON struct {
@@ -149,10 +150,10 @@ func (a *ArtemisJolokiaClient) fetchArtemisConnectionPages(updateMeta bool) ([]d
 			Type:      "exec",
 			Mbean:     mbean,
 			Operation: "listConnections(java.lang.String,int,int)",
-			Arguments: []interface{}{"", page, artemisConnPageSize},
+			Arguments: []interface{}{"", page, a.effectivePageSize()},
 		}
 		resp, err := a.doRequest(listReq)
-		if err != nil && page == 1 && strings.Contains(mbean, "*") {
+		if err != nil && page == 1 && hasUnescapedJMXWildcard(mbean) {
 			if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 				mbean = concrete
 				listReq.Mbean = concrete
@@ -189,7 +190,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisConnectionPages(updateMeta bool) ([]d
 
 	totalCount := paged.Count
 	partialFailure := false
-	for page := 2; page <= artemisConnMaxPages && len(connections) < totalCount && len(paged.Data) > 0; page++ {
+	for page := 2; a.withinMaxPages(page) && len(connections) < totalCount && len(paged.Data) > 0; page++ {
 		nextResp, nextErr := execListPage(page)
 		if nextErr != nil {
 			partialFailure = true
@@ -426,10 +427,10 @@ func (a *ArtemisJolokiaClient) fetchArtemisSessionPages(connectionID string) ([]
 			Type:      "exec",
 			Mbean:     mbean,
 			Operation: "listSessions(java.lang.String,int,int)",
-			Arguments: []interface{}{"", page, artemisConnPageSize},
+			Arguments: []interface{}{"", page, a.effectivePageSize()},
 		}
 		resp, err := a.doRequest(listReq)
-		if err != nil && page == 1 && strings.Contains(mbean, "*") {
+		if err != nil && page == 1 && hasUnescapedJMXWildcard(mbean) {
 			if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 				mbean = concrete
 				listReq.Mbean = concrete
@@ -469,7 +470,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisSessionPages(connectionID string) ([]
 	}
 
 	totalCount := paged.Count
-	for page := 2; page <= artemisConnMaxPages && fetchedRaw < totalCount && len(paged.Data) > 0; page++ {
+	for page := 2; a.withinMaxPages(page) && fetchedRaw < totalCount && len(paged.Data) > 0; page++ {
 		nextResp, nextErr := execListPage(page)
 		if nextErr != nil {
 			break
@@ -668,10 +669,10 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumerPages() ([]domain.Consumer, b
 			Type:      "exec",
 			Mbean:     mbean,
 			Operation: "listConsumers(java.lang.String,int,int)",
-			Arguments: []interface{}{"", page, artemisConnPageSize},
+			Arguments: []interface{}{"", page, a.effectivePageSize()},
 		}
 		resp, err := a.doRequest(listReq)
-		if err != nil && page == 1 && strings.Contains(mbean, "*") {
+		if err != nil && page == 1 && hasUnescapedJMXWildcard(mbean) {
 			if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 				mbean = concrete
 				listReq.Mbean = concrete
@@ -707,7 +708,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumerPages() ([]domain.Consumer, b
 	}
 
 	totalCount := paged.Count
-	for page := 2; page <= artemisConnMaxPages && len(consumers) < totalCount && len(paged.Data) > 0; page++ {
+	for page := 2; a.withinMaxPages(page) && len(consumers) < totalCount && len(paged.Data) > 0; page++ {
 		nextResp, nextErr := execListPage(page)
 		if nextErr != nil {
 			break
@@ -861,10 +862,10 @@ func (a *ArtemisJolokiaClient) fetchArtemisProducerPages() ([]domain.Producer, b
 			Type:      "exec",
 			Mbean:     mbean,
 			Operation: "listProducers(java.lang.String,int,int)",
-			Arguments: []interface{}{"", page, artemisConnPageSize},
+			Arguments: []interface{}{"", page, a.effectivePageSize()},
 		}
 		resp, err := a.doRequest(listReq)
-		if err != nil && page == 1 && strings.Contains(mbean, "*") {
+		if err != nil && page == 1 && hasUnescapedJMXWildcard(mbean) {
 			if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 				mbean = concrete
 				listReq.Mbean = concrete
@@ -900,7 +901,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisProducerPages() ([]domain.Producer, b
 	}
 
 	totalCount := paged.Count
-	for page := 2; page <= artemisConnMaxPages && len(producers) < totalCount && len(paged.Data) > 0; page++ {
+	for page := 2; a.withinMaxPages(page) && len(producers) < totalCount && len(paged.Data) > 0; page++ {
 		nextResp, nextErr := execListPage(page)
 		if nextErr != nil {
 			break
@@ -1098,7 +1099,7 @@ func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
 
 	// Tier 2: Real Artemis compatibility - resolve sessionID (or connectionID) from GetAllConsumers
 	if consumers, listErr := a.GetAllConsumers(); listErr == nil {
-		if strings.Contains(mbean, "*") {
+		if hasUnescapedJMXWildcard(mbean) {
 			mbean = a.ensureConcreteServerControlMBean()
 			reqData.Mbean = mbean
 		}

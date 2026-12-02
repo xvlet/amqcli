@@ -2,10 +2,13 @@ package activemq
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xvlet/amqcli/config"
 )
 
 var (
@@ -63,26 +66,124 @@ func parseClientIDMetrics(clientID, connectionID string, allowConnFallback bool)
 }
 
 // buildJolokiaOrigin constructs the Origin header to satisfy Jolokia CORS policies,
-// normalizing 127.0.0.1 to localhost while preserving scheme and optional port.
+// normalizing 127.0.0.1 and ::1 to localhost while preserving scheme and optional port.
 // Empty or malformed/non-HTTP URLs fall back to the default "http://localhost:8161".
 func buildJolokiaOrigin(rawURL string) string {
-	origin := "http://localhost:8161"
-	if parts := strings.Split(rawURL, "/"); len(parts) >= 3 {
-		hostPort := parts[2]
-		scheme := parts[0]
-		if strings.HasPrefix(scheme, "http") {
-			if strings.HasPrefix(hostPort, "127.0.0.1") {
-				port := ""
-				if hp := strings.Split(hostPort, ":"); len(hp) > 1 {
-					port = ":" + hp[1]
-				}
-				origin = fmt.Sprintf("%s//localhost%s", scheme, port)
-			} else {
-				origin = fmt.Sprintf("%s//%s", scheme, hostPort)
-			}
-		}
+	return jolokiaOriginHeader(rawURL, "")
+}
+
+// jolokiaOriginHeader returns override when non-empty; otherwise derives the Origin
+// from rawURL via net/url, normalizing loopback IPs (127.0.0.1 / ::1) to localhost.
+func jolokiaOriginHeader(rawURL, override string) string {
+	if trimmed := strings.TrimSpace(override); trimmed != "" {
+		return trimmed
 	}
-	return origin
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "http://localhost:8161"
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if host == "127.0.0.1" || host == "::1" {
+		if port != "" {
+			return fmt.Sprintf("%s://localhost:%s", u.Scheme, port)
+		}
+		return fmt.Sprintf("%s://localhost", u.Scheme)
+	}
+	return fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+}
+
+// applyJolokiaQueryParams merges maxDepth, maxCollectionSize, and maxObjects into rawURL
+// without overwriting any explicit query parameters already present on the URL.
+func applyJolokiaQueryParams(rawURL string, maxDepth, maxCollectionSize, maxObjects int) string {
+	if maxDepth <= 0 {
+		maxDepth = 10
+	}
+	if maxCollectionSize <= 0 {
+		maxCollectionSize = 10000
+	}
+	if maxObjects <= 0 {
+		maxObjects = maxCollectionSize
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		if !strings.Contains(rawURL, "?") {
+			return fmt.Sprintf("%s?maxDepth=%d&maxCollectionSize=%d&maxObjects=%d", rawURL, maxDepth, maxCollectionSize, maxObjects)
+		}
+		return rawURL
+	}
+	q := u.Query()
+	if !q.Has("maxDepth") {
+		q.Set("maxDepth", strconv.Itoa(maxDepth))
+	}
+	if !q.Has("maxCollectionSize") {
+		q.Set("maxCollectionSize", strconv.Itoa(maxCollectionSize))
+	}
+	if !q.Has("maxObjects") {
+		q.Set("maxObjects", strconv.Itoa(maxObjects))
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// resolveJolokiaBaseURL constructs a default Jolokia endpoint URL honoring
+// cfg.Paths.JolokiaURL, cfg.JolokiaURL, cfg.TLS.Enabled, cfg.Ports.Web, and cfg.Paths.JolokiaPath.
+func resolveJolokiaBaseURL(cfg config.ActiveMQConfig, defaultPath string) string {
+	rawURL := strings.TrimSpace(cfg.Paths.JolokiaURL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(cfg.JolokiaURL)
+	}
+	if rawURL != "" {
+		return rawURL
+	}
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	webPort := strings.TrimSpace(cfg.Ports.Web)
+	if webPort == "" {
+		webPort = strings.TrimSpace(cfg.WebPort)
+	}
+	if webPort == "" {
+		webPort = "8161"
+	}
+	path := strings.TrimSpace(cfg.Paths.JolokiaPath)
+	if path == "" {
+		path = strings.TrimSpace(cfg.JolokiaPath)
+	}
+	if path == "" {
+		path = defaultPath
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	scheme := "http"
+	if cfg.TLS.Enabled {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s:%s%s", scheme, host, webPort, path)
+}
+
+func resolveJolokiaOriginOverride(cfg config.ActiveMQConfig) string {
+	if v := strings.TrimSpace(cfg.Paths.JolokiaOrigin); v != "" {
+		return v
+	}
+	return strings.TrimSpace(cfg.JolokiaOrigin)
+}
+
+func resolveJmxLimits(cfg config.JmxConfig) (int, int, int) {
+	maxDepth := cfg.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 10
+	}
+	maxCollectionSize := cfg.MaxCollectionSize
+	if maxCollectionSize <= 0 {
+		maxCollectionSize = 10000
+	}
+	maxObjects := cfg.MaxObjects
+	if maxObjects <= 0 {
+		maxObjects = maxCollectionSize
+	}
+	return maxDepth, maxCollectionSize, maxObjects
 }
 
 func parseMapString(m map[string]interface{}, key string) string {
@@ -93,4 +194,28 @@ func parseMapString(m map[string]interface{}, key string) string {
 		return v
 	}
 	return ""
+}
+
+func hasUnescapedJMXWildcard(mbean string) bool {
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(mbean); i++ {
+		ch := mbean[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inQuotes {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuotes = !inQuotes
+			continue
+		}
+		if ch == '*' || ch == '?' {
+			return true
+		}
+	}
+	return false
 }

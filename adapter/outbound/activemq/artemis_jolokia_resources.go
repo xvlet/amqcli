@@ -1091,7 +1091,7 @@ func (a *ArtemisJolokiaClient) WriteJMXAttribute(targetType, queueName, routingT
 	}
 
 	_, err = a.doRequest(reqData)
-	if err != nil && strings.Contains(mbean, "*") && (strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")) {
+	if err != nil && hasUnescapedJMXWildcard(mbean) && (strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 			reqData.Mbean = concrete
 			_, err = a.doRequest(reqData)

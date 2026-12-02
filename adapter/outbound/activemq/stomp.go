@@ -1,6 +1,7 @@
 package activemq
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"strconv"
@@ -14,7 +15,11 @@ import (
 	"github.com/go-stomp/stomp/v3/frame"
 )
 
-const defaultStompDialTimeout = 10 * time.Second
+const (
+	defaultStompDialTimeout = 10 * time.Second
+	defaultStompSendTimeout = 5 * time.Second
+	defaultStompHeartbeat   = 10 * time.Second
+)
 
 type StompClient struct {
 	url            string
@@ -22,13 +27,29 @@ type StompClient struct {
 	password       string
 	brokerType     string
 	dialTimeout    time.Duration
+	sendTimeout    time.Duration
+	heartbeat      time.Duration
 	receiveTimeout time.Duration
 	deleteTimeout  time.Duration
 	prefetchSize   int
 	browseLimit    int
+	tlsConfig      *tls.Config
+	tlsErr         error
 }
 
 func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
+	dialTimeout := cfg.Timeouts.StompDial
+	if dialTimeout <= 0 {
+		dialTimeout = defaultStompDialTimeout
+	}
+	sendTimeout := cfg.Timeouts.StompSend
+	if sendTimeout <= 0 {
+		sendTimeout = defaultStompSendTimeout
+	}
+	heartbeat := cfg.Timeouts.StompHeartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultStompHeartbeat
+	}
 	recvTimeout := cfg.Timeouts.StompReceive
 	if recvTimeout <= 0 {
 		recvTimeout = 2 * time.Second
@@ -43,19 +64,28 @@ func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
 	}
 	bLimit := cfg.Messaging.BrowseLimit
 	if bLimit <= 0 {
-		bLimit = 1000
+		bLimit = domain.DefaultBrowseLimit
 	}
+	stompURL := strings.TrimSpace(cfg.Paths.StompURL)
+	if stompURL == "" {
+		stompURL = strings.TrimSpace(cfg.StompURL)
+	}
+	tlsCfg, tlsErr := buildTLSConfig(cfg.TLS)
 
 	return &StompClient{
-		url:            cfg.StompURL,
+		url:            stompURL,
 		username:       cfg.Username,
 		password:       cfg.Password,
 		brokerType:     strings.ToLower(strings.TrimSpace(cfg.BrokerType)),
-		dialTimeout:    defaultStompDialTimeout,
+		dialTimeout:    dialTimeout,
+		sendTimeout:    sendTimeout,
+		heartbeat:      heartbeat,
 		receiveTimeout: recvTimeout,
 		deleteTimeout:  delTimeout,
 		prefetchSize:   prefetch,
 		browseLimit:    bLimit,
+		tlsConfig:      tlsCfg,
+		tlsErr:         tlsErr,
 	}
 }
 
@@ -89,15 +119,36 @@ func (s *StompClient) topicDestination(topicName string) string {
 }
 
 func (s *StompClient) connect() (*stomp.Conn, error) {
+	if s.tlsErr != nil {
+		return nil, s.tlsErr
+	}
 	dialTimeout := s.dialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = defaultStompDialTimeout
 	}
-	rawConn, err := net.DialTimeout("tcp", s.url, dialTimeout)
+	var (
+		rawConn net.Conn
+		err     error
+	)
+	if s.tlsConfig != nil {
+		dialer := &net.Dialer{Timeout: dialTimeout}
+		rawConn, err = tls.DialWithDialer(dialer, "tcp", s.url, s.tlsConfig)
+	} else {
+		rawConn, err = net.DialTimeout("tcp", s.url, dialTimeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
 	}
 	_ = rawConn.SetDeadline(time.Now().Add(dialTimeout))
+
+	heartbeat := s.heartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultStompHeartbeat
+	}
+	sendTimeout := s.sendTimeout
+	if sendTimeout <= 0 {
+		sendTimeout = defaultStompSendTimeout
+	}
 
 	var opts []func(*stomp.Conn) error
 	if s.username != "" || s.password != "" {
@@ -106,13 +157,16 @@ func (s *StompClient) connect() (*stomp.Conn, error) {
 	opts = append(opts,
 		stomp.ConnOpt.AcceptVersion(stomp.V12),
 		stomp.ConnOpt.Host(s.url),
-		stomp.ConnOpt.HeartBeat(10*time.Second, 10*time.Second),
-		stomp.ConnOpt.MsgSendTimeout(5*time.Second),
+		stomp.ConnOpt.HeartBeat(heartbeat, heartbeat),
+		stomp.ConnOpt.MsgSendTimeout(sendTimeout),
 	)
 
 	conn, err := stomp.Connect(rawConn, opts...)
 	if err != nil {
 		_ = rawConn.Close()
+		if isAuthOrSecurityConnectErr(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", domain.ErrProtocolConnect, err)
 	}
 	_ = rawConn.SetDeadline(time.Time{})
@@ -325,6 +379,9 @@ func (s *StompClient) DeleteMessagesBySelector(queueName string, selector string
 	defer func() { _ = conn.Disconnect() }()
 
 	var subOpts []func(*frame.Frame) error
+	if s.isArtemis() {
+		subOpts = append(subOpts, stomp.SubscribeOpt.Header("subscription-type", "ANYCAST"))
+	}
 	if selector != "" {
 		subOpts = append(subOpts, stomp.SubscribeOpt.Header("selector", selector))
 	}
@@ -370,7 +427,11 @@ func (s *StompClient) ConsumeMessageDestructive(queueName string) (string, error
 	}
 	defer func() { _ = conn.Disconnect() }()
 
-	sub, err := conn.Subscribe(s.queueDestination(queueName), stomp.AckClientIndividual)
+	var subOpts []func(*frame.Frame) error
+	if s.isArtemis() {
+		subOpts = append(subOpts, stomp.SubscribeOpt.Header("subscription-type", "ANYCAST"))
+	}
+	sub, err := conn.Subscribe(s.queueDestination(queueName), stomp.AckClientIndividual, subOpts...)
 	if err != nil {
 		return "", err
 	}

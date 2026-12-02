@@ -578,3 +578,73 @@ func TestJolokiaClient_GetAllProducers_DynamicAndStatic(t *testing.T) {
 		t.Errorf("ProducerCount = %d, want 1 (synced from matched dynamic producers)", qd.ProducerCount)
 	}
 }
+
+func TestJolokiaClient_GetTopicsAndDetail_MemoryAndStoreMetrics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JolokiaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(req.Mbean, "destinationType=Topic,destinationName=*"):
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Topic,destinationName=ORDERS.EVENTS": {
+						"Name": "ORDERS.EVENTS",
+						"ConsumerCount": 3,
+						"EnqueueCount": 120,
+						"DequeueCount": 95,
+						"MemoryPercentUsage": 24,
+						"MemoryUsageByteCount": 262144,
+						"MemoryLimit": 1048576,
+						"StoreMessageSize": 524288
+					}
+				}
+			}`))
+		case strings.Contains(req.Mbean, "destinationType=Topic,destinationName=ORDERS.EVENTS") && !strings.Contains(req.Mbean, "endpoint=Consumer"):
+			_, _ = w.Write([]byte(`{
+				"status": 200,
+				"value": {
+					"Name": "ORDERS.EVENTS",
+					"ConsumerCount": 3,
+					"EnqueueCount": 120,
+					"DequeueCount": 95,
+					"MemoryPercentUsage": 24,
+					"MemoryUsageByteCount": 262144,
+					"StoreMessageSize": 524288
+				}
+			}`))
+		case strings.Contains(req.Mbean, "endpoint=Consumer") || strings.Contains(req.Mbean, "endpoint=Producer") || strings.Contains(req.Mbean, "endpoint=dynamicProducer"):
+			_, _ = w.Write([]byte(`{"status": 404, "error_type": "javax.management.InstanceNotFoundException", "error": "not found"}`))
+		default:
+			_, _ = w.Write([]byte(`{"status": 200, "value": {"org.apache.activemq:type=Broker,brokerName=localhost": {"BrokerName": "localhost"}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewJolokiaClient(config.ActiveMQConfig{JolokiaURL: srv.URL})
+	client.setBrokerName("localhost")
+
+	topics, err := client.GetTopics()
+	if err != nil {
+		t.Fatalf("GetTopics failed: %v", err)
+	}
+	if len(topics) != 1 {
+		t.Fatalf("expected 1 topic, got %d", len(topics))
+	}
+	got := topics[0]
+	if got.Name != "ORDERS.EVENTS" || got.MemoryPercentUsage != 24 || got.MemoryUsageBytes != 262144 || got.MemoryLimit != 1048576 || got.StoreMessageSize != 524288 {
+		t.Errorf("unexpected topic metrics: %+v", got)
+	}
+
+	td, err := client.GetTopicDetail("ORDERS.EVENTS")
+	if err != nil {
+		t.Fatalf("GetTopicDetail failed: %v", err)
+	}
+	if td.MemoryPercentUsage != 24 || td.MemoryUsageBytes != 262144 || td.StoreMessageSize != 524288 {
+		t.Errorf("unexpected TopicDetail metrics: %+v", td)
+	}
+}

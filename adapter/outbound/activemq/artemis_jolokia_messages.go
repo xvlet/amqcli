@@ -129,6 +129,9 @@ func (a *ArtemisJolokiaClient) RemoveMessagesByFilter(queueName, filter string) 
 	if trimmedQueue == "" {
 		return 0, fmt.Errorf("queue name cannot be empty")
 	}
+	if strings.TrimSpace(filter) == "" {
+		return 0, fmt.Errorf("filter cannot be empty")
+	}
 
 	queueMBean, err := a.findQueueMBean(trimmedQueue)
 	if err != nil {
@@ -257,7 +260,7 @@ func (a *ArtemisJolokiaClient) resolveNumericMessageID(queueName, targetID strin
 		}
 	}
 
-	if msgs, err := a.BrowseQueueViaJolokia(queueName, 200, ""); err == nil {
+	if msgs, err := a.BrowseQueueViaJolokia(queueName, a.effectiveBrowseLimit(), ""); err == nil {
 		for _, m := range msgs {
 			if m.Headers["userID"] == targetID ||
 				m.Headers["JMSMessageID"] == targetID ||
@@ -747,7 +750,7 @@ func (a *ArtemisJolokiaClient) BrowseQueueViaJolokia(queueName string, limit int
 
 	pageSize := limit
 	if pageSize <= 0 {
-		pageSize = 200
+		pageSize = a.effectiveBrowseLimit()
 	}
 
 	attempts := []JolokiaRequest{

@@ -21,21 +21,29 @@ const artemisConnAddrCacheTTL = 5 * time.Second
 
 // ArtemisJolokiaClient implements domain.QueueRepository for Apache ActiveMQ Artemis (2.x / 3.x)
 type ArtemisJolokiaClient struct {
-	urlMu           sync.RWMutex
-	url             string
-	username        string
-	password        string
-	brokerNameMu    sync.RWMutex
-	brokerName      string
-	connMetaMu      sync.RWMutex
-	connTotal       int
-	connTrunc       bool
-	connWarning     string
-	connMetaKnown   bool
-	connAddrCacheMu sync.RWMutex
-	connAddrCache   map[string]string
-	connAddrCacheAt time.Time
-	client          *http.Client
+	urlMu             sync.RWMutex
+	url               string
+	originOverride    string
+	maxDepth          int
+	maxCollectionSize int
+	maxObjects        int
+	pageSize          int
+	maxPages          int
+	maxPagesSet       bool
+	browseLimit       int
+	username          string
+	password          string
+	brokerNameMu      sync.RWMutex
+	brokerName        string
+	connMetaMu        sync.RWMutex
+	connTotal         int
+	connTrunc         bool
+	connWarning       string
+	connMetaKnown     bool
+	connAddrCacheMu   sync.RWMutex
+	connAddrCache     map[string]string
+	connAddrCacheAt   time.Time
+	client            *http.Client
 }
 
 var (
@@ -120,47 +128,63 @@ func (a *ArtemisJolokiaClient) setBrokerName(name string) {
 }
 
 func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
-	url := cfg.JolokiaURL
-	if url == "" {
-		host := cfg.Host
-		if host == "" {
-			host = "127.0.0.1"
-		}
-		webPort := cfg.WebPort
-		if webPort == "" {
-			webPort = "8161"
-		}
-		// Default Artemis Jolokia path in Hawtio
-		url = fmt.Sprintf("http://%s:%s/console/jolokia", host, webPort)
-	}
-
-	maxDepth := cfg.Jmx.MaxDepth
-	if maxDepth <= 0 {
-		maxDepth = 10
-	}
-	maxCollectionSize := cfg.Jmx.MaxCollectionSize
-	if maxCollectionSize <= 0 {
-		maxCollectionSize = 10000
-	}
-
-	if !strings.Contains(url, "?") {
-		url += fmt.Sprintf("?maxDepth=%d&maxCollectionSize=%d&maxObjects=%d", maxDepth, maxCollectionSize, maxCollectionSize)
-	}
+	rawURL := resolveJolokiaBaseURL(cfg, "/console/jolokia")
+	maxDepth, maxCollectionSize, maxObjects := resolveJmxLimits(cfg.Jmx)
+	rawURL = applyJolokiaQueryParams(rawURL, maxDepth, maxCollectionSize, maxObjects)
 
 	timeout := cfg.Timeouts.Jolokia
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	pageSize := cfg.Jmx.PageSize
+	if pageSize <= 0 {
+		pageSize = config.DefaultJmxPageSize
+	}
+	browseLimit := cfg.Messaging.BrowseLimit
+	if browseLimit <= 0 {
+		browseLimit = domain.DefaultBrowseLimit
+	}
+	tlsCfg, _ := buildTLSConfig(cfg.TLS)
 
 	return &ArtemisJolokiaClient{
-		url:        url,
-		username:   cfg.Username,
-		password:   cfg.Password,
-		brokerName: "",
-		client: &http.Client{
-			Timeout: timeout,
-		},
+		url:               rawURL,
+		originOverride:    resolveJolokiaOriginOverride(cfg),
+		maxDepth:          maxDepth,
+		maxCollectionSize: maxCollectionSize,
+		maxObjects:        maxObjects,
+		pageSize:          pageSize,
+		maxPages:          cfg.Jmx.EffectiveMaxPages(),
+		maxPagesSet:       true,
+		browseLimit:       browseLimit,
+		username:          cfg.Username,
+		password:          cfg.Password,
+		brokerName:        "",
+		client:            newHTTPClient(timeout, tlsCfg),
 	}
+}
+
+func (a *ArtemisJolokiaClient) effectivePageSize() int {
+	if a.pageSize > 0 {
+		return a.pageSize
+	}
+	return config.DefaultJmxPageSize
+}
+
+func (a *ArtemisJolokiaClient) withinMaxPages(page int) bool {
+	if !a.maxPagesSet {
+		return page <= config.DefaultJmxMaxPages
+	}
+	if a.maxPages <= 0 {
+		return true
+	}
+	return page <= a.maxPages
+}
+
+func (a *ArtemisJolokiaClient) effectiveBrowseLimit() int {
+	if a.browseLimit > 0 {
+		return a.browseLimit
+	}
+	return domain.DefaultBrowseLimit
 }
 
 // GetURL returns the active Jolokia URL.
@@ -171,12 +195,10 @@ func (a *ArtemisJolokiaClient) GetURL() string {
 }
 
 // SetURL sets or updates the Jolokia URL and resets cached broker/connection state.
-func (a *ArtemisJolokiaClient) SetURL(url string) {
-	if !strings.Contains(url, "?") {
-		url += "?maxDepth=10&maxCollectionSize=10000&maxObjects=10000"
-	}
+func (a *ArtemisJolokiaClient) SetURL(rawURL string) {
+	rawURL = applyJolokiaQueryParams(rawURL, a.maxDepth, a.maxCollectionSize, a.maxObjects)
 	a.urlMu.Lock()
-	a.url = url
+	a.url = rawURL
 	a.urlMu.Unlock()
 
 	a.setBrokerName("")
@@ -196,7 +218,7 @@ func (a *ArtemisJolokiaClient) SetURL(url string) {
 
 // buildOrigin constructs the Origin header to satisfy Artemis Jolokia CORS policies.
 func (a *ArtemisJolokiaClient) buildOrigin() string {
-	return buildJolokiaOrigin(a.GetURL())
+	return jolokiaOriginHeader(a.GetURL(), a.originOverride)
 }
 
 func (a *ArtemisJolokiaClient) setRequestHeaders(req *http.Request) {
@@ -436,8 +458,9 @@ func (a *ArtemisJolokiaClient) GetBrokerStatus() (domain.BrokerStatus, error) {
 	}
 
 	respBytes, err := a.doRequest(reqData)
-	if err != nil && strings.Contains(mbean, "*") {
+	if err != nil && hasUnescapedJMXWildcard(mbean) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
+			mbean = concrete
 			reqData.Mbean = concrete
 			respBytes, err = a.doRequest(reqData)
 		}
@@ -450,7 +473,7 @@ func (a *ArtemisJolokiaClient) GetBrokerStatus() (domain.BrokerStatus, error) {
 	if err != nil {
 		return domain.BrokerStatus{}, err
 	}
-	if len(attrs) == 0 && strings.Contains(mbean, "*") {
+	if len(attrs) == 0 && hasUnescapedJMXWildcard(mbean) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 			reqData.Mbean = concrete
 			if fallbackBytes, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
@@ -960,6 +983,8 @@ func (a *ArtemisJolokiaClient) resolveJMXTargetMBean(targetType, queueName, rout
 	return "", fmt.Errorf("unsupported JMX target type %q (expected \"broker\", \"queue\", \"address\", or \"acceptor\")", targetType)
 }
 
+// hasUnescapedJMXWildcard reports whether mbean contains an unescaped JMX
+// wildcard ('*' or '?'), ignoring backslash-escaped characters inside quotes.
 func (a *ArtemisJolokiaClient) resolveConcreteServerControlMBean() (string, error) {
 	reqData := JolokiaRequest{
 		Type:      "read",
@@ -982,7 +1007,7 @@ func (a *ArtemisJolokiaClient) resolveConcreteServerControlMBean() (string, erro
 	}
 	sort.Strings(keys)
 	for _, mbean := range keys {
-		if strings.Contains(mbean, "component=") {
+		if a.extractProperty(mbean, "broker") == "" || a.extractProperty(mbean, "component") != "" {
 			continue
 		}
 		a.extractBrokerName(mbean)
@@ -996,7 +1021,7 @@ func (a *ArtemisJolokiaClient) resolveConcreteServerControlMBean() (string, erro
 // Falls back to the wildcard MBean if resolution fails so minimal mock servers still work.
 func (a *ArtemisJolokiaClient) ensureConcreteServerControlMBean() string {
 	mbean := a.getServerControlMBean()
-	if !strings.Contains(mbean, "*") {
+	if !hasUnescapedJMXWildcard(mbean) {
 		return mbean
 	}
 	if concrete, err := a.resolveConcreteServerControlMBean(); err == nil && concrete != "" {
@@ -1019,7 +1044,7 @@ func (a *ArtemisJolokiaClient) ListJMXOperations(targetType, queueName, routingT
 	}
 
 	respBytes, err := a.doRequest(reqData)
-	if err != nil && isBroker && strings.Contains(mbean, "*") {
+	if err != nil && isBroker && hasUnescapedJMXWildcard(mbean) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 			mbean = concrete
 			reqData.Path = jolokiaEscapeListPath(concrete)
@@ -1031,7 +1056,7 @@ func (a *ArtemisJolokiaClient) ListJMXOperations(targetType, queueName, routingT
 	}
 
 	ops, parseErr := parseJMXOperationsResponse(respBytes)
-	if (parseErr != nil || len(ops) == 0) && isBroker && strings.Contains(mbean, "*") {
+	if (parseErr != nil || len(ops) == 0) && isBroker && hasUnescapedJMXWildcard(mbean) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 			reqData.Path = jolokiaEscapeListPath(concrete)
 			if retryBytes, retryErr := a.doRequest(reqData); retryErr == nil {
@@ -1062,7 +1087,7 @@ func (a *ArtemisJolokiaClient) ExecuteJMXOperation(targetType, queueName, routin
 	}
 
 	respBytes, err := a.doRequest(reqData)
-	if err != nil && strings.Contains(mbean, "*") && (strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")) {
+	if err != nil && hasUnescapedJMXWildcard(mbean) && (strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
 			reqData.Mbean = concrete
 			respBytes, err = a.doRequest(reqData)
@@ -1088,7 +1113,7 @@ func (a *ArtemisJolokiaClient) GetJMXAttributes(targetType, name, routingType st
 		return nil, err
 	}
 	isBroker := strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")
-	if isBroker && strings.Contains(mbean, "*") {
+	if isBroker && hasUnescapedJMXWildcard(mbean) {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" {
 			mbean = concrete
 		}
@@ -1131,7 +1156,7 @@ func parseJolokiaReadAttrMap(respBytes []byte, requestedMBean string) (map[strin
 	if len(result.Value) == 0 {
 		return map[string]interface{}{}, nil
 	}
-	if !strings.Contains(requestedMBean, "*") {
+	if !hasUnescapedJMXWildcard(requestedMBean) {
 		if len(result.Value) == 1 {
 			if nested, ok := result.Value[requestedMBean].(map[string]interface{}); ok {
 				return nested, nil
@@ -1144,15 +1169,22 @@ func parseJolokiaReadAttrMap(respBytes []byte, requestedMBean string) (map[strin
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	isObjectNameKey := func(k string) bool {
+		return strings.Contains(k, ":") && strings.Contains(k, "=")
+	}
 	for _, k := range keys {
-		if !strings.Contains(k, "component=") {
+		if isObjectNameKey(k) && !strings.Contains(k, "component=") {
 			if m, ok := result.Value[k].(map[string]interface{}); ok {
 				return m, nil
 			}
 		}
 	}
-	if m, ok := result.Value[keys[0]].(map[string]interface{}); ok {
-		return m, nil
+	for _, k := range keys {
+		if isObjectNameKey(k) {
+			if m, ok := result.Value[k].(map[string]interface{}); ok {
+				return m, nil
+			}
+		}
 	}
 	return result.Value, nil
 }

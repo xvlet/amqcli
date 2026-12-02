@@ -786,3 +786,44 @@ func TestArtemisJolokia_MapBrowseMessage_AMQPPropertiesCorrelationID(t *testing.
 		t.Errorf("top-level correlationId = %q, want top-corr-2", topLevel.CorrelationID)
 	}
 }
+
+func TestArtemisJolokia_CrosscheckHardening(t *testing.T) {
+	// 1. RemoveMessagesByFilter rejects blank/whitespace filter to prevent accidental queue purge.
+	c := NewArtemisJolokiaClient(config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: "http://127.0.0.1:1/jolokia"})
+	if _, err := c.RemoveMessagesByFilter("Q1", "   "); err == nil {
+		t.Errorf("RemoveMessagesByFilter with blank filter must return error")
+	}
+
+	// 2. hasUnescapedJMXWildcard distinguishes escaped \* inside quotes from true wildcards.
+	if !hasUnescapedJMXWildcard("org.apache.activemq.artemis:broker=*") {
+		t.Errorf("expected true for unescaped broker=*")
+	}
+	if hasUnescapedJMXWildcard(`org.apache.activemq.artemis:broker="my\*broker",queue="q\*1"`) {
+		t.Errorf("expected false for JMX-escaped \\* inside quotes")
+	}
+	if !hasUnescapedJMXWildcard(`org.apache.activemq.artemis:broker="my\\*"`) {
+		t.Errorf("expected true for unescaped * after escaped backslash")
+	}
+
+	// 3. parseJolokiaReadAttrMap does not unwrap Parameters on a concrete MBean with escaped \*.
+	escapedMBean := `org.apache.activemq.artemis:broker="b1",component=acceptors,name="acc\*1"`
+	rawResp := []byte(`{"status":200,"value":{"Name":"acc*1","Started":true,"Parameters":{"host":"0.0.0.0"}}}`)
+	attrs, err := parseJolokiaReadAttrMap(rawResp, escapedMBean)
+	if err != nil {
+		t.Fatalf("parseJolokiaReadAttrMap failed: %v", err)
+	}
+	if attrs["Name"] != "acc*1" || attrs["Started"] != true {
+		t.Errorf("expected direct MBean attrs, got %+v", attrs)
+	}
+
+	// 4. resolveConcreteServerControlMBean rejects single-MBean attribute maps (no broker= ObjectName key).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":200,"value":{"Version":"2.55.0"}}`))
+	}))
+	defer srv.Close()
+	c2 := NewArtemisJolokiaClient(config.ActiveMQConfig{BrokerType: "artemis", JolokiaURL: srv.URL})
+	if mbean, err := c2.resolveConcreteServerControlMBean(); err == nil {
+		t.Errorf("expected error when response has no broker= ObjectName, got %q", mbean)
+	}
+}

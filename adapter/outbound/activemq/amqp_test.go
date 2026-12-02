@@ -1,6 +1,7 @@
 package activemq
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -261,5 +262,47 @@ func TestFactory_DetectQueueRepository_PortsWebPrecedence(t *testing.T) {
 	}
 	if detected != "artemis" || repo == nil {
 		t.Fatalf("expected artemis detection, got (%v, %q)", repo, detected)
+	}
+}
+
+func TestAmqpClient_ReceiverOptionsAndAuthErrClassification(t *testing.T) {
+	artClient := NewAmqpClient(config.ActiveMQConfig{AmqpURL: "amqp://127.0.0.1:5672"})
+	artClient.SetBrokerType("artemis")
+
+	browseOpts := artClient.newBrowseReceiverOptions(50, "color='red'")
+	if browseOpts.Credit != 50 {
+		t.Errorf("browse Credit = %d, want 50", browseOpts.Credit)
+	}
+	if browseOpts.RequestedSenderSettleMode == nil || *browseOpts.RequestedSenderSettleMode != amqp.SenderSettleModeSettled {
+		t.Errorf("expected RequestedSenderSettleMode=Settled, got %v", browseOpts.RequestedSenderSettleMode)
+	}
+	if len(browseOpts.SourceCapabilities) != 1 || browseOpts.SourceCapabilities[0] != "queue" {
+		t.Errorf("expected Artemis SourceCapabilities=[queue], got %v", browseOpts.SourceCapabilities)
+	}
+	if len(browseOpts.Filters) != 1 {
+		t.Errorf("expected 1 selector filter, got %d", len(browseOpts.Filters))
+	}
+
+	cappedOpts := artClient.newBrowseReceiverOptions(1000, "")
+	if cappedOpts.Credit != amqpMaxBrowseCredit {
+		t.Errorf("browse Credit cap = %d, want %d", cappedOpts.Credit, amqpMaxBrowseCredit)
+	}
+
+	delOpts := artClient.newQueueReceiverOptions("")
+	if len(delOpts.SourceCapabilities) != 1 || delOpts.SourceCapabilities[0] != "queue" {
+		t.Errorf("expected Artemis queue receiver SourceCapabilities=[queue], got %v", delOpts.SourceCapabilities)
+	}
+
+	classicClient := NewAmqpClient(config.ActiveMQConfig{AmqpURL: "amqp://127.0.0.1:5672"})
+	classicClient.SetBrokerType("classic")
+	if len(classicClient.newBrowseReceiverOptions(10, "").SourceCapabilities) != 0 {
+		t.Errorf("Classic browse receiver should not set Artemis SourceCapabilities")
+	}
+
+	if !isAuthOrSecurityConnectErr(fmt.Errorf("SASL authentication failed: unauthorized")) {
+		t.Errorf("expected SASL auth failure to be classified as auth/security error")
+	}
+	if isAuthOrSecurityConnectErr(fmt.Errorf("dial tcp 127.0.0.1:5672: connect: connection refused")) {
+		t.Errorf("expected dial refused NOT to be classified as auth/security error")
 	}
 }

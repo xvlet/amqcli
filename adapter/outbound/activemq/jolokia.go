@@ -17,13 +17,14 @@ import (
 )
 
 type JolokiaClient struct {
-	url          string
-	username     string
-	password     string
-	brokerNameMu sync.RWMutex
-	resolveMu    sync.Mutex
-	brokerName   string
-	client       *http.Client
+	url            string
+	originOverride string
+	username       string
+	password       string
+	brokerNameMu   sync.RWMutex
+	resolveMu      sync.Mutex
+	brokerName     string
+	client         *http.Client
 }
 
 func (j *JolokiaClient) getBrokerName() string {
@@ -128,45 +129,23 @@ func (j *JolokiaClient) resolveBrokerName() (string, error) {
 }
 
 func NewJolokiaClient(cfg config.ActiveMQConfig) *JolokiaClient {
-	jolokiaURL := cfg.JolokiaURL
-	if jolokiaURL == "" {
-		host := cfg.Host
-		if host == "" {
-			host = "127.0.0.1"
-		}
-		webPort := cfg.WebPort
-		if webPort == "" {
-			webPort = "8161"
-		}
-		jolokiaURL = fmt.Sprintf("http://%s:%s/api/jolokia", host, webPort)
-	}
-
-	maxDepth := cfg.Jmx.MaxDepth
-	if maxDepth <= 0 {
-		maxDepth = 10
-	}
-	maxCollectionSize := cfg.Jmx.MaxCollectionSize
-	if maxCollectionSize <= 0 {
-		maxCollectionSize = 10000
-	}
-
-	if !strings.Contains(jolokiaURL, "?") {
-		jolokiaURL += fmt.Sprintf("?maxDepth=%d&maxCollectionSize=%d&maxObjects=%d", maxDepth, maxCollectionSize, maxCollectionSize)
-	}
+	jolokiaURL := resolveJolokiaBaseURL(cfg, "/api/jolokia")
+	maxDepth, maxCollectionSize, maxObjects := resolveJmxLimits(cfg.Jmx)
+	jolokiaURL = applyJolokiaQueryParams(jolokiaURL, maxDepth, maxCollectionSize, maxObjects)
 
 	timeout := cfg.Timeouts.Jolokia
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	tlsCfg, _ := buildTLSConfig(cfg.TLS)
 
 	return &JolokiaClient{
-		url:        jolokiaURL,
-		username:   cfg.Username,
-		password:   cfg.Password,
-		brokerName: "",
-		client: &http.Client{
-			Timeout: timeout,
-		},
+		url:            jolokiaURL,
+		originOverride: resolveJolokiaOriginOverride(cfg),
+		username:       cfg.Username,
+		password:       cfg.Password,
+		brokerName:     "",
+		client:         newHTTPClient(timeout, tlsCfg),
 	}
 }
 
@@ -185,7 +164,7 @@ var _ domain.QueueRepository = (*JolokiaClient)(nil)
 
 func (j *JolokiaClient) setCommonHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", buildJolokiaOrigin(j.url))
+	req.Header.Set("Origin", jolokiaOriginHeader(j.url, j.originOverride))
 
 	if j.username != "" && j.password != "" {
 		req.SetBasicAuth(j.username, j.password)
@@ -709,10 +688,14 @@ func (j *JolokiaClient) GetTopics() ([]domain.Topic, error) {
 
 	var result struct {
 		Value map[string]struct {
-			EnqueueCount  int64  `json:"EnqueueCount"`
-			DequeueCount  int64  `json:"DequeueCount"`
-			ConsumerCount int64  `json:"ConsumerCount"`
-			Name          string `json:"Name"`
+			EnqueueCount         int64  `json:"EnqueueCount"`
+			DequeueCount         int64  `json:"DequeueCount"`
+			ConsumerCount        int64  `json:"ConsumerCount"`
+			MemoryPercentUsage   int    `json:"MemoryPercentUsage"`
+			MemoryUsageByteCount int64  `json:"MemoryUsageByteCount"`
+			MemoryLimit          int64  `json:"MemoryLimit"`
+			StoreMessageSize     int64  `json:"StoreMessageSize"`
+			Name                 string `json:"Name"`
 		} `json:"value"`
 	}
 
@@ -729,10 +712,14 @@ func (j *JolokiaClient) GetTopics() ([]domain.Topic, error) {
 
 		if name != "" {
 			topics = append(topics, domain.Topic{
-				Name:          name,
-				EnqueueCount:  v.EnqueueCount,
-				DequeueCount:  v.DequeueCount,
-				ConsumerCount: v.ConsumerCount,
+				Name:               name,
+				EnqueueCount:       v.EnqueueCount,
+				DequeueCount:       v.DequeueCount,
+				ConsumerCount:      v.ConsumerCount,
+				MemoryPercentUsage: v.MemoryPercentUsage,
+				MemoryUsageBytes:   v.MemoryUsageByteCount,
+				MemoryLimit:        v.MemoryLimit,
+				StoreMessageSize:   v.StoreMessageSize,
 			})
 		}
 	}
@@ -1243,6 +1230,15 @@ func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error)
 	}
 	if v, ok := result.Value["DequeueCount"].(float64); ok {
 		td.DequeueCount = int64(v)
+	}
+	if v, ok := result.Value["MemoryUsageByteCount"].(float64); ok {
+		td.MemoryUsageBytes = int64(v)
+	}
+	if v, ok := result.Value["MemoryPercentUsage"].(float64); ok {
+		td.MemoryPercentUsage = int(v)
+	}
+	if v, ok := result.Value["StoreMessageSize"].(float64); ok {
+		td.StoreMessageSize = int64(v)
 	}
 
 	// Fetch Subscribers for this Topic
