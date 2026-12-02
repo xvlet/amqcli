@@ -39,6 +39,7 @@ type liveEnv struct {
 	queue domain.QueueRepository
 	jol   *activemq.ArtemisJolokiaClient
 	msg   *activemq.StompClient
+	amqp  *activemq.AmqpClient
 	uc    usecase.UseCase
 	seq   int64
 }
@@ -67,16 +68,39 @@ func newLiveEnv(t *testing.T) *liveEnv {
 	if mq.Username == "" || mq.Password == "" {
 		t.Fatalf("environment 'dev' credentials not populated by LoadConfigForEnv")
 	}
-	t.Logf("target host=%s stomp=%s web=%s broker_type=%s", mq.Host, mq.StompURL, mq.Ports.Web, mq.BrokerType)
+	if v := strings.TrimSpace(os.Getenv("AMQCLI_LIVE_WEB_PORT")); v != "" {
+		mq.Ports.Web = v
+		mq.WebPort = v
+		mq.JolokiaURL = fmt.Sprintf("http://%s:%s/console/jolokia", mq.Host, v)
+		mq.Paths.JolokiaURL = mq.JolokiaURL
+	}
+	if v := strings.TrimSpace(os.Getenv("AMQCLI_LIVE_JOLOKIA_URL")); v != "" {
+		mq.JolokiaURL = v
+		mq.Paths.JolokiaURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("AMQCLI_LIVE_STOMP_PORT")); v != "" {
+		mq.Ports.Stomp = v
+		mq.StompURL = fmt.Sprintf("%s:%s", mq.Host, v)
+		mq.Paths.StompURL = mq.StompURL
+	}
+	if v := strings.TrimSpace(os.Getenv("AMQCLI_LIVE_AMQP_PORT")); v != "" {
+		mq.Ports.Amqp = v
+		mq.AmqpURL = fmt.Sprintf("amqp://%s:%s", mq.Host, v)
+		mq.Paths.AmqpURL = mq.AmqpURL
+	}
+	t.Logf("target host=%s stomp=%s amqp=%s web=%s broker_type=%s", mq.Host, mq.StompURL, mq.AmqpURL, mq.Ports.Web, mq.BrokerType)
 
 	jol := activemq.NewArtemisJolokiaClient(mq)
 	msg := activemq.NewStompClient(mq)
+	msg.SetBrokerType("artemis")
+	amqpClient := activemq.NewAmqpClient(mq)
+	amqpClient.SetBrokerType("artemis")
 	qr, err := activemq.NewQueueRepository(mq)
 	if err != nil {
 		t.Fatalf("NewQueueRepository: %v", err)
 	}
 	return &liveEnv{
-		cfg: mq, queue: qr, jol: jol, msg: msg,
+		cfg: mq, queue: qr, jol: jol, msg: msg, amqp: amqpClient,
 		uc: usecase.NewActiveMQUseCase(qr, msg, "utf-8", mq.Messaging.TempQueuePrefix),
 	}
 }
@@ -181,15 +205,19 @@ func TestArtemisLiveSmoke(t *testing.T) {
 		if err != nil {
 			t.Errorf("GetAcceptors: %v", err)
 		}
+		expectedStompPort := e.cfg.Ports.Stomp
+		if expectedStompPort == "" {
+			expectedStompPort = "6161"
+		}
 		found := false
 		for _, a := range accs {
 			t.Logf("acceptor name=%s scheme=%s port=%s started=%v", a.Name, a.Scheme, a.Port, a.Started)
-			if a.Port == "6161" {
+			if a.Port == expectedStompPort {
 				found = true
 			}
 		}
 		if !found {
-			t.Errorf("STOMP acceptor on 6161 not reported")
+			t.Errorf("STOMP acceptor on %s not reported", expectedStompPort)
 		}
 	})
 
@@ -421,7 +449,7 @@ func TestArtemisLiveSmoke(t *testing.T) {
 			t.Fatalf("stomp.Dial: %v", err)
 		}
 		defer func() { _ = conn.Disconnect() }()
-		if _, err := conn.Subscribe("/queue/"+qSess, stomp.AckAuto); err != nil {
+		if _, err := conn.Subscribe(qSess, stomp.AckAuto, stomp.SubscribeOpt.Header("subscription-type", "ANYCAST")); err != nil {
 			t.Fatalf("Subscribe: %v", err)
 		}
 
@@ -727,6 +755,42 @@ func TestArtemisLiveSmoke(t *testing.T) {
 
 	t.Run("L15_AcceptorAddressBrokerJMXParity", func(t *testing.T) {
 		runL15AcceptorAddressBrokerJMXParity(t, e)
+	})
+
+	t.Run("L16_AMQP10ArtemisParity", func(t *testing.T) {
+		runL16AMQP10ArtemisParity(t, e)
+	})
+
+	t.Run("L17_JolokiaOnlyAndStompBrowseBypass", func(t *testing.T) {
+		runL17JolokiaOnlyAndStompBrowseBypass(t, e)
+	})
+
+	t.Run("L18_GetFullMessageBodyLive", func(t *testing.T) {
+		runL18GetFullMessageBodyLive(t, e)
+	})
+
+	t.Run("L19_ColdStartConcreteExec", func(t *testing.T) {
+		runL19ColdStartConcreteExec(t, e)
+	})
+
+	t.Run("L20_ObjectNameQuotingAndSpecialChars", func(t *testing.T) {
+		runL20ObjectNameQuotingAndSpecialChars(t, e)
+	})
+
+	t.Run("L21_BrokerCPUBytesMessageFilterAndClients", func(t *testing.T) {
+		runL21BrokerCPUBytesMessageFilterAndClients(t, e)
+	})
+
+	t.Run("L22_ArtemisTUIMainViewsAndJMXLive", func(t *testing.T) {
+		runL22ArtemisTUIMainViewsAndJMXLive(t, e)
+	})
+
+	t.Run("L23_MessageListInfiniteScrollFilterAndTimeDelete", func(t *testing.T) {
+		runL23MessageListInfiniteScrollFilterAndTimeDelete(t, e)
+	})
+
+	t.Run("L24_LiveSnapshotsAndReadOnlyEnforcement", func(t *testing.T) {
+		runL24LiveSnapshotsAndReadOnlyEnforcement(t, e)
 	})
 
 	t.Run("L99_PreexistingResourcesUntouched", func(t *testing.T) {
