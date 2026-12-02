@@ -124,75 +124,139 @@ func (a *ArtemisJolokiaClient) GetQueues() ([]domain.Queue, error) {
 	}
 
 	sort.Slice(queues, func(i, j int) bool {
-		// DLQ to the top if present
-		if strings.EqualFold(queues[i].Name, "DLQ") || strings.EqualFold(queues[i].Name, "ActiveMQ.DLQ") {
-			return true
+		// DLQ to the top if present (strict weak ordering)
+		isDLQi := strings.EqualFold(queues[i].Name, "DLQ") || strings.EqualFold(queues[i].Name, "ActiveMQ.DLQ")
+		isDLQj := strings.EqualFold(queues[j].Name, "DLQ") || strings.EqualFold(queues[j].Name, "ActiveMQ.DLQ")
+		if isDLQi != isDLQj {
+			return isDLQi
 		}
-		if strings.EqualFold(queues[j].Name, "DLQ") || strings.EqualFold(queues[j].Name, "ActiveMQ.DLQ") {
-			return false
+		li, lj := strings.ToLower(queues[i].Name), strings.ToLower(queues[j].Name)
+		if li != lj {
+			return li < lj
 		}
-		return strings.ToLower(queues[i].Name) < strings.ToLower(queues[j].Name)
+		return queues[i].Name < queues[j].Name
 	})
 
 	return queues, nil
 }
 
-func (a *ArtemisJolokiaClient) GetTopics() ([]domain.Topic, error) {
-	// In Artemis, topics are multicast queues or addresses with multicast routing
-	reqData := JolokiaRequest{
+func supportsRoutingType(routingTypes []string, target string) bool {
+	for _, rt := range routingTypes {
+		if strings.EqualFold(strings.TrimSpace(rt), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *ArtemisJolokiaClient) aggregateMulticastQueueMetrics(topicsByName map[string]*domain.Topic) {
+	qReq := JolokiaRequest{
 		Type:  "read",
 		Mbean: "org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=\"multicast\",queue=*",
 	}
-
-	respBytes, err := a.doRequest(reqData)
-	if err != nil {
-		if isArtemisMBeanNotFound(err) {
-			return []domain.Topic{}, nil
-		}
-		return nil, err
+	qBytes, qErr := a.doRequest(qReq)
+	if qErr != nil || len(qBytes) == 0 {
+		return
 	}
-
-	var result struct {
+	var qRes struct {
 		Value map[string]map[string]interface{} `json:"value"`
 	}
-
-	if err := json.Unmarshal(respBytes, &result); err != nil {
-		return nil, err
+	if unmarshalErr := json.Unmarshal(qBytes, &qRes); unmarshalErr != nil {
+		return
 	}
-
-	var topics []domain.Topic
-	for mbeanKey, props := range result.Value {
+	for mbeanKey, props := range qRes.Value {
+		a.extractBrokerName(mbeanKey)
 		name := ""
 		if v, ok := props["Address"].(string); ok && v != "" {
+			name = v
+		} else if v := a.extractProperty(mbeanKey, "address"); v != "" {
 			name = v
 		} else if v, ok := props["Name"].(string); ok && v != "" {
 			name = v
 		} else {
-			name = a.extractProperty(mbeanKey, "address")
-			if name == "" {
-				name = a.extractProperty(mbeanKey, "queue")
-			}
+			name = a.extractProperty(mbeanKey, "queue")
 		}
+		if name == "" {
+			continue
+		}
+		t, exists := topicsByName[name]
+		if !exists {
+			t = &domain.Topic{Name: name}
+			topicsByName[name] = t
+		}
+		if v, ok := props["MessagesAdded"]; ok {
+			t.EnqueueCount += parseValInt64(v)
+		}
+		if v, ok := props["MessagesAcknowledged"]; ok {
+			t.DequeueCount += parseValInt64(v)
+		}
+		if v, ok := props["ConsumerCount"]; ok {
+			t.ConsumerCount += parseValInt64(v)
+		}
+	}
+}
 
-		if name != "" {
-			t := domain.Topic{
-				Name: name,
+func (a *ArtemisJolokiaClient) GetTopics() ([]domain.Topic, error) {
+	// 1. Query all addresses and retain those supporting MULTICAST routing so
+	// 0-subscriber topics are included and N-subscriber topics are deduplicated by address.
+	addrReq := JolokiaRequest{
+		Type:  "read",
+		Mbean: "org.apache.activemq.artemis:broker=*,component=addresses,address=*",
+	}
+	addrBytes, err := a.doRequest(addrReq)
+	if err != nil {
+		if !isArtemisMBeanNotFound(err) {
+			return nil, err
+		}
+		addrBytes = nil
+	}
+
+	topicsByName := make(map[string]*domain.Topic)
+	if len(addrBytes) > 0 {
+		var addrRes struct {
+			Value map[string]map[string]interface{} `json:"value"`
+		}
+		if unmarshalErr := json.Unmarshal(addrBytes, &addrRes); unmarshalErr != nil {
+			return nil, unmarshalErr
+		}
+		for mbeanKey, props := range addrRes.Value {
+			if a.extractProperty(mbeanKey, "subcomponent") != "" {
+				continue
 			}
-			if v, ok := props["MessagesAdded"]; ok {
-				t.EnqueueCount = parseValInt64(v)
+			a.extractBrokerName(mbeanKey)
+			if !supportsRoutingType(parseArtemisRoutingTypes(props), "MULTICAST") {
+				continue
 			}
-			if v, ok := props["MessagesAcknowledged"]; ok {
-				t.DequeueCount = parseValInt64(v)
+			addrName := ""
+			if v, ok := props["Address"].(string); ok && v != "" {
+				addrName = v
+			} else if v, ok := props["Name"].(string); ok && v != "" {
+				addrName = v
+			} else {
+				addrName = a.extractProperty(mbeanKey, "address")
 			}
-			if v, ok := props["ConsumerCount"]; ok {
-				t.ConsumerCount = parseValInt64(v)
+			if addrName != "" {
+				if _, exists := topicsByName[addrName]; !exists {
+					topicsByName[addrName] = &domain.Topic{Name: addrName}
+				}
 			}
-			topics = append(topics, t)
 		}
 	}
 
+	// 2. Aggregate multicast subscriber queue metrics across each topic address.
+	a.aggregateMulticastQueueMetrics(topicsByName)
+
+	topics := make([]domain.Topic, 0, len(topicsByName))
+	for _, t := range topicsByName {
+		topics = append(topics, *t)
+	}
+
 	sort.Slice(topics, func(i, j int) bool {
-		return strings.ToLower(topics[i].Name) < strings.ToLower(topics[j].Name)
+		li, lj := strings.ToLower(topics[i].Name), strings.ToLower(topics[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return topics[i].Name < topics[j].Name
 	})
 
 	return topics, nil
@@ -376,8 +440,8 @@ func (a *ArtemisJolokiaClient) populateQueueDetailMetrics(mbeanKey string, props
 	if v, ok := props["MessagesKilled"]; ok {
 		qd.MessagesKilled = parseValInt64(v)
 	}
-	if v, ok := props["ID"]; ok {
-		qd.ID = fmt.Sprintf("%v", v)
+	if v, ok := props["ID"]; ok && v != nil {
+		qd.ID = formatJolokiaID(v)
 	}
 	if v, ok := props["Paused"]; ok {
 		qd.Paused = parseValBool(v)
@@ -493,16 +557,17 @@ func (a *ArtemisJolokiaClient) populateQueueDetailConsumers(name, specificMBean 
 					ConnectionID         string      `json:"connectionID"`
 					SessionID            string      `json:"sessionID"`
 					MessagesAcknowledged int64       `json:"messagesAcknowledged"`
-					CreationTime         int64       `json:"creationTime"`
+					CreationTime         interface{} `json:"creationTime"`
 				}
-				if err := json.Unmarshal([]byte(cResult.Value), &rawCons); err == nil {
+				if err := decodeJSONWithUseNumber([]byte(cResult.Value), &rawCons); err == nil {
 					for _, rc := range rawCons {
-						cID := fmt.Sprintf("%v", rc.ConsumerID)
+						cID := formatJolokiaID(rc.ConsumerID)
 						remoteAddr := connMap[rc.ConnectionID]
 
+						ctMs, _ := parseArtemisConnectionCreationTime(rc.CreationTime)
 						uptime := ""
-						if rc.CreationTime > 0 {
-							dur := time.Since(time.UnixMilli(rc.CreationTime))
+						if ctMs > 0 {
+							dur := time.Since(time.UnixMilli(ctMs))
 							if dur > 0 {
 								uptime = formatDuration(dur)
 							}
@@ -518,9 +583,10 @@ func (a *ArtemisJolokiaClient) populateQueueDetailConsumers(name, specificMBean 
 							ConnectionID:    rc.ConnectionID,
 							SessionID:       rc.SessionID,
 							DestinationName: name,
+							Address:         qd.Address,
 							RemoteAddress:   remoteAddr,
 							Dequeues:        rc.MessagesAcknowledged,
-							CreationTime:    rc.CreationTime,
+							CreationTime:    ctMs,
 							PID:             pid,
 							Uptime:          uptime,
 						})
@@ -544,23 +610,33 @@ func (a *ArtemisJolokiaClient) populateQueueDetailConsumers(name, specificMBean 
 }
 
 func (a *ArtemisJolokiaClient) populateQueueDetailProducers(name string, qd *domain.QueueDetail) {
+	target := qd.Address
+	if target == "" {
+		target = qd.Name
+	}
+	if target == "" {
+		target = name
+	}
 	// Populate Producers for this Queue (best-effort enrichment)
 	if allProds, err := a.GetAllProducers(); err == nil {
 		for _, p := range allProds {
-			if p.DestinationName == name || strings.EqualFold(p.DestinationName, name) {
+			if p.DestinationName == target || strings.EqualFold(p.DestinationName, target) {
 				qd.Producers = append(qd.Producers, p)
 			}
 		}
 	}
+	qd.ProducerCount = int64(len(qd.Producers))
 }
 
 func (a *ArtemisJolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail, error) {
 	// Query specific queue MBean using wildcard address to support any address binding
-	var patterns []string
-	if !strings.Contains(name, "\"") {
-		patterns = append(patterns, fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=\"%s\"", name))
+	quotedName := quoteJMXValue(name)
+	patterns := []string{
+		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", quotedName),
 	}
-	patterns = append(patterns, fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", name))
+	if !needsJMXQuoting(name) {
+		patterns = append(patterns, fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", name))
+	}
 
 	var result struct {
 		Value map[string]map[string]interface{} `json:"value"`
@@ -577,7 +653,7 @@ func (a *ArtemisJolokiaClient) GetQueueDetail(name string) (*domain.QueueDetail,
 			continue
 		}
 		result.Value = nil
-		if err := json.Unmarshal(respBytes, &result); err != nil {
+		if err := decodeJSONWithUseNumber(respBytes, &result); err != nil {
 			return nil, err
 		}
 		if len(result.Value) > 0 {
@@ -636,7 +712,13 @@ func (a *ArtemisJolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail,
 
 	if allConsumers, err := a.GetAllConsumers(); err == nil {
 		for _, c := range allConsumers {
-			if c.DestinationName == name || strings.EqualFold(c.DestinationName, name) {
+			matchedSub := false
+			if c.Address != "" {
+				matchedSub = c.Address == name || strings.EqualFold(c.Address, name)
+			} else {
+				matchedSub = c.DestinationName == name || strings.EqualFold(c.DestinationName, name)
+			}
+			if matchedSub {
 				td.Subscribers = append(td.Subscribers, c)
 			}
 		}
@@ -684,7 +766,7 @@ func (a *ArtemisJolokiaClient) CreateQueueWithOptions(opts domain.CreateQueueOpt
 		maxConsumers = -1
 	}
 
-	mbean := a.getServerControlMBean()
+	mbean := a.ensureConcreteServerControlMBean()
 
 	// 1st priority: Artemis 2.x standard createQueue(java.lang.String) with JSON config payload
 	payload := map[string]interface{}{
@@ -724,12 +806,12 @@ func (a *ArtemisJolokiaClient) CreateQueueWithOptions(opts domain.CreateQueueOpt
 		return nil
 	}
 
-	// 3rd priority: legacy 3-arg and 2-arg createQueue overloads
+	// 3rd priority: legacy 3-arg createQueue(address, name, filter) and 2-arg overloads
 	req3 := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
 		Operation: "createQueue(java.lang.String,java.lang.String,java.lang.String)",
-		Arguments: []interface{}{address, name, routingType},
+		Arguments: []interface{}{address, name, opts.Filter},
 	}
 	if _, err3 := a.doRequest(req3); err3 == nil {
 		return nil
@@ -778,7 +860,7 @@ func (a *ArtemisJolokiaClient) CreateAddress(name, routingTypes string) error {
 
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
+		Mbean:     a.ensureConcreteServerControlMBean(),
 		Operation: "createAddress(java.lang.String,java.lang.String)",
 		Arguments: []interface{}{trimmedName, strings.Join(normalized, ",")},
 	}
@@ -793,7 +875,7 @@ func (a *ArtemisJolokiaClient) DeleteAddress(name string, force bool) error {
 		return fmt.Errorf("address name cannot be empty")
 	}
 
-	mbean := a.getServerControlMBean()
+	mbean := a.ensureConcreteServerControlMBean()
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -819,10 +901,11 @@ func (a *ArtemisJolokiaClient) DeleteAddress(name string, force bool) error {
 }
 
 func (a *ArtemisJolokiaClient) DeleteQueue(name string) error {
+	mbean := a.ensureConcreteServerControlMBean()
 	// In Artemis: destroyQueue(java.lang.String,boolean) or destroyQueue(java.lang.String)
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
+		Mbean:     mbean,
 		Operation: "destroyQueue(java.lang.String,boolean)",
 		Arguments: []interface{}{name, true},
 	}
@@ -842,20 +925,30 @@ func (a *ArtemisJolokiaClient) DeleteQueue(name string) error {
 }
 
 func (a *ArtemisJolokiaClient) CreateTopic(name string) error {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return fmt.Errorf("topic name cannot be empty")
+	}
+
+	mbean := a.ensureConcreteServerControlMBean()
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
+		Mbean:     mbean,
 		Operation: "createAddress(java.lang.String,java.lang.String)",
-		Arguments: []interface{}{name, "MULTICAST"},
+		Arguments: []interface{}{trimmedName, "MULTICAST"},
 	}
 
 	_, err := a.doRequest(reqData)
 	if err != nil {
-		// Fallback for createQueue with MULTICAST routing
-		reqData.Operation = "createQueue(java.lang.String,java.lang.String,java.lang.String)"
-		reqData.Arguments = []interface{}{name, name, "MULTICAST"}
-		_, err2 := a.doRequest(reqData)
-		if err2 == nil {
+		// Fallback: create a MULTICAST queue with auto-created address via CreateQueueWithOptions
+		if err2 := a.CreateQueueWithOptions(domain.CreateQueueOptions{
+			Address:           trimmedName,
+			Name:              trimmedName,
+			RoutingType:       "MULTICAST",
+			Durable:           true,
+			MaxConsumers:      -1,
+			AutoCreateAddress: true,
+		}); err2 == nil {
 			return nil
 		}
 		return err
@@ -864,25 +957,38 @@ func (a *ArtemisJolokiaClient) CreateTopic(name string) error {
 }
 
 func (a *ArtemisJolokiaClient) DeleteTopic(name string) error {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return fmt.Errorf("topic name cannot be empty")
+	}
+
+	mbean := a.ensureConcreteServerControlMBean()
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
-		Operation: "deleteAddress(java.lang.String)",
-		Arguments: []interface{}{name},
+		Mbean:     mbean,
+		Operation: "deleteAddress(java.lang.String,boolean)",
+		Arguments: []interface{}{trimmedName, true},
 	}
 
 	_, err := a.doRequest(reqData)
-	if err != nil {
-		// Fallback: destroyQueue
-		reqData.Operation = "destroyQueue(java.lang.String,boolean)"
-		reqData.Arguments = []interface{}{name, true}
-		_, err2 := a.doRequest(reqData)
-		if err2 == nil {
-			return nil
-		}
-		return err
+	if err == nil {
+		return nil
 	}
-	return nil
+
+	// Fallback 1: 1-arg deleteAddress(java.lang.String)
+	reqData.Operation = "deleteAddress(java.lang.String)"
+	reqData.Arguments = []interface{}{trimmedName}
+	if _, err2 := a.doRequest(reqData); err2 == nil {
+		return nil
+	}
+
+	// Fallback 2: destroyQueue(java.lang.String,boolean)
+	reqData.Operation = "destroyQueue(java.lang.String,boolean)"
+	reqData.Arguments = []interface{}{trimmedName, true}
+	if _, err3 := a.doRequest(reqData); err3 == nil {
+		return nil
+	}
+	return err
 }
 
 func (a *ArtemisJolokiaClient) PauseQueue(queueName, routingType string) error {

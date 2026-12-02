@@ -245,6 +245,72 @@ func (j *JolokiaClient) ResetQueueMessageCounter(queueName, _ string) error {
 	return err
 }
 
+func (j *JolokiaClient) doMultiAttrRead(mbean string, attributes []string) ([]byte, error) {
+	b, err := json.Marshal(jolokiaMultiAttrRequest{
+		Type:      "read",
+		Mbean:     mbean,
+		Attribute: attributes,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	j.setCommonHeaders(req)
+
+	// #nosec G704 -- URL sourced from config file, not user input
+	resp, err := j.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var baseResp struct {
+		Status    int    `json:"status"`
+		Error     string `json:"error"`
+		ErrorType string `json:"error_type"`
+	}
+	if jsonErr := json.Unmarshal(respBytes, &baseResp); jsonErr == nil {
+		if baseResp.Status != http.StatusOK && baseResp.Status != 0 {
+			errDetail := baseResp.Error
+			if baseResp.ErrorType != "" && !strings.Contains(errDetail, baseResp.ErrorType) {
+				if errDetail != "" {
+					errDetail = baseResp.ErrorType + ": " + errDetail
+				} else {
+					errDetail = baseResp.ErrorType
+				}
+			}
+			return nil, fmt.Errorf("jolokia error (status %d): %s", baseResp.Status, errDetail)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		}
+		return respBytes, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("jolokia authentication failed (401): check username/password")
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("jolokia access forbidden (403): check origins/permissions")
+	}
+	trimmed := strings.TrimSpace(string(respBytes))
+	if strings.HasPrefix(trimmed, "<") {
+		return nil, fmt.Errorf("jolokia returned HTML instead of JSON (status %d): check URL and credentials", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, trimmed)
+	}
+	return nil, fmt.Errorf("jolokia returned invalid JSON (status %d)", resp.StatusCode)
+}
+
 func (j *JolokiaClient) CloseConnection(connectionID string) error {
 	target := strings.TrimSpace(connectionID)
 	if target == "" {
@@ -273,11 +339,7 @@ func (j *JolokiaClient) CloseConnection(connectionID string) error {
 
 	targetAddr := strings.TrimPrefix(target, "tcp://")
 	for _, pattern := range patterns {
-		respBytes, err := j.doRequest(JolokiaRequest{
-			Type:      "read",
-			Mbean:     pattern,
-			Attribute: "ClientId,RemoteAddress",
-		})
+		respBytes, err := j.doMultiAttrRead(pattern, []string{"ClientId", "RemoteAddress"})
 		if err != nil {
 			if isClassicMBeanNotFound(err) {
 				continue

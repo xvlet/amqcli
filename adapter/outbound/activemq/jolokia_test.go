@@ -287,15 +287,24 @@ func TestJolokiaClient_ZeroFake_LazyBrokerNameAndRealClassicOps(t *testing.T) {
 	resolveCalls := 0
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req JolokiaRequest
+		var req struct {
+			Type      string        `json:"type"`
+			Mbean     string        `json:"mbean"`
+			Attribute interface{}   `json:"attribute"`
+			Operation string        `json:"operation"`
+			Arguments []interface{} `json:"arguments"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
+
+		attrList, isAttrArray := req.Attribute.([]interface{})
+		isClientConnAttrs := isAttrArray && len(attrList) == 2 && attrList[0] == "ClientId" && attrList[1] == "RemoteAddress"
 
 		switch {
 		case req.Type == "read" && req.Mbean == "org.apache.activemq:type=Broker,brokerName=*" && req.Attribute == "BrokerName":
 			resolveCalls++
 			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq:type=Broker,brokerName=prod-classic-01":{"BrokerName":"prod-classic-01"}}}`))
-		case req.Type == "read" && strings.Contains(req.Mbean, "connector=clientConnectors") && req.Attribute == "ClientId,RemoteAddress":
+		case req.Type == "read" && strings.Contains(req.Mbean, "connector=clientConnectors") && isClientConnAttrs:
 			_, _ = w.Write([]byte(`{"status":200,"value":{"org.apache.activemq:type=Broker,brokerName=prod-classic-01,connector=clientConnectors,connectorName=openwire,connectionViewType=clientId,connectionName=client-42":{"ClientId":"client-42","RemoteAddress":"tcp://10.0.0.5:51234"}}}`))
 		case req.Type == "exec":
 			ops = append(ops, req.Operation)

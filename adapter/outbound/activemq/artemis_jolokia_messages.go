@@ -99,7 +99,7 @@ func (a *ArtemisJolokiaClient) RemoveMessage(queueName string, messageID string)
 
 	// Fallback using filter
 	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQMessageID = '%s'", escapedID, escapedID)
+	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     queueMBean,
@@ -120,6 +120,33 @@ func (a *ArtemisJolokiaClient) RemoveMessage(queueName string, messageID string)
 		return valErr
 	}
 	return nil
+}
+
+// RemoveMessagesByFilter removes messages matching an Artemis SQL filter expression
+// from queueName and returns the number of removed messages.
+func (a *ArtemisJolokiaClient) RemoveMessagesByFilter(queueName, filter string) (int, error) {
+	trimmedQueue := strings.TrimSpace(queueName)
+	if trimmedQueue == "" {
+		return 0, fmt.Errorf("queue name cannot be empty")
+	}
+
+	queueMBean, err := a.findQueueMBean(trimmedQueue)
+	if err != nil {
+		return 0, err
+	}
+
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "removeMessages(java.lang.String)",
+		Arguments: []interface{}{filter},
+	}
+
+	respBytes, err := a.doRequest(reqData)
+	if err != nil {
+		return 0, err
+	}
+	return parseExecCount(respBytes, "removeMessages")
 }
 
 func parseJolokiaExecBool(respBytes []byte) (bool, bool) {
@@ -188,7 +215,7 @@ func (a *ArtemisJolokiaClient) MoveMessage(queueName string, messageID string, d
 
 	// Fallback using filter for non-numeric IDs or brokers without moveMessage(long,String)
 	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQMessageID = '%s'", escapedID, escapedID)
+	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     queueMBean,
@@ -212,6 +239,40 @@ func (a *ArtemisJolokiaClient) MoveMessage(queueName string, messageID string, d
 	return nil
 }
 
+func (a *ArtemisJolokiaClient) resolveNumericMessageID(queueName, targetID string) (int64, error) {
+	escapedID := strings.ReplaceAll(targetID, "'", "''")
+	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
+
+	if msgs, err := a.BrowseQueueViaJolokia(queueName, 50, filter); err == nil {
+		for _, m := range msgs {
+			if numID, parseErr := strconv.ParseInt(strings.TrimSpace(m.MessageID), 10, 64); parseErr == nil {
+				if len(msgs) == 1 ||
+					m.Headers["userID"] == targetID ||
+					m.Headers["JMSMessageID"] == targetID ||
+					m.Properties["AMQUserID"] == targetID ||
+					m.Properties["JMSMessageID"] == targetID {
+					return numID, nil
+				}
+			}
+		}
+	}
+
+	if msgs, err := a.BrowseQueueViaJolokia(queueName, 200, ""); err == nil {
+		for _, m := range msgs {
+			if m.Headers["userID"] == targetID ||
+				m.Headers["JMSMessageID"] == targetID ||
+				m.Properties["AMQUserID"] == targetID ||
+				m.Properties["JMSMessageID"] == targetID {
+				if numID, parseErr := strconv.ParseInt(strings.TrimSpace(m.MessageID), 10, 64); parseErr == nil {
+					return numID, nil
+				}
+			}
+		}
+	}
+
+	return 0, fmt.Errorf("artemis copyMessage could not resolve numeric message ID for %q on queue %q", targetID, queueName)
+}
+
 func (a *ArtemisJolokiaClient) CopyMessage(queueName string, messageID string, destQueue string) error {
 	trimmedID := strings.TrimSpace(messageID)
 	trimmedDest := strings.TrimSpace(destQueue)
@@ -222,14 +283,18 @@ func (a *ArtemisJolokiaClient) CopyMessage(queueName string, messageID string, d
 		return fmt.Errorf("destination queue cannot be empty")
 	}
 
-	numID, parseErr := strconv.ParseInt(trimmedID, 10, 64)
-	if parseErr != nil {
-		return fmt.Errorf("artemis copyMessage requires a numeric message ID (got %q)", trimmedID)
-	}
-
 	queueMBean, err := a.findQueueMBean(queueName)
 	if err != nil {
 		return err
+	}
+
+	numID, parseErr := strconv.ParseInt(trimmedID, 10, 64)
+	if parseErr != nil {
+		resolvedID, resolveErr := a.resolveNumericMessageID(queueName, trimmedID)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		numID = resolvedID
 	}
 
 	// Artemis QueueControl exposes copyMessage(long, java.lang.String) (no filter-based copyMessages).
@@ -274,7 +339,7 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 	}
 
 	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQMessageID = '%s'", escapedID, escapedID)
+	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     queueMBean,
@@ -319,6 +384,11 @@ func (a *ArtemisJolokiaClient) RetryAllMessages(queueName string) (int, error) {
 }
 
 func (a *ArtemisJolokiaClient) MoveAllMessages(queueName string, destQueue string) (int, error) {
+	trimmedDest := strings.TrimSpace(destQueue)
+	if trimmedDest == "" {
+		return 0, fmt.Errorf("destination queue cannot be empty")
+	}
+
 	queueMBean, err := a.findQueueMBean(queueName)
 	if err != nil {
 		return 0, err
@@ -328,7 +398,7 @@ func (a *ArtemisJolokiaClient) MoveAllMessages(queueName string, destQueue strin
 		Type:      "exec",
 		Mbean:     queueMBean,
 		Operation: "moveMessages(java.lang.String,java.lang.String)",
-		Arguments: []interface{}{"", destQueue},
+		Arguments: []interface{}{"", trimmedDest},
 	}
 
 	respBytes, err := a.doRequest(reqData)
@@ -382,23 +452,23 @@ func (a *ArtemisJolokiaClient) ChangeMessagePriority(queueName, routingType, mes
 			Operation: "changeMessagePriority(long,int)",
 			Arguments: []interface{}{numID, newPriority},
 		}
-		if _, err := a.doRequest(reqLong); err == nil {
-			return nil
+		if respBytes, err := a.doRequest(reqLong); err == nil {
+			return validateExecAffected(respBytes, "priority changed", trimmedID, queueName)
 		} else {
 			firstErr = err
 		}
 	}
 
 	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("AMQMessageID='%s'", escapedID)
+	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
 	reqFilter := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     queueMBean,
 		Operation: "changeMessagesPriority(java.lang.String,int)",
 		Arguments: []interface{}{filter, newPriority},
 	}
-	if _, err := a.doRequest(reqFilter); err == nil {
-		return nil
+	if respBytes, err := a.doRequest(reqFilter); err == nil {
+		return validateExecAffected(respBytes, "priority changed", trimmedID, queueName)
 	} else if firstErr == nil {
 		firstErr = err
 	}
@@ -409,8 +479,8 @@ func (a *ArtemisJolokiaClient) ChangeMessagePriority(queueName, routingType, mes
 		Operation: "changeMessagePriority(java.lang.String,int)",
 		Arguments: []interface{}{trimmedID, newPriority},
 	}
-	if _, err := a.doRequest(reqStr); err == nil {
-		return nil
+	if respBytes, err := a.doRequest(reqStr); err == nil {
+		return validateExecAffected(respBytes, "priority changed", trimmedID, queueName)
 	} else if firstErr == nil {
 		firstErr = err
 	}
@@ -433,7 +503,7 @@ func extractBrowseItems(respBytes []byte) ([]map[string]interface{}, error) {
 	// Case 1: direct JSON array of message objects
 	if trimmed[0] == '[' {
 		var items []map[string]interface{}
-		if err := json.Unmarshal(trimmed, &items); err != nil {
+		if err := decodeJSONWithUseNumber(trimmed, &items); err != nil {
 			return nil, err
 		}
 		return items, nil
@@ -449,7 +519,7 @@ func extractBrowseItems(respBytes []byte) ([]map[string]interface{}, error) {
 			return nil, nil
 		}
 		var items []map[string]interface{}
-		if err := json.Unmarshal([]byte(s), &items); err != nil {
+		if err := decodeJSONWithUseNumber([]byte(s), &items); err != nil {
 			return nil, err
 		}
 		return items, nil
@@ -470,7 +540,7 @@ func extractBrowseItems(respBytes []byte) ([]map[string]interface{}, error) {
 			sub := bytes.TrimSpace(m[k])
 			if len(sub) > 0 && sub[0] == '[' {
 				var items []map[string]interface{}
-				if err := json.Unmarshal(sub, &items); err == nil {
+				if err := decodeJSONWithUseNumber(sub, &items); err == nil {
 					return items, nil
 				}
 			}
@@ -530,16 +600,21 @@ func firstNonEmptyJolokiaScalar(item map[string]interface{}, keys ...string) str
 }
 
 func populateJolokiaBrowseBody(item map[string]interface{}, msg *domain.Message) {
-	if s := firstNonEmptyJolokiaScalar(item, "text", "body", "Text"); s != "" {
-		msg.Body = s
-		return
-	}
-	for _, k := range []string{"BodyPreview", "bodyPreview"} {
-		if v, ok := item[k]; ok && v != nil {
-			if s := decodeJolokiaBodyPreview(v); s != "" {
-				msg.Body = s
-				return
+	for _, k := range []string{"text", "Text", "body", "BodyPreview", "bodyPreview"} {
+		v, ok := item[k]
+		if !ok || v == nil {
+			continue
+		}
+		if s := decodeJolokiaBodyPreview(v); s != "" {
+			msg.Body = s
+			return
+		}
+		if s := formatJolokiaScalar(v); s != "" {
+			if len(s) > maxJolokiaBrowseBodyBytes {
+				s = s[:maxJolokiaBrowseBodyBytes] + "... (truncated)"
 			}
+			msg.Body = s
+			return
 		}
 	}
 }
@@ -548,6 +623,16 @@ func populateJolokiaBrowseHeadersAndProps(item map[string]interface{}, msg *doma
 	if addr, ok := item["address"]; ok && addr != nil {
 		if s := formatJolokiaScalar(addr); s != "" {
 			msg.Headers["address"] = s
+		}
+	}
+	if uid, ok := item["userID"]; ok && uid != nil {
+		if s := formatJolokiaScalar(uid); s != "" {
+			msg.Headers["userID"] = s
+		}
+	}
+	if jmsID, ok := item["JMSMessageID"]; ok && jmsID != nil {
+		if s := formatJolokiaScalar(jmsID); s != "" {
+			msg.Headers["JMSMessageID"] = s
 		}
 	}
 	if exp, ok := item["expiration"]; ok && exp != nil {
@@ -563,7 +648,20 @@ func populateJolokiaBrowseHeadersAndProps(item map[string]interface{}, msg *doma
 			}
 		}
 	}
-	for _, k := range []string{"StringProperties", "Properties", "properties"} {
+
+	typedPropMaps := []string{
+		"StringProperties",
+		"IntProperties",
+		"LongProperties",
+		"BooleanProperties",
+		"DoubleProperties",
+		"FloatProperties",
+		"ShortProperties",
+		"ByteProperties",
+		"Properties",
+		"properties",
+	}
+	for _, k := range typedPropMaps {
 		if rawMap, ok := item[k].(map[string]interface{}); ok {
 			for pk, pv := range rawMap {
 				msg.Properties[pk] = formatJolokiaScalar(pv)
@@ -571,10 +669,11 @@ func populateJolokiaBrowseHeadersAndProps(item map[string]interface{}, msg *doma
 		}
 	}
 
-	// Artemis places STOMP/JMS correlation IDs inside StringProperties["JMSCorrelationID"] rather than top-level.
+	// Artemis places STOMP/JMS correlation IDs inside StringProperties["JMSCorrelationID"]
+	// and AMQP 1.0 Properties.CorrelationID inside StringProperties["properties.correlationId"].
 	if msg.CorrelationID == "" {
 		for _, src := range []map[string]string{msg.Properties, msg.Headers} {
-			for _, k := range []string{"JMSCorrelationID", "correlation-id", "correlationID"} {
+			for _, k := range []string{"JMSCorrelationID", "properties.correlationId", "correlationId", "correlation-id", "correlationID"} {
 				if v := strings.TrimSpace(src[k]); v != "" {
 					msg.CorrelationID = v
 					return
@@ -589,7 +688,7 @@ func mapJolokiaBrowseMessage(item map[string]interface{}) domain.Message {
 		Headers:       make(map[string]string),
 		Properties:    make(map[string]string),
 		MessageID:     firstNonEmptyJolokiaScalar(item, "messageID", "JMSMessageID", "userID"),
-		CorrelationID: firstNonEmptyJolokiaScalar(item, "correlationID", "JMSCorrelationID"),
+		CorrelationID: firstNonEmptyJolokiaScalar(item, "correlationID", "correlationId", "JMSCorrelationID"),
 		ReplyTo:       firstNonEmptyJolokiaScalar(item, "replyTo", "JMSReplyTo"),
 	}
 
@@ -778,10 +877,11 @@ func (a *ArtemisJolokiaClient) SendMessageViaJolokia(queueName, routingType, bod
 	if firstErr == nil {
 		return nil
 	}
+	if strings.Contains(firstErr.Error(), "HTTP 401") || strings.Contains(firstErr.Error(), "HTTP 403") {
+		return firstErr
+	}
 	if secondErr := secondTry(); secondErr == nil {
 		return nil
-	} else if firstErr == nil {
-		return secondErr
 	}
 	return firstErr
 }

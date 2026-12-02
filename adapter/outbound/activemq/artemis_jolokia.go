@@ -21,6 +21,7 @@ const artemisConnAddrCacheTTL = 5 * time.Second
 
 // ArtemisJolokiaClient implements domain.QueueRepository for Apache ActiveMQ Artemis (2.x / 3.x)
 type ArtemisJolokiaClient struct {
+	urlMu           sync.RWMutex
 	url             string
 	username        string
 	password        string
@@ -38,10 +39,19 @@ type ArtemisJolokiaClient struct {
 }
 
 var (
-	_ domain.QueueRepository         = (*ArtemisJolokiaClient)(nil)
-	_ domain.JolokiaMessageFallback  = (*ArtemisJolokiaClient)(nil)
-	_ domain.ConnectionsMetaProvider = (*ArtemisJolokiaClient)(nil)
+	_ domain.QueueRepository             = (*ArtemisJolokiaClient)(nil)
+	_ domain.JolokiaMessageFallback      = (*ArtemisJolokiaClient)(nil)
+	_ domain.JolokiaMessageFilterRemover = (*ArtemisJolokiaClient)(nil)
+	_ domain.ConnectionsMetaProvider     = (*ArtemisJolokiaClient)(nil)
 )
+
+// jolokiaMultiAttrRequest represents a Jolokia read request specifying multiple attributes
+// as a JSON array, as required by the Jolokia POST protocol.
+type jolokiaMultiAttrRequest struct {
+	Type      string   `json:"type"`
+	Mbean     string   `json:"mbean,omitempty"`
+	Attribute []string `json:"attribute,omitempty"`
+}
 
 func (a *ArtemisJolokiaClient) setConnectionsMeta(total int, truncated bool, warning string) {
 	a.connMetaMu.Lock()
@@ -153,22 +163,40 @@ func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
 	}
 }
 
-// GetURL returns the active Jolokia URL
+// GetURL returns the active Jolokia URL.
 func (a *ArtemisJolokiaClient) GetURL() string {
+	a.urlMu.RLock()
+	defer a.urlMu.RUnlock()
 	return a.url
 }
 
-// SetURL sets or updates the Jolokia URL
+// SetURL sets or updates the Jolokia URL and resets cached broker/connection state.
 func (a *ArtemisJolokiaClient) SetURL(url string) {
 	if !strings.Contains(url, "?") {
 		url += "?maxDepth=10&maxCollectionSize=10000&maxObjects=10000"
 	}
+	a.urlMu.Lock()
 	a.url = url
+	a.urlMu.Unlock()
+
+	a.setBrokerName("")
+
+	a.connAddrCacheMu.Lock()
+	a.connAddrCache = nil
+	a.connAddrCacheAt = time.Time{}
+	a.connAddrCacheMu.Unlock()
+
+	a.connMetaMu.Lock()
+	a.connTotal = 0
+	a.connTrunc = false
+	a.connWarning = ""
+	a.connMetaKnown = false
+	a.connMetaMu.Unlock()
 }
 
 // buildOrigin constructs the Origin header to satisfy Artemis Jolokia CORS policies.
 func (a *ArtemisJolokiaClient) buildOrigin() string {
-	return buildJolokiaOrigin(a.url)
+	return buildJolokiaOrigin(a.GetURL())
 }
 
 func (a *ArtemisJolokiaClient) setRequestHeaders(req *http.Request) {
@@ -194,12 +222,16 @@ func isArtemisMBeanNotFound(err error) bool {
 }
 
 func (a *ArtemisJolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error) {
-	b, err := json.Marshal(reqData)
+	return a.doRequestPayload(reqData)
+}
+
+func (a *ArtemisJolokiaClient) doRequestPayload(payload interface{}) ([]byte, error) {
+	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, a.url, bytes.NewReader(b))
+	req, err := http.NewRequest(http.MethodPost, a.GetURL(), bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
@@ -337,12 +369,12 @@ func (a *ArtemisJolokiaClient) populateArtemisBrokerStats(attrs map[string]inter
 }
 
 func (a *ArtemisJolokiaClient) readArtemisBrokerCPUUsage() float64 {
-	osReq := JolokiaRequest{
+	osReq := jolokiaMultiAttrRequest{
 		Type:      "read",
 		Mbean:     "java.lang:type=OperatingSystem",
-		Attribute: "ProcessCpuLoad,SystemCpuLoad",
+		Attribute: []string{"ProcessCpuLoad", "SystemCpuLoad"},
 	}
-	osBytes, err := a.doRequest(osReq)
+	osBytes, err := a.doRequestPayload(osReq)
 	if err != nil {
 		return 0
 	}
@@ -727,8 +759,8 @@ func readJVMRuntimeOSStats(mbean string, value map[string]interface{}, stats *do
 	if procs, ok := value["AvailableProcessors"]; ok {
 		stats.AvailableProcessors = int(parseValInt64(procs))
 	}
-	if load, ok := value["SystemLoadAverage"]; ok {
-		if f, ok := load.(float64); ok {
+	if load, ok := value["SystemLoadAverage"]; ok && load != nil {
+		if f := parseValFloat64(load); f >= 0 {
 			stats.SystemLoadAverage = f
 		}
 	}
@@ -789,7 +821,7 @@ func (a *ArtemisJolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 	if err != nil {
 		return stats, err
 	}
-	req, err := http.NewRequest(http.MethodPost, a.url, bytes.NewReader(b))
+	req, err := http.NewRequest(http.MethodPost, a.GetURL(), bytes.NewReader(b))
 	if err != nil {
 		return stats, err
 	}
@@ -959,6 +991,20 @@ func (a *ArtemisJolokiaClient) resolveConcreteServerControlMBean() (string, erro
 	return "", fmt.Errorf("no Artemis broker MBean found")
 }
 
+// ensureConcreteServerControlMBean resolves a concrete broker ServerControl MBean on cold start
+// (when brokerName is not yet cached and getServerControlMBean returns broker=*).
+// Falls back to the wildcard MBean if resolution fails so minimal mock servers still work.
+func (a *ArtemisJolokiaClient) ensureConcreteServerControlMBean() string {
+	mbean := a.getServerControlMBean()
+	if !strings.Contains(mbean, "*") {
+		return mbean
+	}
+	if concrete, err := a.resolveConcreteServerControlMBean(); err == nil && concrete != "" {
+		return concrete
+	}
+	return mbean
+}
+
 // ListJMXOperations discovers executable JMX operations on an Artemis broker, queue, address, or acceptor MBean.
 func (a *ArtemisJolokiaClient) ListJMXOperations(targetType, queueName, routingType string) ([]domain.JMXOperation, error) {
 	mbean, err := a.resolveJMXTargetMBean(targetType, queueName, routingType)
@@ -966,14 +1012,16 @@ func (a *ArtemisJolokiaClient) ListJMXOperations(targetType, queueName, routingT
 		return nil, err
 	}
 
+	isBroker := strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")
 	reqData := JolokiaRequest{
 		Type: "list",
 		Path: jolokiaEscapeListPath(mbean),
 	}
 
 	respBytes, err := a.doRequest(reqData)
-	if err != nil && strings.Contains(mbean, "*") && (strings.TrimSpace(targetType) == "" || strings.EqualFold(strings.TrimSpace(targetType), "broker")) {
+	if err != nil && isBroker && strings.Contains(mbean, "*") {
 		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
+			mbean = concrete
 			reqData.Path = jolokiaEscapeListPath(concrete)
 			respBytes, err = a.doRequest(reqData)
 		}
@@ -982,7 +1030,16 @@ func (a *ArtemisJolokiaClient) ListJMXOperations(targetType, queueName, routingT
 		return nil, err
 	}
 
-	return parseJMXOperationsResponse(respBytes)
+	ops, parseErr := parseJMXOperationsResponse(respBytes)
+	if (parseErr != nil || len(ops) == 0) && isBroker && strings.Contains(mbean, "*") {
+		if concrete, resolveErr := a.resolveConcreteServerControlMBean(); resolveErr == nil && concrete != "" && concrete != mbean {
+			reqData.Path = jolokiaEscapeListPath(concrete)
+			if retryBytes, retryErr := a.doRequest(reqData); retryErr == nil {
+				return parseJMXOperationsResponse(retryBytes)
+			}
+		}
+	}
+	return ops, parseErr
 }
 
 // ExecuteJMXOperation executes a JMX operation on an Artemis broker, queue, address, or acceptor MBean.
@@ -1152,6 +1209,9 @@ func (a *ArtemisJolokiaClient) parseArtemisTopologyRecord(kind, mbeanKey string,
 		name = v
 	} else {
 		name = a.extractProperty(mbeanKey, "name")
+		if name == "" {
+			name = a.extractProperty(mbeanKey, "divert")
+		}
 	}
 	if name == "" {
 		return domain.TopologyResource{}, false
@@ -1170,6 +1230,8 @@ func (a *ArtemisJolokiaClient) parseArtemisTopologyRecord(kind, mbeanKey string,
 		res.Address = v
 	} else if v, ok := props["QueueName"].(string); ok && v != "" {
 		res.Address = v
+	} else if addrProp := a.extractProperty(mbeanKey, "address"); addrProp != "" {
+		res.Address = addrProp
 	}
 	if v, ok := props["ForwardingAddress"].(string); ok {
 		res.ForwardingAddress = v
@@ -1189,42 +1251,72 @@ func (a *ArtemisJolokiaClient) parseArtemisTopologyRecord(kind, mbeanKey string,
 // GetTopologyResources queries Artemis topology MBeans (ClusterConnection, Bridge, Divert,
 // BroadcastGroup, DiscoveryGroup) on a best-effort basis.
 func (a *ArtemisJolokiaClient) GetTopologyResources() ([]domain.TopologyResource, error) {
+	brokerFilter := "*"
+	if bn := a.getBrokerName(); bn != "" {
+		brokerFilter = quoteJMXValue(bn)
+	}
+
 	specs := []struct {
-		component string
-		kind      string
+		kind     string
+		patterns []string
 	}{
-		{component: "cluster-connections", kind: "ClusterConnection"},
-		{component: "bridges", kind: "Bridge"},
-		{component: "diverts", kind: "Divert"},
-		{component: "broadcast-groups", kind: "BroadcastGroup"},
-		{component: "discovery-groups", kind: "DiscoveryGroup"},
+		{
+			kind:     "ClusterConnection",
+			patterns: []string{fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=cluster-connections,name=*", brokerFilter)},
+		},
+		{
+			kind:     "Bridge",
+			patterns: []string{fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=bridges,name=*", brokerFilter)},
+		},
+		{
+			kind: "Divert",
+			patterns: []string{
+				fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=addresses,address=*,subcomponent=diverts,divert=*", brokerFilter),
+				fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=diverts,name=*", brokerFilter),
+			},
+		},
+		{
+			kind:     "BroadcastGroup",
+			patterns: []string{fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=broadcast-groups,name=*", brokerFilter)},
+		},
+		{
+			kind:     "DiscoveryGroup",
+			patterns: []string{fmt.Sprintf("org.apache.activemq.artemis:broker=%s,component=discovery-groups,name=*", brokerFilter)},
+		},
 	}
 
 	var resources []domain.TopologyResource
 
 	for _, spec := range specs {
-		reqData := JolokiaRequest{
-			Type:  "read",
-			Mbean: fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=%s,name=*", spec.component),
-		}
-		respBytes, err := a.doRequest(reqData)
-		if err != nil {
-			if isArtemisMBeanNotFound(err) {
-				continue
+		for _, pattern := range spec.patterns {
+			reqData := JolokiaRequest{
+				Type:  "read",
+				Mbean: pattern,
 			}
-			return nil, err
-		}
+			respBytes, err := a.doRequest(reqData)
+			if err != nil {
+				if isArtemisMBeanNotFound(err) {
+					continue
+				}
+				return nil, err
+			}
 
-		var result struct {
-			Value map[string]map[string]interface{} `json:"value"`
-		}
-		if err := json.Unmarshal(respBytes, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse %s topology response: %w", spec.kind, err)
-		}
+			var result struct {
+				Value map[string]map[string]interface{} `json:"value"`
+			}
+			if err := json.Unmarshal(respBytes, &result); err != nil {
+				return nil, fmt.Errorf("failed to parse %s topology response: %w", spec.kind, err)
+			}
 
-		for mbeanKey, props := range result.Value {
-			if res, ok := a.parseArtemisTopologyRecord(spec.kind, mbeanKey, props); ok {
-				resources = append(resources, res)
+			matched := 0
+			for mbeanKey, props := range result.Value {
+				if res, ok := a.parseArtemisTopologyRecord(spec.kind, mbeanKey, props); ok {
+					resources = append(resources, res)
+					matched++
+				}
+			}
+			if matched > 0 {
+				break
 			}
 		}
 	}
@@ -1244,10 +1336,41 @@ func (a *ArtemisJolokiaClient) GetTopologyResources() ([]domain.TopologyResource
 
 // Helper methods
 
+// quoteJMXValue implements javax.management.ObjectName.quote(String):
+// wraps s in double quotes and escapes only \, ", *, ?, and newline (\n),
+// preserving UTF-8 and all other characters verbatim.
+func quoteJMXValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '*':
+			b.WriteString(`\*`)
+		case '?':
+			b.WriteString(`\?`)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func needsJMXQuoting(s string) bool {
+	return strings.ContainsAny(s, `\"*?,:=`+"\n")
+}
+
 func (a *ArtemisJolokiaClient) getServerControlMBean() string {
 	bn := a.getBrokerName()
 	if bn != "" {
-		return fmt.Sprintf("org.apache.activemq.artemis:broker=\"%s\"", bn)
+		return fmt.Sprintf("org.apache.activemq.artemis:broker=%s", quoteJMXValue(bn))
 	}
 	return "org.apache.activemq.artemis:broker=*"
 }
@@ -1257,17 +1380,30 @@ func (a *ArtemisJolokiaClient) findQueueMBean(queueName string) (string, error) 
 }
 
 func (a *ArtemisJolokiaClient) findQueueMBeanWithRouting(queueName, routingType string) (string, error) {
+	quotedQueue := quoteJMXValue(queueName)
+	trimmedRT := strings.ToLower(strings.TrimSpace(routingType))
+
 	var patterns []string
-	if routingType != "" {
-		rtQuoted := fmt.Sprintf("%q", strings.ToLower(routingType))
+	if trimmedRT != "" {
+		rtQuoted := quoteJMXValue(trimmedRT)
 		patterns = append(patterns,
-			fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=%s,queue=\"%s\"", rtQuoted, queueName),
+			fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=%s,queue=%s", rtQuoted, quotedQueue),
 		)
+		if !needsJMXQuoting(queueName) {
+			patterns = append(patterns,
+				fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=%s,queue=%s", rtQuoted, queueName),
+			)
+		}
+	} else {
+		patterns = append(patterns,
+			fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", quotedQueue),
+		)
+		if !needsJMXQuoting(queueName) {
+			patterns = append(patterns,
+				fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", queueName),
+			)
+		}
 	}
-	patterns = append(patterns,
-		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=\"%s\"", queueName),
-		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=%s", queueName),
-	)
 
 	var lastErr error
 	for _, pattern := range patterns {
@@ -1307,15 +1443,17 @@ func (a *ArtemisJolokiaClient) findQueueMBeanWithRouting(queueName, routingType 
 }
 
 func (a *ArtemisJolokiaClient) findAddressMBean(addressName string) (string, error) {
+	quotedAddr := quoteJMXValue(addressName)
 	patterns := []string{
-		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%q", addressName),
-		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%s", addressName),
+		fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%s", quotedAddr),
+	}
+	if !needsJMXQuoting(addressName) {
+		patterns = append(patterns,
+			fmt.Sprintf("org.apache.activemq.artemis:broker=*,component=addresses,address=%s", addressName),
+		)
 	}
 
 	var lastErr error
-	targetKey := fmt.Sprintf("address=%q", addressName)
-	targetKeyUnquoted := fmt.Sprintf("address=%s", addressName)
-
 	for _, pattern := range patterns {
 		reqData := JolokiaRequest{
 			Type:  "read",
@@ -1345,16 +1483,16 @@ func (a *ArtemisJolokiaClient) findAddressMBean(addressName string) (string, err
 		}
 		sort.Strings(keys)
 		for _, mbean := range keys {
-			if strings.Contains(mbean, "subcomponent=") {
+			if a.extractProperty(mbean, "subcomponent") != "" {
 				continue
 			}
 			a.extractBrokerName(mbean)
-			if strings.Contains(mbean, targetKey) || strings.Contains(mbean, targetKeyUnquoted) {
+			if a.extractProperty(mbean, "address") == addressName {
 				return mbean, nil
 			}
 		}
 		for _, mbean := range keys {
-			if strings.Contains(mbean, "subcomponent=") {
+			if a.extractProperty(mbean, "subcomponent") != "" {
 				continue
 			}
 			a.extractBrokerName(mbean)
@@ -1402,6 +1540,10 @@ func parseValBool(v interface{}) bool {
 		return val == 1
 	case float64:
 		return val == 1.0
+	case json.Number:
+		if n, err := val.Int64(); err == nil {
+			return n == 1
+		}
 	case string:
 		return strings.EqualFold(strings.TrimSpace(val), "true")
 	}
@@ -1432,22 +1574,84 @@ func parseValFloat64(v interface{}) float64 {
 	return 0
 }
 
+// parseObjectNameProperties parses JMX ObjectName key=value pairs with full support for
+// double-quoted values containing commas and JMX backslash escapes (\", \\, \*, \?, \n).
+func parseObjectNameProperties(mbeanStr string) map[string]string {
+	s := mbeanStr
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		eqIdx := strings.IndexByte(s, '=')
+		if eqIdx < 0 || idx < eqIdx {
+			s = s[idx+1:]
+		}
+	}
+
+	props := make(map[string]string)
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n && (s[i] == ',' || s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		keyStart := i
+		for i < n && s[i] != '=' && s[i] != ',' {
+			i++
+		}
+		if i >= n || s[i] != '=' {
+			continue
+		}
+		key := strings.TrimSpace(s[keyStart:i])
+		i++ // skip '='
+		for i < n && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		var val string
+		if i < n && s[i] == '"' {
+			i++ // skip opening '"'
+			var b strings.Builder
+			for i < n && s[i] != '"' {
+				if s[i] == '\\' && i+1 < n {
+					i++
+					switch s[i] {
+					case '"', '\\', '*', '?':
+						b.WriteByte(s[i])
+					case 'n':
+						b.WriteByte('\n')
+					default:
+						b.WriteByte('\\')
+						b.WriteByte(s[i])
+					}
+					i++
+					continue
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if i < n && s[i] == '"' {
+				i++ // skip closing '"'
+			}
+			for i < n && s[i] != ',' {
+				i++
+			}
+			val = b.String()
+		} else {
+			valStart := i
+			for i < n && s[i] != ',' {
+				i++
+			}
+			val = strings.TrimSpace(s[valStart:i])
+		}
+		if key != "" {
+			props[key] = val
+		}
+	}
+	return props
+}
+
 func (a *ArtemisJolokiaClient) extractProperty(mbeanStr, propName string) string {
-	if idx := strings.Index(mbeanStr, ":"); idx >= 0 {
-		if eqIdx := strings.Index(mbeanStr, "="); eqIdx < 0 || idx < eqIdx {
-			mbeanStr = mbeanStr[idx+1:]
-		}
-	}
-	parts := strings.Split(mbeanStr, ",")
-	for _, p := range parts {
-		kv := strings.SplitN(p, "=", 2)
-		if len(kv) == 2 && strings.TrimSpace(kv[0]) == propName {
-			val := strings.TrimSpace(kv[1])
-			val = strings.Trim(val, "\"")
-			return val
-		}
-	}
-	return ""
+	return parseObjectNameProperties(mbeanStr)[propName]
 }
 
 func (a *ArtemisJolokiaClient) extractBrokerName(mbeanStr string) {
@@ -1469,10 +1673,12 @@ func formatJolokiaScalar(v interface{}) string {
 		return ""
 	case string:
 		return val
+	case json.Number:
+		return val.String()
 	case bool:
 		return strconv.FormatBool(val)
 	case float64:
-		if val == float64(int64(val)) {
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val == math.Trunc(val) && math.Abs(val) < 1e18 {
 			return strconv.FormatInt(int64(val), 10)
 		}
 		return strconv.FormatFloat(val, 'f', -1, 64)
@@ -1492,6 +1698,37 @@ func formatJolokiaScalar(v interface{}) string {
 	default:
 		return fmt.Sprintf("%v", val)
 	}
+}
+
+// formatJolokiaID converts numeric or string JMX identifiers without float64 scientific notation.
+func formatJolokiaID(v interface{}) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case json.Number:
+		return val.String()
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case int:
+		return strconv.Itoa(val)
+	case int32:
+		return strconv.FormatInt(int64(val), 10)
+	case float64:
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val == math.Trunc(val) && math.Abs(val) < 1e18 {
+			return strconv.FormatInt(int64(val), 10)
+		}
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	default:
+		return fmt.Sprintf("%v", val)
+	}
+}
+
+func decodeJSONWithUseNumber(data []byte, dst interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(dst)
 }
 
 // extractJolokiaStringValue extracts the string payload from a Jolokia response.

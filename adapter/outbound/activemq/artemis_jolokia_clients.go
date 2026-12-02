@@ -11,8 +11,23 @@ import (
 	"github.com/xvlet/amqcli/domain"
 )
 
+var artemisCreationTimeLayouts = []string{
+	time.UnixDate,
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05",
+	"2006-01-02T15:04:05",
+}
+
 func parseArtemisConnectionCreationTime(raw interface{}) (int64, string) {
 	switch v := raw.(type) {
+	case json.Number:
+		if ms, err := v.Int64(); err == nil && ms > 0 {
+			return ms, ""
+		}
+		if f, err := v.Float64(); err == nil && f > 0 {
+			return int64(f), ""
+		}
 	case float64:
 		if v > 0 {
 			return int64(v), ""
@@ -21,6 +36,10 @@ func parseArtemisConnectionCreationTime(raw interface{}) (int64, string) {
 		if v > 0 {
 			return v, ""
 		}
+	case int:
+		if v > 0 {
+			return int64(v), ""
+		}
 	case string:
 		s := strings.TrimSpace(v)
 		if s == "" {
@@ -28,6 +47,11 @@ func parseArtemisConnectionCreationTime(raw interface{}) (int64, string) {
 		}
 		if ms, err := strconv.ParseInt(s, 10, 64); err == nil && ms > 0 {
 			return ms, ""
+		}
+		for _, layout := range artemisCreationTimeLayouts {
+			if t, err := time.ParseInLocation(layout, s, time.Local); err == nil && !t.IsZero() {
+				return t.UnixMilli(), s
+			}
 		}
 		return 0, s
 	}
@@ -371,12 +395,9 @@ type artemisPagedSessionResponse struct {
 }
 
 func toDomainSession(rs artemisSessionJSON) domain.Session {
-	sID := fmt.Sprintf("%v", rs.ID)
-	if sID == "" || sID == "<nil>" {
-		sID = fmt.Sprintf("%v", rs.SessionID)
-	}
-	if sID == "<nil>" {
-		sID = ""
+	sID := formatJolokiaID(rs.ID)
+	if sID == "" {
+		sID = formatJolokiaID(rs.SessionID)
 	}
 	cCount := 0
 	if rs.ConsumerCount != nil {
@@ -386,11 +407,12 @@ func toDomainSession(rs artemisSessionJSON) domain.Session {
 	if rs.ProducerCount != nil {
 		pCount = int(parseValInt64(rs.ProducerCount))
 	}
+	ctMs, _ := parseArtemisConnectionCreationTime(rs.CreationTime)
 	return domain.Session{
 		ID:            sID,
 		ConnectionID:  rs.ConnectionID,
 		User:          rs.User,
-		CreationTime:  parseValInt64(rs.CreationTime),
+		CreationTime:  ctMs,
 		ConsumerCount: cCount,
 		ProducerCount: pCount,
 		Closed:        rs.Closed,
@@ -430,7 +452,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisSessionPages(connectionID string) ([]
 	}
 
 	var paged artemisPagedSessionResponse
-	if err := json.Unmarshal([]byte(rawJSON), &paged); err != nil {
+	if err := decodeJSONWithUseNumber([]byte(rawJSON), &paged); err != nil {
 		return nil, false
 	}
 	if len(paged.Data) == 0 && (paged.Count != 0 || !strings.Contains(rawJSON, `"data"`)) {
@@ -460,7 +482,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisSessionPages(connectionID string) ([]
 			break
 		}
 		var nextPaged artemisPagedSessionResponse
-		if err := json.Unmarshal([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
+		if err := decodeJSONWithUseNumber([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
 			break
 		}
 		fetchedRaw += len(nextPaged.Data)
@@ -491,18 +513,19 @@ func (a *ArtemisJolokiaClient) GetSessionsByConnection(connectionID string) ([]d
 		}
 	}
 
+	mbean := a.ensureConcreteServerControlMBean()
 	var reqData JolokiaRequest
 	if connectionID != "" {
 		reqData = JolokiaRequest{
 			Type:      "exec",
-			Mbean:     a.getServerControlMBean(),
+			Mbean:     mbean,
 			Operation: "listSessionsAsJSON(java.lang.String)",
 			Arguments: []interface{}{connectionID},
 		}
 	} else {
 		reqData = JolokiaRequest{
 			Type:      "exec",
-			Mbean:     a.getServerControlMBean(),
+			Mbean:     mbean,
 			Operation: "listSessionsAsJSON()",
 		}
 	}
@@ -511,7 +534,7 @@ func (a *ArtemisJolokiaClient) GetSessionsByConnection(connectionID string) ([]d
 	if err != nil && connectionID == "" {
 		reqData = JolokiaRequest{
 			Type:      "exec",
-			Mbean:     a.getServerControlMBean(),
+			Mbean:     mbean,
 			Operation: "listSessionsAsJSON(java.lang.String)",
 			Arguments: []interface{}{""},
 		}
@@ -531,7 +554,7 @@ func (a *ArtemisJolokiaClient) GetSessionsByConnection(connectionID string) ([]d
 	}
 
 	var rawSessions []artemisSessionJSON
-	if err := json.Unmarshal([]byte(rawJSON), &rawSessions); err != nil {
+	if err := decodeJSONWithUseNumber([]byte(rawJSON), &rawSessions); err != nil {
 		return nil, fmt.Errorf("failed to parse session list JSON: %w", err)
 	}
 
@@ -558,6 +581,7 @@ type artemisConsumerJSON struct {
 	QueueName            string      `json:"queueName"`
 	Queue                string      `json:"queue"`
 	Address              string      `json:"address"`
+	AddressName          string      `json:"addressName"`
 	RemoteAddress        string      `json:"remoteAddress"`
 	ClientAddress        string      `json:"clientAddress"`
 	DeliveringCount      interface{} `json:"deliveringCount"`
@@ -580,12 +604,17 @@ func (a *ArtemisJolokiaClient) toDomainConsumer(rc artemisConsumerJSON) domain.C
 	addr = strings.TrimPrefix(addr, "/")
 	addr = strings.TrimPrefix(addr, "tcp://")
 
+	consumerAddr := rc.Address
+	if consumerAddr == "" {
+		consumerAddr = rc.AddressName
+	}
+
 	dest := rc.QueueName
 	if dest == "" {
 		dest = rc.Queue
 	}
 	if dest == "" {
-		dest = rc.Address
+		dest = consumerAddr
 	}
 
 	filter := rc.Filter
@@ -598,12 +627,9 @@ func (a *ArtemisJolokiaClient) toDomainConsumer(rc artemisConsumerJSON) domain.C
 		sessID = rc.Session
 	}
 
-	cID := fmt.Sprintf("%v", rc.ConsumerID)
-	if cID == "" || cID == "<nil>" {
-		cID = fmt.Sprintf("%v", rc.ID)
-	}
-	if cID == "<nil>" {
-		cID = ""
+	cID := formatJolokiaID(rc.ConsumerID)
+	if cID == "" {
+		cID = formatJolokiaID(rc.ID)
 	}
 
 	c := domain.Consumer{
@@ -612,12 +638,13 @@ func (a *ArtemisJolokiaClient) toDomainConsumer(rc artemisConsumerJSON) domain.C
 		ConnectionID:    rc.ConnectionID,
 		SessionID:       sessID,
 		DestinationName: dest,
+		Address:         consumerAddr,
 		RemoteAddress:   addr,
 		Dequeues:        parseValInt64(rc.MessagesAcknowledged),
 		Filter:          filter,
 	}
 
-	if ct := parseValInt64(rc.CreationTime); ct > 0 {
+	if ct, _ := parseArtemisConnectionCreationTime(rc.CreationTime); ct > 0 {
 		c.CreationTime = ct
 		if dur := time.Since(time.UnixMilli(ct)); dur > 0 {
 			c.Uptime = formatDuration(dur)
@@ -667,7 +694,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumerPages() ([]domain.Consumer, b
 	}
 
 	var paged artemisPagedConsumerResponse
-	if err := json.Unmarshal([]byte(rawJSON), &paged); err != nil {
+	if err := decodeJSONWithUseNumber([]byte(rawJSON), &paged); err != nil {
 		return nil, false
 	}
 	if len(paged.Data) == 0 && (paged.Count != 0 || !strings.Contains(rawJSON, `"data"`)) {
@@ -693,7 +720,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumerPages() ([]domain.Consumer, b
 			break
 		}
 		var nextPaged artemisPagedConsumerResponse
-		if err := json.Unmarshal([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
+		if err := decodeJSONWithUseNumber([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
 			break
 		}
 		for _, rc := range nextPaged.Data {
@@ -708,79 +735,25 @@ func (a *ArtemisJolokiaClient) fetchArtemisConsumerPages() ([]domain.Consumer, b
 	return consumers, true
 }
 
-func (a *ArtemisJolokiaClient) fetchArtemisConsumersFromMBeans() ([]domain.Consumer, error) {
-	mbeanPattern := "org.apache.activemq.artemis:broker=*,component=addresses,address=*,subcomponent=queues,routing-type=*,queue=*,subcomponent=consumers,consumer-id=*"
-	consReq := JolokiaRequest{
-		Type:  "read",
-		Mbean: mbeanPattern,
+func (a *ArtemisJolokiaClient) parseConsumerListResponse(respBytes []byte, opName string) ([]domain.Consumer, error) {
+	rawJSON, mbeanKey := extractJolokiaStringValue(respBytes)
+	if mbeanKey != "" {
+		a.extractBrokerName(mbeanKey)
 	}
-
-	consBytes, consErr := a.doRequest(consReq)
-	if consErr != nil {
-		if isArtemisMBeanNotFound(consErr) {
-			return []domain.Consumer{}, nil
-		}
-		return nil, consErr
+	if rawJSON == "" {
+		return nil, fmt.Errorf("empty or non-string response from %s", opName)
 	}
-
-	var mbeanResult struct {
-		Value map[string]map[string]interface{} `json:"value"`
+	var rawConsumers []artemisConsumerJSON
+	if unmarshalErr := decodeJSONWithUseNumber([]byte(rawJSON), &rawConsumers); unmarshalErr != nil {
+		return nil, fmt.Errorf("failed to parse %s payload: %w", opName, unmarshalErr)
 	}
-	if unmarshalErr := json.Unmarshal(consBytes, &mbeanResult); unmarshalErr != nil {
-		return nil, unmarshalErr
+	consumers := make([]domain.Consumer, 0, len(rawConsumers))
+	for _, rc := range rawConsumers {
+		consumers = append(consumers, a.toDomainConsumer(rc))
 	}
-
-	consumers := make([]domain.Consumer, 0, len(mbeanResult.Value))
-	for k, props := range mbeanResult.Value {
-		c := domain.Consumer{
-			ConsumerID:      a.extractProperty(k, "consumer-id"),
-			DestinationName: a.extractProperty(k, "queue"),
-		}
-
-		if v, ok := props["ClientID"].(string); ok {
-			c.ClientID = v
-		}
-		if v, ok := props["ConnectionID"].(string); ok {
-			c.ConnectionID = v
-		}
-		if v, ok := props["SessionID"].(string); ok {
-			c.SessionID = v
-		}
-		if v, ok := props["RemoteAddress"].(string); ok {
-			c.RemoteAddress = strings.TrimPrefix(strings.TrimPrefix(v, "/"), "tcp://")
-		}
-		if v, ok := props["MessagesAcknowledged"]; ok && v != nil {
-			c.Dequeues = parseValInt64(v)
-		}
-		if v, ok := props["Filter"].(string); ok {
-			c.Filter = v
-		} else if v, ok := props["FilterString"].(string); ok {
-			c.Filter = v
-		}
-		if v, ok := props["CreationTime"]; ok && v != nil {
-			if ct := parseValInt64(v); ct > 0 {
-				c.CreationTime = ct
-				if dur := time.Since(time.UnixMilli(ct)); dur > 0 {
-					c.Uptime = formatDuration(dur)
-				}
-			}
-		}
-		if pid, parsedUptime := parseClientIDMetrics(c.ClientID, "", false); pid != "" || parsedUptime != "" {
-			if c.PID == "" {
-				c.PID = pid
-			}
-			if c.Uptime == "" {
-				c.Uptime = parsedUptime
-			}
-		}
-
-		consumers = append(consumers, c)
-	}
-
 	sort.Slice(consumers, func(i, j int) bool {
 		return strings.ToLower(consumers[i].DestinationName) < strings.ToLower(consumers[j].DestinationName)
 	})
-
 	return consumers, nil
 }
 
@@ -790,40 +763,35 @@ func (a *ArtemisJolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 		return consumers, nil
 	}
 
-	// 2. Fallback: listConsumersAsJSON(java.lang.String) operation on ActiveMQServerControl
-	reqData := JolokiaRequest{
+	mbean := a.ensureConcreteServerControlMBean()
+
+	// 2. Fallback: Artemis 2.x ActiveMQServerControl.listAllConsumersAsJSON() (0-arg)
+	respBytes, err := a.doRequest(JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
-		Operation: "listConsumersAsJSON(java.lang.String)",
-		Arguments: []interface{}{"{}"},
-	}
-
-	respBytes, err := a.doRequest(reqData)
+		Mbean:     mbean,
+		Operation: "listAllConsumersAsJSON()",
+	})
 	if err == nil {
-		rawJSON, mbeanKey := extractJolokiaStringValue(respBytes)
-		if mbeanKey != "" {
-			a.extractBrokerName(mbeanKey)
-		}
-
-		if rawJSON != "" {
-			var rawConsumers []artemisConsumerJSON
-			if unmarshalErr := json.Unmarshal([]byte(rawJSON), &rawConsumers); unmarshalErr != nil {
-				return nil, fmt.Errorf("failed to parse listConsumersAsJSON payload: %w", unmarshalErr)
-			}
-			consumers := make([]domain.Consumer, 0, len(rawConsumers))
-			for _, rc := range rawConsumers {
-				consumers = append(consumers, a.toDomainConsumer(rc))
-			}
-
-			sort.Slice(consumers, func(i, j int) bool {
-				return strings.ToLower(consumers[i].DestinationName) < strings.ToLower(consumers[j].DestinationName)
-			})
+		if consumers, parseErr := a.parseConsumerListResponse(respBytes, "listAllConsumersAsJSON"); parseErr == nil {
 			return consumers, nil
 		}
 	}
 
-	// 3. Fallback: Query consumer MBeans directly
-	return a.fetchArtemisConsumersFromMBeans()
+	// 3. Legacy fallback: listConsumersAsJSON(java.lang.String)
+	legacyResp, legacyErr := a.doRequest(JolokiaRequest{
+		Type:      "exec",
+		Mbean:     mbean,
+		Operation: "listConsumersAsJSON(java.lang.String)",
+		Arguments: []interface{}{""},
+	})
+	if legacyErr == nil {
+		return a.parseConsumerListResponse(legacyResp, "listConsumersAsJSON")
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return nil, legacyErr
 }
 
 type artemisProducerJSON struct {
@@ -848,12 +816,9 @@ type artemisPagedProducerResponse struct {
 }
 
 func toDomainProducer(rp artemisProducerJSON) domain.Producer {
-	pID := fmt.Sprintf("%v", rp.ID)
-	if pID == "" || pID == "<nil>" {
-		pID = fmt.Sprintf("%v", rp.ProducerID)
-	}
-	if pID == "<nil>" {
-		pID = ""
+	pID := formatJolokiaID(rp.ID)
+	if pID == "" {
+		pID = formatJolokiaID(rp.ProducerID)
 	}
 	addr := rp.RemoteAddress
 	if addr == "" {
@@ -922,7 +887,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisProducerPages() ([]domain.Producer, b
 	}
 
 	var paged artemisPagedProducerResponse
-	if err := json.Unmarshal([]byte(rawJSON), &paged); err != nil {
+	if err := decodeJSONWithUseNumber([]byte(rawJSON), &paged); err != nil {
 		return nil, false
 	}
 	if len(paged.Data) == 0 && (paged.Count != 0 || !strings.Contains(rawJSON, `"data"`)) {
@@ -948,7 +913,7 @@ func (a *ArtemisJolokiaClient) fetchArtemisProducerPages() ([]domain.Producer, b
 			break
 		}
 		var nextPaged artemisPagedProducerResponse
-		if err := json.Unmarshal([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
+		if err := decodeJSONWithUseNumber([]byte(nextRaw), &nextPaged); err != nil || len(nextPaged.Data) == 0 {
 			break
 		}
 		for _, rp := range nextPaged.Data {
@@ -972,12 +937,11 @@ func (a *ArtemisJolokiaClient) GetAllProducers() ([]domain.Producer, error) {
 		return producers, nil
 	}
 
-	// 2. Fallback: listProducersAsJSON(java.lang.String)
+	// 2. Fallback: Artemis 2.x ActiveMQServerControl.listProducersInfoAsJSON()
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     a.getServerControlMBean(),
-		Operation: "listProducersAsJSON(java.lang.String)",
-		Arguments: []interface{}{"{}"},
+		Mbean:     a.ensureConcreteServerControlMBean(),
+		Operation: "listProducersInfoAsJSON()",
 	}
 
 	respBytes, err := a.doRequest(reqData)
@@ -994,7 +958,7 @@ func (a *ArtemisJolokiaClient) GetAllProducers() ([]domain.Producer, error) {
 	}
 
 	var rawProducers []artemisProducerJSON
-	if err := json.Unmarshal([]byte(rawJSON), &rawProducers); err != nil {
+	if err := decodeJSONWithUseNumber([]byte(rawJSON), &rawProducers); err != nil {
 		return nil, fmt.Errorf("failed to parse producer list JSON: %w", err)
 	}
 
@@ -1011,6 +975,22 @@ func (a *ArtemisJolokiaClient) GetAllProducers() ([]domain.Producer, error) {
 	return producers, nil
 }
 
+func validateJolokiaCloseResult(respBytes []byte, resourceKind, id string) error {
+	if b, isBool := parseJolokiaExecBool(respBytes); isBool {
+		if !b {
+			return fmt.Errorf("%s %q not found or already closed", resourceKind, id)
+		}
+		return nil
+	}
+	if n, isInt := parseJolokiaExecInt(respBytes); isInt {
+		if n <= 0 {
+			return fmt.Errorf("%s %q not found or already closed (0 affected)", resourceKind, id)
+		}
+		return nil
+	}
+	return nil
+}
+
 // CloseConnection severs an active client connection by its ID.
 func (a *ArtemisJolokiaClient) CloseConnection(connectionID string) error {
 	trimmedID := strings.TrimSpace(connectionID)
@@ -1018,7 +998,7 @@ func (a *ArtemisJolokiaClient) CloseConnection(connectionID string) error {
 		return fmt.Errorf("connectionID cannot be empty")
 	}
 
-	mbean := a.getServerControlMBean()
+	mbean := a.ensureConcreteServerControlMBean()
 
 	// Primary operation: closeConnectionWithID(java.lang.String)
 	reqData := JolokiaRequest{
@@ -1028,40 +1008,41 @@ func (a *ArtemisJolokiaClient) CloseConnection(connectionID string) error {
 		Arguments: []interface{}{trimmedID},
 	}
 
-	_, err := a.doRequest(reqData)
+	respBytes, err := a.doRequest(reqData)
 	if err == nil {
-		return nil
+		return validateJolokiaCloseResult(respBytes, "connection", trimmedID)
 	}
 
-	// Fallback 1: bare operation name
-	reqData.Operation = "closeConnectionWithID"
-	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
-		return nil
-	}
-
-	// Fallback 2: closeConnection(java.lang.String)
-	reqData.Operation = "closeConnection(java.lang.String)"
-	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
-		return nil
-	}
-
-	// Fallback 3: bare closeConnection
-	reqData.Operation = "closeConnection"
-	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
-		return nil
+	// Fallbacks for older brokers / alternate signatures
+	for _, op := range []string{"closeConnectionWithID", "closeConnection(java.lang.String)", "closeConnection"} {
+		reqData.Operation = op
+		if fbBytes, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+			return validateJolokiaCloseResult(fbBytes, "connection", trimmedID)
+		}
 	}
 
 	return err
 }
 
-// CloseSession terminates an active session by its ID (optionally scoped to a connection ID).
+// CloseSession terminates an active session by its ID (resolving connectionID via GetSessions if empty).
 func (a *ArtemisJolokiaClient) CloseSession(connectionID, sessionID string) error {
 	trimmedSession := strings.TrimSpace(sessionID)
 	if trimmedSession == "" {
 		return fmt.Errorf("sessionID cannot be empty")
 	}
 	trimmedConn := strings.TrimSpace(connectionID)
-	mbean := a.getServerControlMBean()
+	mbean := a.ensureConcreteServerControlMBean()
+
+	if trimmedConn == "" {
+		if sessions, listErr := a.GetSessions(); listErr == nil {
+			for _, s := range sessions {
+				if s.ID == trimmedSession && strings.TrimSpace(s.ConnectionID) != "" {
+					trimmedConn = strings.TrimSpace(s.ConnectionID)
+					break
+				}
+			}
+		}
+	}
 
 	var firstErr error
 	if trimmedConn != "" {
@@ -1071,8 +1052,8 @@ func (a *ArtemisJolokiaClient) CloseSession(connectionID, sessionID string) erro
 			Operation: "closeSessionWithID(java.lang.String,java.lang.String)",
 			Arguments: []interface{}{trimmedConn, trimmedSession},
 		}
-		if _, err := a.doRequest(reqTwo); err == nil {
-			return nil
+		if respBytes, err := a.doRequest(reqTwo); err == nil {
+			return validateJolokiaCloseResult(respBytes, "session", trimmedSession)
 		} else {
 			firstErr = err
 		}
@@ -1084,8 +1065,8 @@ func (a *ArtemisJolokiaClient) CloseSession(connectionID, sessionID string) erro
 		Operation: "closeSessionWithID(java.lang.String)",
 		Arguments: []interface{}{trimmedSession},
 	}
-	if _, err := a.doRequest(reqOne); err == nil {
-		return nil
+	if respBytes, err := a.doRequest(reqOne); err == nil {
+		return validateJolokiaCloseResult(respBytes, "session", trimmedSession)
 	} else if firstErr == nil {
 		firstErr = err
 	}
@@ -1100,7 +1081,7 @@ func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
 		return fmt.Errorf("consumerID cannot be empty")
 	}
 
-	mbean := a.getServerControlMBean()
+	mbean := a.ensureConcreteServerControlMBean()
 
 	// Tier 1: Fast path / Mock compatibility with 1-argument closeConsumerWithID
 	reqData := JolokiaRequest{
@@ -1110,13 +1091,17 @@ func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
 		Arguments: []interface{}{trimmedID},
 	}
 
-	_, err := a.doRequest(reqData)
+	respBytes, err := a.doRequest(reqData)
 	if err == nil {
-		return nil
+		return validateJolokiaCloseResult(respBytes, "consumer", trimmedID)
 	}
 
 	// Tier 2: Real Artemis compatibility - resolve sessionID (or connectionID) from GetAllConsumers
 	if consumers, listErr := a.GetAllConsumers(); listErr == nil {
+		if strings.Contains(mbean, "*") {
+			mbean = a.ensureConcreteServerControlMBean()
+			reqData.Mbean = mbean
+		}
 		for _, c := range consumers {
 			if c.ConsumerID != trimmedID {
 				continue
@@ -1128,8 +1113,8 @@ func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
 					Operation: "closeConsumerWithID(java.lang.String,java.lang.String)",
 					Arguments: []interface{}{c.SessionID, trimmedID},
 				}
-				if _, twoArgErr := a.doRequest(twoArgReq); twoArgErr == nil {
-					return nil
+				if twoResp, twoArgErr := a.doRequest(twoArgReq); twoArgErr == nil {
+					return validateJolokiaCloseResult(twoResp, "consumer", trimmedID)
 				}
 			}
 			if c.ConnectionID != "" && c.ConnectionID != c.SessionID {
@@ -1139,18 +1124,19 @@ func (a *ArtemisJolokiaClient) CloseConsumer(consumerID string) error {
 					Operation: "closeConsumerWithID(java.lang.String,java.lang.String)",
 					Arguments: []interface{}{c.ConnectionID, trimmedID},
 				}
-				if _, twoArgErr := a.doRequest(twoArgReq); twoArgErr == nil {
-					return nil
+				if twoResp, twoArgErr := a.doRequest(twoArgReq); twoArgErr == nil {
+					return validateJolokiaCloseResult(twoResp, "consumer", trimmedID)
 				}
 			}
 			break
 		}
 	}
 
-	// Tier 3: Fallback to closeConsumer(java.lang.String) on ServerControl
+	// Tier 3: Fallback to closeConsumer(java.lang.String) on concrete ServerControl MBean
+	reqData.Mbean = mbean
 	reqData.Operation = "closeConsumer(java.lang.String)"
-	if _, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
-		return nil
+	if fbResp, fallbackErr := a.doRequest(reqData); fallbackErr == nil {
+		return validateJolokiaCloseResult(fbResp, "consumer", trimmedID)
 	}
 
 	return err

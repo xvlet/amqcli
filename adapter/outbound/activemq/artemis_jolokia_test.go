@@ -18,7 +18,15 @@ import (
 func TestArtemisJolokiaClient_AllOperations(t *testing.T) {
 	// Mock Jolokia Server for Artemis
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req JolokiaRequest
+		var req struct {
+			Type      string        `json:"type"`
+			Mbean     string        `json:"mbean"`
+			Attribute interface{}   `json:"attribute"`
+			Operation string        `json:"operation"`
+			Path      string        `json:"path"`
+			Value     interface{}   `json:"value"`
+			Arguments []interface{} `json:"arguments"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			// Check if batch request
 			w.WriteHeader(http.StatusOK)
