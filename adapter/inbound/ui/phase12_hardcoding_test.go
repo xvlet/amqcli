@@ -338,4 +338,33 @@ func TestDynamicColumns_ShrinkToFitAndClassicMemoryNoTruncation(t *testing.T) {
 	if w := art.connectionsTable.Columns()[0].Width; w >= 36 {
 		t.Errorf("Artemis Connections Client ID should shrink below 36 for short IDs, got %d", w)
 	}
+
+	// Artemis Sessions, AllConsumers, AllProducers (including secondary columns) and Messages shrink-to-fit
+	art.sessions = []domain.Session{{ID: "s-1", ConnectionID: "c-1", User: "ops"}}
+	art.globalConsumers = []domain.Consumer{{ConsumerID: "con-1", DestinationName: "Q1", SessionID: "s-1", Filter: "", RemoteAddress: "127.0.0.1:1"}}
+	art.globalProducers = []domain.Producer{{ProducerID: "p-1", DestinationName: "Q1", RemoteAddress: "127.0.0.1:1", ConnectionID: "c-1"}}
+	art.messages = []domain.Message{{MessageID: "101", CorrelationID: "k1"}}
+	art.recalculateTableWidths()
+
+	sessCols := art.sessionsTable.Columns()
+	if sessCols[0].Width >= 36 || sessCols[1].Width >= 28 || sessCols[2].Width >= 14 {
+		t.Errorf("Artemis sessionsTable did not shrink primary/secondary columns: %+v", sessCols)
+	}
+	consCols := art.allConsumersTable.Columns()
+	if consCols[0].Width >= 36 || consCols[1].Width >= 24 || consCols[2].Width >= 32 || consCols[4].Width >= 18 {
+		t.Errorf("Artemis allConsumersTable did not shrink primary/secondary columns: %+v", consCols)
+	}
+	prodCols := art.allProducersTable.Columns()
+	if prodCols[0].Width >= 36 || prodCols[1].Width >= 26 || prodCols[5].Width >= 28 {
+		t.Errorf("Artemis allProducersTable did not shrink primary/secondary columns: %+v", prodCols)
+	}
+	msgCols := art.msgTable.Columns()
+	if msgCols[1].Width >= 46 || msgCols[2].Width >= 36 {
+		t.Errorf("Artemis msgTable did not shrink MessageID/CorrelationID: %+v", msgCols)
+	}
+
+	// Empty list falls back to baseline (clamped to maxW)
+	if emptyW := computeDynamicColumnWidth(160, 58, 46, 10, nil); emptyW != 46 {
+		t.Errorf("empty list dynamic width = %d, want baseline 46", emptyW)
+	}
 }

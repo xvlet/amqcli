@@ -715,6 +715,33 @@ func computeClassicUsageColWidths(memBars, diskCells []string) (int, int) {
 	return memW, diskW
 }
 
+func computeClassicUsageWidths(count int, isASCII bool, metricsAt func(int) (int, int64, int64)) (int, int) {
+	memBars := make([]string, count)
+	diskCells := make([]string, count)
+	for i := 0; i < count; i++ {
+		pct, memBytes, storeBytes := metricsAt(i)
+		memBars[i] = makeUsageBar(float64(pct), memBytes, isASCII)
+		diskCells[i] = formatClassicDiskCell(storeBytes)
+	}
+	return computeClassicUsageColWidths(memBars, diskCells)
+}
+
+func fitSecondaryColWidth(values []string, minW, maxW int) int {
+	w := minW
+	for _, v := range values {
+		if cw := runewidth.StringWidth(v) + 2; cw > w {
+			w = cw
+		}
+	}
+	if w > maxW {
+		w = maxW
+	}
+	if w < minW {
+		w = minW
+	}
+	return w
+}
+
 func distributeTwoFlexColumns(slack, baseA, baseB, minA, minB int, valsA, valsB []string) (int, int) {
 	if slack < minA+minB {
 		return minA, minB
@@ -795,13 +822,10 @@ func (m *ClassicAppModel) resizeClassicQueueTable(innerUsableWidth int) {
 		return
 	}
 	isASCII := m.asciiMode || isClassicASCIITerminal()
-	memBars := make([]string, len(m.queues))
-	diskCells := make([]string, len(m.queues))
-	for i, q := range m.queues {
-		memBars[i] = makeUsageBar(float64(q.MemoryPercentUsage), q.MemoryUsageBytes, isASCII)
-		diskCells[i] = formatClassicDiskCell(q.StoreMessageSize)
-	}
-	memW, diskW := computeClassicUsageColWidths(memBars, diskCells)
+	memW, diskW := computeClassicUsageWidths(len(m.queues), isASCII, func(i int) (int, int64, int64) {
+		q := m.queues[i]
+		return q.MemoryPercentUsage, q.MemoryUsageBytes, q.StoreMessageSize
+	})
 	fixedW := 4*12 + memW + diskW + 7*2
 	qNameW := computeDynamicNameWidth(innerUsableWidth, fixedW, queueNames)
 	m.queueTable.SetColumns([]table.Column{
@@ -819,9 +843,6 @@ func (m *ClassicAppModel) resizeClassicMessageTable(innerUsableWidth int) {
 	seqW := computeSeqColWidth(len(m.messages), 7)
 	fixedW := seqW + 12 + 8 + 12 + 20 + 7*2 // 7 columns * 2 cell padding
 	msgSlack := innerUsableWidth - fixedW
-	if msgSlack < 20 {
-		msgSlack = 20
-	}
 	msgIDs := make([]string, len(m.messages))
 	corrIDs := make([]string, len(m.messages))
 	for i, msg := range m.messages {
@@ -876,13 +897,10 @@ func (m *ClassicAppModel) resizeClassicTopicAndDetailTables(innerUsableWidth int
 		})
 	} else {
 		isASCII := m.asciiMode || isClassicASCIITerminal()
-		memBars := make([]string, len(m.topics))
-		diskCells := make([]string, len(m.topics))
-		for i, t := range m.topics {
-			memBars[i] = makeUsageBar(float64(t.MemoryPercentUsage), t.MemoryUsageBytes, isASCII)
-			diskCells[i] = formatClassicDiskCell(t.StoreMessageSize)
-		}
-		memW, diskW := computeClassicUsageColWidths(memBars, diskCells)
+		memW, diskW := computeClassicUsageWidths(len(m.topics), isASCII, func(i int) (int, int64, int64) {
+			t := m.topics[i]
+			return t.MemoryPercentUsage, t.MemoryUsageBytes, t.StoreMessageSize
+		})
 		fixedW := 3*12 + memW + diskW + 6*2
 		topNameW := computeDynamicNameWidth(innerUsableWidth, fixedW, topicNames)
 		m.topicTable.SetColumns([]table.Column{

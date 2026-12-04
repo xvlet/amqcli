@@ -810,9 +810,6 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 
 	seqW := computeSeqColWidth(len(m.messages), 7)
 	msgSlack := innerUsableWidth - (seqW + 12 + 8 + 12 + 24 + 10 + 8*2)
-	if msgSlack < 20 {
-		msgSlack = 20
-	}
 	msgIDs := make([]string, len(m.messages))
 	corrIDs := make([]string, len(m.messages))
 	for i, msg := range m.messages {
@@ -875,42 +872,69 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	}
 
 	consIDs := make([]string, len(m.globalConsumers))
+	consQueues := make([]string, len(m.globalConsumers))
+	consSessions := make([]string, len(m.globalConsumers))
+	consFilters := make([]string, len(m.globalConsumers))
+	consAddrs := make([]string, len(m.globalConsumers))
 	for i, c := range m.globalConsumers {
 		consIDs[i] = c.ConsumerID
+		consQueues[i] = c.DestinationName
+		consSessions[i] = c.SessionID
+		consFilters[i] = c.Filter
+		consAddrs[i] = c.RemoteAddress
 	}
-	allConSlack := computeDynamicColumnWidth(innerUsableWidth, 24+32+20+18+22+6*2, 36, 13, consIDs)
+	consQueueW := fitSecondaryColWidth(consQueues, 12, 32)
+	consSessW := fitSecondaryColWidth(consSessions, 12, 32)
+	consFilterW := fitSecondaryColWidth(consFilters, 8, 24)
+	consAddrW := fitSecondaryColWidth(consAddrs, 16, 26)
+	allConSlack := computeDynamicColumnWidth(innerUsableWidth, consQueueW+consSessW+20+consFilterW+consAddrW+6*2, 36, 13, consIDs)
 	m.allConsumersTable.SetColumns([]table.Column{
 		{Title: "Consumer ID", Width: allConSlack},
-		{Title: "Queue Name", Width: 24},
-		{Title: "Session ID", Width: 32},
+		{Title: "Queue Name", Width: consQueueW},
+		{Title: "Session ID", Width: consSessW},
 		{Title: "Creation Time", Width: 20},
-		{Title: "Filter", Width: 18},
-		{Title: "Remote Address", Width: 22},
+		{Title: "Filter", Width: consFilterW},
+		{Title: "Remote Address", Width: consAddrW},
 	})
 
 	prodIDs := make([]string, len(m.globalProducers))
+	prodDests := make([]string, len(m.globalProducers))
+	prodAddrs := make([]string, len(m.globalProducers))
+	prodConns := make([]string, len(m.globalProducers))
 	for i, p := range m.globalProducers {
 		prodIDs[i] = p.ProducerID
+		prodDests[i] = p.DestinationName
+		prodAddrs[i] = p.RemoteAddress
+		prodConns[i] = p.ConnectionID
 	}
-	allProdSlack := computeDynamicColumnWidth(innerUsableWidth, 26+22+12+12+28+6*2, 36, 13, prodIDs)
+	prodDestW := fitSecondaryColWidth(prodDests, 13, 32)
+	prodAddrW := fitSecondaryColWidth(prodAddrs, 16, 26)
+	prodConnW := fitSecondaryColWidth(prodConns, 15, 32)
+	allProdSlack := computeDynamicColumnWidth(innerUsableWidth, prodDestW+prodAddrW+12+12+prodConnW+6*2, 36, 13, prodIDs)
 	m.allProducersTable.SetColumns([]table.Column{
 		{Title: "Producer ID", Width: allProdSlack},
-		{Title: "Destination", Width: 26},
-		{Title: "Remote Address", Width: 22},
+		{Title: "Destination", Width: prodDestW},
+		{Title: "Remote Address", Width: prodAddrW},
 		{Title: "Sent", Width: 12},
 		{Title: "User", Width: 12},
-		{Title: "Connection ID", Width: 28},
+		{Title: "Connection ID", Width: prodConnW},
 	})
 
 	sessIDs := make([]string, len(m.sessions))
+	sessConns := make([]string, len(m.sessions))
+	sessUsers := make([]string, len(m.sessions))
 	for i, s := range m.sessions {
 		sessIDs[i] = s.ID
+		sessConns[i] = s.ConnectionID
+		sessUsers[i] = s.User
 	}
-	sessSlack := computeDynamicColumnWidth(innerUsableWidth, 28+14+10+10+20+6*2, 36, 12, sessIDs)
+	sessConnW := fitSecondaryColWidth(sessConns, 15, 32)
+	sessUserW := fitSecondaryColWidth(sessUsers, 8, 20)
+	sessSlack := computeDynamicColumnWidth(innerUsableWidth, sessConnW+sessUserW+10+10+20+6*2, 36, 12, sessIDs)
 	m.sessionsTable.SetColumns([]table.Column{
 		{Title: "Session ID", Width: sessSlack},
-		{Title: "Connection ID", Width: 28},
-		{Title: "User", Width: 14},
+		{Title: "Connection ID", Width: sessConnW},
+		{Title: "User", Width: sessUserW},
 		{Title: fmt.Sprintf("%10s", "Consumers"), Width: 10},
 		{Title: fmt.Sprintf("%10s", "Producers"), Width: 10},
 		{Title: "Creation Time", Width: 20},
