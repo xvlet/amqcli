@@ -3,6 +3,7 @@ package activemq
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -11,6 +12,83 @@ import (
 
 	"github.com/xvlet/amqcli/domain"
 )
+
+var errAmbiguousMessageID = errors.New("ambiguous message ID matched multiple messages")
+
+func buildArtemisMessageIDFilter(id string) string {
+	escapedID := escapeSQLSelectorValue(id)
+	return fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
+}
+
+func (a *ArtemisJolokiaClient) ensureSingleFilterMatch(queueMBean, filter, targetID, queueName string) error {
+	req := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: "countMessages(java.lang.String)",
+		Arguments: []interface{}{filter},
+	}
+	respBytes, err := a.doRequest(req)
+	if err != nil {
+		return fmt.Errorf("cannot verify single-message match via countMessages for %q on queue %q: %w", targetID, queueName, err)
+	}
+	n, countErr := parseExecCount(respBytes, "countMessages")
+	if countErr != nil {
+		return fmt.Errorf("cannot verify single-message match via countMessages for %q on queue %q: %w", targetID, queueName, countErr)
+	}
+	if n > 1 {
+		return fmt.Errorf("%w: filter matched %d messages for %q on queue %q; refusing multi-message operation", errAmbiguousMessageID, n, targetID, queueName)
+	}
+	return nil
+}
+
+func (a *ArtemisJolokiaClient) execSingleMessageFilterFallback(
+	queueMBean, operation string,
+	extraArgs []interface{},
+	action, trimmedID, queueName, primaryOp string,
+	primaryErr error,
+) error {
+	filter := buildArtemisMessageIDFilter(trimmedID)
+	if err := a.ensureSingleFilterMatch(queueMBean, filter, trimmedID, queueName); err != nil {
+		return err
+	}
+	args := make([]interface{}, 0, 1+len(extraArgs))
+	args = append(args, filter)
+	args = append(args, extraArgs...)
+	reqData := JolokiaRequest{
+		Type:      "exec",
+		Mbean:     queueMBean,
+		Operation: operation,
+		Arguments: args,
+	}
+	respBytes, err := a.doRequest(reqData)
+	if err != nil {
+		if primaryErr != nil {
+			return fmt.Errorf("%s failed (%v); fallback %s failed: %w", primaryOp, primaryErr, operation, err)
+		}
+		return err
+	}
+	if valErr := validateExecAffected(respBytes, action, trimmedID, queueName); valErr != nil {
+		if primaryErr != nil {
+			return fmt.Errorf("%s failed (%v); fallback %w", primaryOp, primaryErr, valErr)
+		}
+		return valErr
+	}
+	return nil
+}
+
+func (a *ArtemisJolokiaClient) resolveTargetNumericID(queueName, trimmedID string) (int64, bool, error) {
+	if numID, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr == nil {
+		return numID, true, nil
+	}
+	numID, err := a.resolveNumericMessageID(queueName, trimmedID)
+	if err != nil {
+		if errors.Is(err, errAmbiguousMessageID) {
+			return 0, false, err
+		}
+		return 0, false, nil
+	}
+	return numID, true, nil
+}
 
 func (a *ArtemisJolokiaClient) PurgeQueue(name string) error {
 	queueMBean, err := a.findQueueMBean(name)
@@ -83,7 +161,11 @@ func (a *ArtemisJolokiaClient) RemoveMessage(queueName string, messageID string)
 
 	var primaryErr error
 	// Artemis removeMessage can take long messageID or string filter
-	if numID, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr == nil {
+	numID, hasNumID, resolveErr := a.resolveTargetNumericID(queueName, trimmedID)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if hasNumID {
 		reqData := JolokiaRequest{
 			Type:      "exec",
 			Mbean:     queueMBean,
@@ -97,29 +179,11 @@ func (a *ArtemisJolokiaClient) RemoveMessage(queueName string, messageID string)
 		primaryErr = err
 	}
 
-	// Fallback using filter
-	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
-	reqData := JolokiaRequest{
-		Type:      "exec",
-		Mbean:     queueMBean,
-		Operation: "removeMessages(java.lang.String)",
-		Arguments: []interface{}{filter},
-	}
-	respBytes, err := a.doRequest(reqData)
-	if err != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("removeMessage failed (%v); fallback removeMessages failed: %w", primaryErr, err)
-		}
-		return err
-	}
-	if valErr := validateExecAffected(respBytes, "removed", trimmedID, queueName); valErr != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("removeMessage failed (%v); fallback %w", primaryErr, valErr)
-		}
-		return valErr
-	}
-	return nil
+	// Fallback using filter (pre-checked to prevent multi-message deletion on non-unique AMQUserID)
+	return a.execSingleMessageFilterFallback(
+		queueMBean, "removeMessages(java.lang.String)", nil,
+		"removed", trimmedID, queueName, "removeMessage", primaryErr,
+	)
 }
 
 // RemoveMessagesByFilter removes messages matching an Artemis SQL filter expression
@@ -202,7 +266,11 @@ func (a *ArtemisJolokiaClient) MoveMessage(queueName string, messageID string, d
 
 	var primaryErr error
 	// Primary (Artemis 2.x QueueControl): moveMessage(long, java.lang.String)
-	if numID, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr == nil {
+	numID, hasNumID, resolveErr := a.resolveTargetNumericID(queueName, trimmedID)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if hasNumID {
 		reqLong := JolokiaRequest{
 			Type:      "exec",
 			Mbean:     queueMBean,
@@ -217,63 +285,59 @@ func (a *ArtemisJolokiaClient) MoveMessage(queueName string, messageID string, d
 	}
 
 	// Fallback using filter for non-numeric IDs or brokers without moveMessage(long,String)
-	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
-	reqData := JolokiaRequest{
-		Type:      "exec",
-		Mbean:     queueMBean,
-		Operation: "moveMessages(java.lang.String,java.lang.String)",
-		Arguments: []interface{}{filter, trimmedDest},
-	}
-
-	respBytes, err := a.doRequest(reqData)
-	if err != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("moveMessage failed (%v); fallback moveMessages failed: %w", primaryErr, err)
-		}
-		return err
-	}
-	if valErr := validateExecAffected(respBytes, "moved", trimmedID, queueName); valErr != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("moveMessage failed (%v); fallback %w", primaryErr, valErr)
-		}
-		return valErr
-	}
-	return nil
+	return a.execSingleMessageFilterFallback(
+		queueMBean, "moveMessages(java.lang.String,java.lang.String)", []interface{}{trimmedDest},
+		"moved", trimmedID, queueName, "moveMessage", primaryErr,
+	)
 }
 
 func (a *ArtemisJolokiaClient) resolveNumericMessageID(queueName, targetID string) (int64, error) {
-	escapedID := strings.ReplaceAll(targetID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
+	filter := buildArtemisMessageIDFilter(targetID)
 
-	if msgs, err := a.BrowseQueueViaJolokia(queueName, 50, filter); err == nil {
+	collectMatches := func(msgs []domain.Message, allowSingleFallback bool) []int64 {
+		seen := make(map[int64]struct{})
+		var matched []int64
 		for _, m := range msgs {
-			if numID, parseErr := strconv.ParseInt(strings.TrimSpace(m.MessageID), 10, 64); parseErr == nil {
-				if len(msgs) == 1 ||
-					m.Headers["userID"] == targetID ||
-					m.Headers["JMSMessageID"] == targetID ||
-					m.Properties["AMQUserID"] == targetID ||
-					m.Properties["JMSMessageID"] == targetID {
-					return numID, nil
+			numID, parseErr := strconv.ParseInt(strings.TrimSpace(m.MessageID), 10, 64)
+			if parseErr != nil {
+				continue
+			}
+			isMatch := m.Headers["userID"] == targetID ||
+				m.Headers["JMSMessageID"] == targetID ||
+				m.Properties["AMQUserID"] == targetID ||
+				m.Properties["JMSMessageID"] == targetID ||
+				(allowSingleFallback && len(msgs) == 1)
+			if isMatch {
+				if _, dup := seen[numID]; !dup {
+					seen[numID] = struct{}{}
+					matched = append(matched, numID)
 				}
 			}
+		}
+		return matched
+	}
+
+	if msgs, err := a.BrowseQueueViaJolokia(queueName, 50, filter); err == nil {
+		matched := collectMatches(msgs, true)
+		if len(matched) > 1 {
+			return 0, fmt.Errorf("%w: %d messages matched %q on queue %q", errAmbiguousMessageID, len(matched), targetID, queueName)
+		}
+		if len(matched) == 1 {
+			return matched[0], nil
 		}
 	}
 
 	if msgs, err := a.BrowseQueueViaJolokia(queueName, a.effectiveBrowseLimit(), ""); err == nil {
-		for _, m := range msgs {
-			if m.Headers["userID"] == targetID ||
-				m.Headers["JMSMessageID"] == targetID ||
-				m.Properties["AMQUserID"] == targetID ||
-				m.Properties["JMSMessageID"] == targetID {
-				if numID, parseErr := strconv.ParseInt(strings.TrimSpace(m.MessageID), 10, 64); parseErr == nil {
-					return numID, nil
-				}
-			}
+		matched := collectMatches(msgs, false)
+		if len(matched) > 1 {
+			return 0, fmt.Errorf("%w: %d messages matched %q on queue %q", errAmbiguousMessageID, len(matched), targetID, queueName)
+		}
+		if len(matched) == 1 {
+			return matched[0], nil
 		}
 	}
 
-	return 0, fmt.Errorf("artemis copyMessage could not resolve numeric message ID for %q on queue %q", targetID, queueName)
+	return 0, fmt.Errorf("artemis could not resolve numeric message ID for %q on queue %q", targetID, queueName)
 }
 
 func (a *ArtemisJolokiaClient) CopyMessage(queueName string, messageID string, destQueue string) error {
@@ -327,7 +391,11 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 	}
 
 	var primaryErr error
-	if numID, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr == nil {
+	numID, hasNumID, resolveErr := a.resolveTargetNumericID(queueName, trimmedID)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if hasNumID {
 		reqData := JolokiaRequest{
 			Type:      "exec",
 			Mbean:     queueMBean,
@@ -341,29 +409,10 @@ func (a *ArtemisJolokiaClient) RetryMessage(queueName string, messageID string) 
 		primaryErr = err
 	}
 
-	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
-	reqData := JolokiaRequest{
-		Type:      "exec",
-		Mbean:     queueMBean,
-		Operation: "retryMessages(java.lang.String)",
-		Arguments: []interface{}{filter},
-	}
-
-	respBytes, err := a.doRequest(reqData)
-	if err != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("retryMessage failed (%v); fallback retryMessages failed: %w", primaryErr, err)
-		}
-		return err
-	}
-	if valErr := validateExecAffected(respBytes, "retried", trimmedID, queueName); valErr != nil {
-		if primaryErr != nil {
-			return fmt.Errorf("retryMessage failed (%v); fallback %w", primaryErr, valErr)
-		}
-		return valErr
-	}
-	return nil
+	return a.execSingleMessageFilterFallback(
+		queueMBean, "retryMessages(java.lang.String)", nil,
+		"retried", trimmedID, queueName, "retryMessage", primaryErr,
+	)
 }
 
 func (a *ArtemisJolokiaClient) RetryAllMessages(queueName string) (int, error) {
@@ -448,7 +497,11 @@ func (a *ArtemisJolokiaClient) ChangeMessagePriority(queueName, routingType, mes
 	}
 
 	var firstErr error
-	if numID, parseErr := strconv.ParseInt(trimmedID, 10, 64); parseErr == nil {
+	numID, hasNumID, resolveErr := a.resolveTargetNumericID(queueName, trimmedID)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if hasNumID {
 		reqLong := JolokiaRequest{
 			Type:      "exec",
 			Mbean:     queueMBean,
@@ -462,18 +515,18 @@ func (a *ArtemisJolokiaClient) ChangeMessagePriority(queueName, routingType, mes
 		}
 	}
 
-	escapedID := strings.ReplaceAll(trimmedID, "'", "''")
-	filter := fmt.Sprintf("JMSMessageID = '%s' OR AMQUserID = '%s'", escapedID, escapedID)
-	reqFilter := JolokiaRequest{
-		Type:      "exec",
-		Mbean:     queueMBean,
-		Operation: "changeMessagesPriority(java.lang.String,int)",
-		Arguments: []interface{}{filter, newPriority},
-	}
-	if respBytes, err := a.doRequest(reqFilter); err == nil {
-		return validateExecAffected(respBytes, "priority changed", trimmedID, queueName)
-	} else if firstErr == nil {
-		firstErr = err
+	if err := a.execSingleMessageFilterFallback(
+		queueMBean, "changeMessagesPriority(java.lang.String,int)", []interface{}{newPriority},
+		"priority changed", trimmedID, queueName, "changeMessagePriority", nil,
+	); err == nil {
+		return nil
+	} else {
+		if errors.Is(err, errAmbiguousMessageID) {
+			return err
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
 
 	reqStr := JolokiaRequest{

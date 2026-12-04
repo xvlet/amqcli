@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,14 +16,16 @@ import (
 )
 
 type JolokiaClient struct {
-	url            string
-	originOverride string
-	username       string
-	password       string
-	brokerNameMu   sync.RWMutex
-	resolveMu      sync.Mutex
-	brokerName     string
-	client         *http.Client
+	url              string
+	originOverride   string
+	username         string
+	password         string
+	brokerNameMu     sync.RWMutex
+	resolveMu        sync.Mutex
+	brokerName       string
+	maxResponseBytes int64
+	tlsErr           error
+	client           *http.Client
 }
 
 func (j *JolokiaClient) getBrokerName() string {
@@ -46,15 +47,70 @@ func extractMBeanProperty(mbean, prop string) string {
 		propsPart = mbean[idx+1:]
 	}
 	prefix := prop + "="
-	for _, part := range strings.Split(propsPart, ",") {
+	for _, part := range splitJMXProperties(propsPart) {
 		part = strings.TrimSpace(part)
 		if strings.HasPrefix(part, prefix) {
-			val := strings.TrimPrefix(part, prefix)
-			val = strings.Trim(val, "\"")
-			return val
+			return unquoteJMXValue(strings.TrimPrefix(part, prefix))
 		}
 	}
 	return ""
+}
+
+// splitJMXProperties splits a JMX ObjectName key=value property list on top-level commas,
+// ignoring commas inside quoted values.
+func splitJMXProperties(props string) []string {
+	var parts []string
+	start := 0
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(props); i++ {
+		ch := props[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inQuotes {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuotes = !inQuotes
+			continue
+		}
+		if ch == ',' && !inQuotes {
+			parts = append(parts, props[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, props[start:])
+	return parts
+}
+
+// unquoteJMXValue reverses JMX ObjectName.quote() escaping when s is enclosed in quotes.
+func unquoteJMXValue(s string) string {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return s
+	}
+	inner := s[1 : len(s)-1]
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+			switch inner[i] {
+			case 'n':
+				b.WriteByte('\n')
+			case '\\', '"', '*', '?':
+				b.WriteByte(inner[i])
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(inner[i])
+			}
+			continue
+		}
+		b.WriteByte(inner[i])
+	}
+	return b.String()
 }
 
 func isClassicMBeanNotFound(err error) bool {
@@ -137,15 +193,17 @@ func NewJolokiaClient(cfg config.ActiveMQConfig) *JolokiaClient {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	tlsCfg, _ := buildTLSConfig(cfg.TLS)
+	tlsCfg, tlsErr := buildTLSConfig(cfg.TLS)
 
 	return &JolokiaClient{
-		url:            jolokiaURL,
-		originOverride: resolveJolokiaOriginOverride(cfg),
-		username:       cfg.Username,
-		password:       cfg.Password,
-		brokerName:     "",
-		client:         newHTTPClient(timeout, tlsCfg),
+		url:              jolokiaURL,
+		originOverride:   resolveJolokiaOriginOverride(cfg),
+		username:         cfg.Username,
+		password:         cfg.Password,
+		brokerName:       "",
+		maxResponseBytes: cfg.Jmx.MaxResponseBytes,
+		tlsErr:           tlsErr,
+		client:           newHTTPClient(timeout, tlsCfg),
 	}
 }
 
@@ -172,6 +230,9 @@ func (j *JolokiaClient) setCommonHeaders(req *http.Request) {
 }
 
 func (j *JolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error) {
+	if j.tlsErr != nil {
+		return nil, j.tlsErr
+	}
 	b, err := json.Marshal(reqData)
 	if err != nil {
 		return nil, err
@@ -190,7 +251,7 @@ func (j *JolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := readBoundedBody(resp.Body, j.maxResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +275,7 @@ func (j *JolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error) {
 			return nil, fmt.Errorf("jolokia error (status %d): %s", baseResp.Status, errDetail)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, truncateForError(string(respBytes), defaultErrorBodyMaxLen))
 		}
 		return respBytes, nil
 	} else {
@@ -224,7 +285,7 @@ func (j *JolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error) {
 		if resp.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("jolokia access forbidden (403): check origins/permissions")
 		}
-		trimmed := strings.TrimSpace(string(respBytes))
+		trimmed := truncateForError(string(respBytes), defaultErrorBodyMaxLen)
 		if strings.HasPrefix(trimmed, "<") {
 			return nil, fmt.Errorf("jolokia returned HTML instead of JSON (status %d): check URL and credentials", resp.StatusCode)
 		}
@@ -422,7 +483,7 @@ func (j *JolokiaClient) GetAcceptors() ([]domain.Acceptor, error) {
 
 	reqData := JolokiaRequest{
 		Type:  "read",
-		Mbean: fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*", bn),
+		Mbean: fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*", classicJMXValue(bn)),
 	}
 
 	respBytes, err := j.doRequest(reqData)
@@ -785,7 +846,7 @@ func parseClassicSubscriptionAttr(id string, props map[string]interface{}) (doma
 }
 
 func (j *JolokiaClient) populateClassicConsumerRemoteAddrs(consumers []domain.Consumer, consumerIndices []int, batchReqs []JolokiaRequest) {
-	if len(batchReqs) == 0 {
+	if len(batchReqs) == 0 || j.tlsErr != nil {
 		return
 	}
 	b, mErr := json.Marshal(batchReqs)
@@ -806,7 +867,7 @@ func (j *JolokiaClient) populateClassicConsumerRemoteAddrs(consumers []domain.Co
 	if resp.StatusCode != http.StatusOK {
 		return
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, j.maxResponseBytes)
 	if err != nil {
 		return
 	}
@@ -897,7 +958,7 @@ func (j *JolokiaClient) GetAllConsumers() ([]domain.Consumer, error) {
 }
 
 func (j *JolokiaClient) readClassicQueueAttrs(bn, name string) (*domain.QueueDetail, error) {
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, name)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(name))
 	respBytes, err := j.doRequest(JolokiaRequest{
 		Type:  "read",
 		Mbean: mbean,
@@ -959,7 +1020,7 @@ func (j *JolokiaClient) readClassicQueueAttrs(bn, name string) (*domain.QueueDet
 }
 
 func (j *JolokiaClient) readClassicQueueSubscribers(bn, name string, qd *domain.QueueDetail) error {
-	consumerPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Queue,destinationName=%s,consumerId=*,*", bn, name)
+	consumerPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Queue,destinationName=%s,consumerId=*,*", classicJMXValue(bn), classicJMXValue(name))
 	consRespBytes, err := j.doRequest(JolokiaRequest{
 		Type:  "read",
 		Mbean: consumerPattern,
@@ -1107,7 +1168,7 @@ func parseClassicProducerMBean(id string, props map[string]interface{}) domain.P
 func (j *JolokiaClient) fetchClassicClientRemoteAddrs(bn string) map[string]string {
 	reqData := JolokiaRequest{
 		Type:      "read",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=clientId,connectionName=*", bn),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=clientId,connectionName=*", classicJMXValue(bn)),
 		Attribute: "ClientId,RemoteAddress",
 	}
 	respBytes, err := j.doRequest(reqData)
@@ -1139,8 +1200,8 @@ func (j *JolokiaClient) GetAllProducers() ([]domain.Producer, error) {
 	}
 
 	patterns := []string{
-		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Producer,*", bn),
-		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=dynamicProducer,*", bn),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Producer,*", classicJMXValue(bn)),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=dynamicProducer,*", classicJMXValue(bn)),
 	}
 
 	mergedValues := make(map[string]map[string]interface{})
@@ -1200,7 +1261,7 @@ func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error)
 		return nil, err
 	}
 
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Topic,destinationName=%s", bn, name)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Topic,destinationName=%s", classicJMXValue(bn), classicJMXValue(name))
 	reqData := JolokiaRequest{
 		Type:  "read",
 		Mbean: mbean,
@@ -1242,7 +1303,7 @@ func (j *JolokiaClient) GetTopicDetail(name string) (*domain.TopicDetail, error)
 	}
 
 	// Fetch Subscribers for this Topic
-	subPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Topic,destinationName=%s,consumerId=*,*", bn, name)
+	subPattern := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,endpoint=Consumer,destinationType=Topic,destinationName=%s,consumerId=*,*", classicJMXValue(bn), classicJMXValue(name))
 	subReq := JolokiaRequest{
 		Type:  "read",
 		Mbean: subPattern,

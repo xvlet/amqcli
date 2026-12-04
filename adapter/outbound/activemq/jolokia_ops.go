@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -20,7 +19,7 @@ func (j *JolokiaClient) CreateQueue(name string) error {
 	}
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", bn),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", classicJMXValue(bn)),
 		Operation: "addQueue",
 		Arguments: []interface{}{name},
 	}
@@ -47,7 +46,7 @@ func (j *JolokiaClient) DeleteQueue(name string) error {
 	}
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", bn),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", classicJMXValue(bn)),
 		Operation: "removeQueue",
 		Arguments: []interface{}{name},
 	}
@@ -62,7 +61,7 @@ func (j *JolokiaClient) CreateTopic(name string) error {
 	}
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", bn),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", classicJMXValue(bn)),
 		Operation: "addTopic",
 		Arguments: []interface{}{name},
 	}
@@ -77,7 +76,7 @@ func (j *JolokiaClient) DeleteTopic(name string) error {
 	}
 	reqData := JolokiaRequest{
 		Type:      "exec",
-		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", bn),
+		Mbean:     fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", classicJMXValue(bn)),
 		Operation: "removeTopic",
 		Arguments: []interface{}{name},
 	}
@@ -90,7 +89,7 @@ func (j *JolokiaClient) PurgeQueue(name string) error {
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, name)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(name))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -116,7 +115,7 @@ func (j *JolokiaClient) RemoveMessage(queueName string, messageID string) error 
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -132,7 +131,7 @@ func (j *JolokiaClient) MoveMessage(queueName string, messageID string, destQueu
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -148,7 +147,7 @@ func (j *JolokiaClient) CopyMessage(queueName string, messageID string, destQueu
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -164,7 +163,7 @@ func (j *JolokiaClient) RetryMessage(queueName string, messageID string) error {
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -180,7 +179,7 @@ func (j *JolokiaClient) MoveAllMessages(queueName string, destQueue string) (int
 	if err != nil {
 		return 0, err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	reqData := JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -208,7 +207,7 @@ func (j *JolokiaClient) PauseQueue(queueName, _ string) error {
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	_, err = j.doRequest(JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -222,7 +221,7 @@ func (j *JolokiaClient) ResumeQueue(queueName, _ string) error {
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	_, err = j.doRequest(JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -236,7 +235,7 @@ func (j *JolokiaClient) ResetQueueMessageCounter(queueName, _ string) error {
 	if err != nil {
 		return err
 	}
-	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, queueName)
+	mbean := fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(queueName))
 	_, err = j.doRequest(JolokiaRequest{
 		Type:      "exec",
 		Mbean:     mbean,
@@ -246,6 +245,9 @@ func (j *JolokiaClient) ResetQueueMessageCounter(queueName, _ string) error {
 }
 
 func (j *JolokiaClient) doMultiAttrRead(mbean string, attributes []string) ([]byte, error) {
+	if j.tlsErr != nil {
+		return nil, j.tlsErr
+	}
 	b, err := json.Marshal(jolokiaMultiAttrRequest{
 		Type:      "read",
 		Mbean:     mbean,
@@ -268,7 +270,7 @@ func (j *JolokiaClient) doMultiAttrRead(mbean string, attributes []string) ([]by
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := readBoundedBody(resp.Body, j.maxResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +293,7 @@ func (j *JolokiaClient) doMultiAttrRead(mbean string, attributes []string) ([]by
 			return nil, fmt.Errorf("jolokia error (status %d): %s", baseResp.Status, errDetail)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			return nil, fmt.Errorf("jolokia HTTP error (status %d): %s", resp.StatusCode, truncateForError(string(respBytes), defaultErrorBodyMaxLen))
 		}
 		return respBytes, nil
 	}
@@ -301,7 +303,7 @@ func (j *JolokiaClient) doMultiAttrRead(mbean string, attributes []string) ([]by
 	if resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("jolokia access forbidden (403): check origins/permissions")
 	}
-	trimmed := strings.TrimSpace(string(respBytes))
+	trimmed := truncateForError(string(respBytes), defaultErrorBodyMaxLen)
 	if strings.HasPrefix(trimmed, "<") {
 		return nil, fmt.Errorf("jolokia returned HTML instead of JSON (status %d): check URL and credentials", resp.StatusCode)
 	}
@@ -332,9 +334,9 @@ func (j *JolokiaClient) CloseConnection(connectionID string) error {
 	}
 
 	patterns := []string{
-		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=clientId,connectionName=*", bn),
-		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=remoteAddress,connectionName=*", bn),
-		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionName=*", bn),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=clientId,connectionName=*", classicJMXValue(bn)),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionViewType=remoteAddress,connectionName=*", classicJMXValue(bn)),
+		fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,connector=clientConnectors,connectorName=*,connectionName=*", classicJMXValue(bn)),
 	}
 
 	targetAddr := strings.TrimPrefix(target, "tcp://")
@@ -409,6 +411,9 @@ func (j *JolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 		},
 	}
 
+	if j.tlsErr != nil {
+		return stats, j.tlsErr
+	}
 	b, err := json.Marshal(batchReq)
 	if err != nil {
 		return stats, err
@@ -430,7 +435,7 @@ func (j *JolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 		return stats, fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, j.maxResponseBytes)
 	if err != nil {
 		return stats, err
 	}
@@ -666,7 +671,7 @@ func (j *JolokiaClient) resolveJMXTargetMBean(targetType, queueName, _ string) (
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", bn), nil
+		return fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s", classicJMXValue(bn)), nil
 	}
 	if strings.EqualFold(target, "queue") {
 		q := strings.TrimSpace(queueName)
@@ -677,7 +682,7 @@ func (j *JolokiaClient) resolveJMXTargetMBean(targetType, queueName, _ string) (
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", bn, q), nil
+		return fmt.Sprintf("org.apache.activemq:type=Broker,brokerName=%s,destinationType=Queue,destinationName=%s", classicJMXValue(bn), classicJMXValue(q)), nil
 	}
 	if strings.EqualFold(target, "acceptor") || strings.EqualFold(target, "address") {
 		return "", fmt.Errorf("%w: JMX target type %q is not supported on ActiveMQ Classic", domain.ErrUnsupported, targetType)

@@ -33,6 +33,7 @@ type StompClient struct {
 	deleteTimeout  time.Duration
 	prefetchSize   int
 	browseLimit    int
+	tlsEnabled     bool
 	tlsConfig      *tls.Config
 	tlsErr         error
 }
@@ -84,6 +85,7 @@ func NewStompClient(cfg config.ActiveMQConfig) *StompClient {
 		deleteTimeout:  delTimeout,
 		prefetchSize:   prefetch,
 		browseLimit:    bLimit,
+		tlsEnabled:     cfg.TLS.Enabled,
 		tlsConfig:      tlsCfg,
 		tlsErr:         tlsErr,
 	}
@@ -130,7 +132,7 @@ func (s *StompClient) connect() (*stomp.Conn, error) {
 		rawConn net.Conn
 		err     error
 	)
-	if s.tlsConfig != nil {
+	if s.tlsEnabled && s.tlsConfig != nil {
 		dialer := &net.Dialer{Timeout: dialTimeout}
 		rawConn, err = tls.DialWithDialer(dialer, "tcp", s.url, s.tlsConfig)
 	} else {

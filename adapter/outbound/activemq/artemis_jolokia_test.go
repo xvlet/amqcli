@@ -2381,6 +2381,9 @@ func TestArtemisJolokiaClient_ExpireAndChangePriorityAndQueueCounters(t *testing
 				}
 				_, _ = w.Write([]byte(`{"status":200,"value":true}`))
 				return
+			case "countMessages(java.lang.String)":
+				_, _ = w.Write([]byte(`{"status":200,"value":1}`))
+				return
 			case "changeMessagesPriority(java.lang.String,int)":
 				_, _ = w.Write([]byte(`{"status":200,"value":1}`))
 				return
@@ -2870,6 +2873,9 @@ func TestArtemisJolokiaClient_MoveAndCopyMessage_RealArtemisSignatures(t *testin
 					return
 				}
 				_, _ = w.Write([]byte(`{"status":200,"value":false}`))
+				return
+			case "countMessages(java.lang.String)":
+				_, _ = w.Write([]byte(`{"status":200,"value":1}`))
 				return
 			case "moveMessages(java.lang.String,java.lang.String)":
 				filter, _ := req.Arguments[0].(string)

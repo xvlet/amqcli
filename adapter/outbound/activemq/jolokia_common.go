@@ -2,6 +2,7 @@ package activemq
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/xvlet/amqcli/config"
 )
+
+const defaultErrorBodyMaxLen = 512
 
 var (
 	clientPIDRegex       = regexp.MustCompile(`(?:^|[^0-9])([0-9]{4,8})(?:$|[^0-9])`)
@@ -218,4 +221,75 @@ func hasUnescapedJMXWildcard(mbean string) bool {
 		}
 	}
 	return false
+}
+
+// readBoundedBody reads at most limit bytes from r (defaulting to config.DefaultJmxMaxResponseBytes).
+// Returns an error if the stream exceeds limit so hostile or misconfigured endpoints cannot exhaust memory.
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = config.DefaultJmxMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("jolokia response body exceeded limit of %d bytes (adjust jmx.max_response_bytes if needed)", limit)
+	}
+	return data, nil
+}
+
+// truncateForError trims whitespace and caps error-message body echoes to maxLen bytes.
+func truncateForError(s string, maxLen int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxLen <= 0 {
+		maxLen = defaultErrorBodyMaxLen
+	}
+	if len(trimmed) > maxLen {
+		return trimmed[:maxLen] + "..."
+	}
+	return trimmed
+}
+
+// quoteJMXValue applies JMX ObjectName.quote() escaping.
+func quoteJMXValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '*':
+			b.WriteString(`\*`)
+		case '?':
+			b.WriteString(`\?`)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// needsJMXQuoting reports whether s contains JMX ObjectName special characters requiring quoting.
+func needsJMXQuoting(s string) bool {
+	return strings.ContainsAny(s, `\"*?,:=`+"\n")
+}
+
+// classicJMXValue quotes Classic MBean property values only when they contain JMX special characters,
+// preserving unquoted names (e.g., localhost, TEST.QUEUE) expected by ActiveMQ Classic.
+func classicJMXValue(s string) string {
+	if needsJMXQuoting(s) {
+		return quoteJMXValue(s)
+	}
+	return s
+}
+
+func escapeSQLSelectorValue(v string) string {
+	return strings.ReplaceAll(v, "'", "''")
 }

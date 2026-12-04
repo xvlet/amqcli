@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"sort"
@@ -43,6 +42,8 @@ type ArtemisJolokiaClient struct {
 	connAddrCacheMu   sync.RWMutex
 	connAddrCache     map[string]string
 	connAddrCacheAt   time.Time
+	maxResponseBytes  int64
+	tlsErr            error
 	client            *http.Client
 }
 
@@ -144,7 +145,7 @@ func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
 	if browseLimit <= 0 {
 		browseLimit = domain.DefaultBrowseLimit
 	}
-	tlsCfg, _ := buildTLSConfig(cfg.TLS)
+	tlsCfg, tlsErr := buildTLSConfig(cfg.TLS)
 
 	return &ArtemisJolokiaClient{
 		url:               rawURL,
@@ -156,6 +157,8 @@ func NewArtemisJolokiaClient(cfg config.ActiveMQConfig) *ArtemisJolokiaClient {
 		maxPages:          cfg.Jmx.EffectiveMaxPages(),
 		maxPagesSet:       true,
 		browseLimit:       browseLimit,
+		maxResponseBytes:  cfg.Jmx.MaxResponseBytes,
+		tlsErr:            tlsErr,
 		username:          cfg.Username,
 		password:          cfg.Password,
 		brokerName:        "",
@@ -248,6 +251,9 @@ func (a *ArtemisJolokiaClient) doRequest(reqData JolokiaRequest) ([]byte, error)
 }
 
 func (a *ArtemisJolokiaClient) doRequestPayload(payload interface{}) ([]byte, error) {
+	if a.tlsErr != nil {
+		return nil, a.tlsErr
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -266,7 +272,7 @@ func (a *ArtemisJolokiaClient) doRequestPayload(payload interface{}) ([]byte, er
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := readBoundedBody(resp.Body, a.maxResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -840,6 +846,9 @@ func (a *ArtemisJolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 		{Type: "read", Mbean: "java.lang:type=Runtime"},
 	}
 
+	if a.tlsErr != nil {
+		return stats, a.tlsErr
+	}
 	b, err := json.Marshal(batchReq)
 	if err != nil {
 		return stats, err
@@ -861,7 +870,7 @@ func (a *ArtemisJolokiaClient) GetJVMStats() (domain.JVMStats, error) {
 		return stats, fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, a.maxResponseBytes)
 	if err != nil {
 		return stats, err
 	}
@@ -1371,34 +1380,6 @@ func (a *ArtemisJolokiaClient) GetTopologyResources() ([]domain.TopologyResource
 // quoteJMXValue implements javax.management.ObjectName.quote(String):
 // wraps s in double quotes and escapes only \, ", *, ?, and newline (\n),
 // preserving UTF-8 and all other characters verbatim.
-func quoteJMXValue(s string) string {
-	var b strings.Builder
-	b.Grow(len(s) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '*':
-			b.WriteString(`\*`)
-		case '?':
-			b.WriteString(`\?`)
-		case '\n':
-			b.WriteString(`\n`)
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-func needsJMXQuoting(s string) bool {
-	return strings.ContainsAny(s, `\"*?,:=`+"\n")
-}
-
 func (a *ArtemisJolokiaClient) getServerControlMBean() string {
 	bn := a.getBrokerName()
 	if bn != "" {

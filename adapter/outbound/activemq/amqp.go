@@ -26,6 +26,7 @@ type AmqpClient struct {
 	receiveTimeout time.Duration
 	closeTimeout   time.Duration
 	browseLimit    int
+	tlsEnabled     bool
 	tlsConfig      *tls.Config
 	tlsErr         error
 }
@@ -62,6 +63,7 @@ func NewAmqpClient(cfg config.ActiveMQConfig) *AmqpClient {
 		receiveTimeout: recvTimeout,
 		closeTimeout:   closeTimeout,
 		browseLimit:    bLimit,
+		tlsEnabled:     cfg.TLS.Enabled,
 		tlsConfig:      tlsCfg,
 		tlsErr:         tlsErr,
 	}
@@ -115,6 +117,9 @@ func (a *AmqpClient) connect(ctx context.Context) (*amqp.Conn, error) {
 	if a.tlsErr != nil {
 		return nil, a.tlsErr
 	}
+	if a.tlsEnabled && strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.url)), "amqp://") {
+		return nil, fmt.Errorf("TLS is enabled (tls.enabled: true) but amqp_url %q uses plaintext amqp:// scheme; use amqps://", a.url)
+	}
 	conn, err := amqp.Dial(ctx, a.url, a.buildConnOptions())
 	if err != nil {
 		if isAuthOrSecurityConnectErr(err) {
@@ -143,10 +148,6 @@ func (a *AmqpClient) acceptMessageWithTimeout(receiver *amqp.Receiver, msg *amqp
 	acceptCtx, acceptCancel := context.WithTimeout(context.Background(), timeout)
 	defer acceptCancel()
 	return receiver.AcceptMessage(acceptCtx, msg)
-}
-
-func escapeSQLSelectorValue(v string) string {
-	return strings.ReplaceAll(v, "'", "''")
 }
 
 func (a *AmqpClient) resolveTarget(name string, isTopic bool) (string, *amqp.SenderOptions) {

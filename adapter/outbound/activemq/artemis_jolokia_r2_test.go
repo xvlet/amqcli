@@ -412,6 +412,9 @@ func TestR2_3_AMQUserID_RemoveMessagesByFilter_MoveAll_CopyNonNumeric_And_ExecVa
 		}
 		if req.Type == "exec" {
 			switch req.Operation {
+			case "countMessages(java.lang.String)":
+				_, _ = w.Write([]byte(`{"status":200,"value":1}`))
+				return
 			case "removeMessages(java.lang.String)", "moveMessages(java.lang.String,java.lang.String)", "retryMessages(java.lang.String)", "changeMessagesPriority(java.lang.String,int)":
 				if len(req.Arguments) > 0 {
 					if s, ok := req.Arguments[0].(string); ok {
