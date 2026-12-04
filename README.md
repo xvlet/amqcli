@@ -45,7 +45,13 @@ flowchart LR
 
 ## Demo
 
-<img src="https://raw.githubusercontent.com/xvlet/amqcli/master/demo.gif" width="100%">
+### ActiveMQ Classic
+
+<img src="https://raw.githubusercontent.com/xvlet/amqcli/master/classic_demo.gif" width="100%">
+
+### ActiveMQ Artemis
+
+<img src="https://raw.githubusercontent.com/xvlet/amqcli/master/artemis_demo.gif" width="100%">
 
 ---
 
