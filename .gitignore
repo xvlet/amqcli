@@ -1,118 +1,71 @@
 # =====================================================
-# Go
+# Go (Standard github/gitignore)
 # =====================================================
-
-# Binaries
+# Binaries for programs and plugins
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
 
-# Test binary
+# Test binary, built with `go test -c`
 *.test
 
-# Coverage
+# Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 coverage.out
 coverage.html
-coverage.txt
 
-# Go workspace
+# Dependency directories
+vendor/
+
+# Go workspace file
+go.work
 go.work.sum
 
-# =====================================================
-# Build Output
-# =====================================================
-
-bin/
-dist/
-build/
-release/
-tmp/
-out/
-
-# =====================================================
-# Logs
-# =====================================================
-
-*.log
-logs/
-
-# =====================================================
-# Environment
-# =====================================================
-
-.env
-.env.*
-!.env.example
-
-# =====================================================
-# IDE
-# =====================================================
-
-# VS Code
-.vscode/
-
-# IntelliJ IDEA / GoLand
-.idea/
-*.iml
-
-# Vim
-*.swp
-*.swo
-
-# =====================================================
-# OS
-# =====================================================
-
-# macOS
-.DS_Store
-
-# Windows
-Thumbs.db
-Desktop.ini
-
-# Linux
-*~
-
-# =====================================================
-# Delve Debugger
-# =====================================================
-
+# Profiling and Debugging
+*.prof
+*.pprof
 __debug_bin
 
 # =====================================================
-# Air (live reload)
+# OS / Environment
 # =====================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
 
-tmp/
-
-# =====================================================
-# Generated
-# =====================================================
-
-*.generated.go
-
-# =====================================================
-# Local Config
-# =====================================================
-
-config.local.yml
-config.local.yaml
-config.local.json
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.mk
 
 # =====================================================
-# Profiling
+# IDEs and Editors
 # =====================================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.bak
 
-cpu.prof
-mem.prof
-*.pprof
-
+# =====================================================
+# Project Specific & Build Output
+# =====================================================
+bin/
 build/
+dist/
+out/
+logs/
+*.log
 
-vendor/
-
+# Project specific temp
+tmp/
 temp/
 .agents/

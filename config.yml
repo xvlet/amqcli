@@ -1,25 +1,87 @@
 # ==============================================================================
 # AMQCLI Configuration
 # ==============================================================================
-refresh_interval: 1s
-encoding: utf-8
 
+# [Global] Global UI and system defaults
+global:
+  refresh_interval: 1s          # TUI auto-refresh interval (default: 1s)
+  encoding: "utf-8"             # Message body decoding charset ("utf-8", "iso-8859-1", "shift_jis", "gbk", "cp949", etc.)
+  view_stats: false             # Show broker/JVM metrics on top by default
+  # ascii_mode: false           # Force ASCII glyphs (auto-detected on TERM=dumb/vt/aix or non-UTF-8 LANG)
+  # default_time_delete: "3d"   # Default age in time-delete popup (e.g. "3d", "12h", "30m")
+  # thresholds:
+  #   warn_percent: 70          # Warning threshold % across tables, donuts, and runtime bars (default: 70)
+  #   crit_percent: 85          # Critical threshold % across tables, donuts, and runtime bars (default: 85)
+  # snapshot:
+  #   output_dir: "."           # Directory where snapshot files are written (default: ".")
+  #   message_preview_limit: 20 # Max message previews per queue in snapshots (default: 20)
+
+# [Environments] Target broker environment profiles
 environments:
   dev:
-    broker_type: "auto" # "auto", "classic", or "artemis" (default: auto)
-    protocol: "stomp"   # "stomp" or "amqp"
+    # 1. Connection (Broker connection parameters)
+    broker_type: "auto"         # Broker type: "auto", "classic", "artemis"
+    protocol: "stomp"           # "stomp", "amqp", or "jolokia" (explicit value overrides broker_type: "auto" default; omit to auto-pick)
     host: "${MQ_HOST:-127.0.0.1}"
-    stomp_port: "61613" # optional (default: 61613)
-    web_port: "8161"    # optional (default: 8161)
-    username: "${MQ_USER:-admin}"
-    password: "${MQ_PASS:-admin}"
-    readonly: false
+    username: "${MQ_USER}"
+    password: "${MQ_PASS}"
+    readonly: false             # Read-only mode (blocks message send/delete/purge)
+    # danger: false             # Highlight environment badge as danger/prod (omit for "prod" heuristic)
+
+    # 2. Ports & Paths (Network ports and custom URLs)
+    ports:
+      stomp: "${MQ_STOMP_PORT:-61613}" # STOMP port (default: 61613)
+      amqp: "${MQ_AMQP_PORT:-5672}"    # AMQP 1.0 port (default: 5672)
+      web: "${MQ_WEB_PORT:-8161}"      # Jolokia Web Console port (default: 8161)
+    # tls:
+    #   enabled: false          # Enable HTTPS / AMQPS / STOMP+SSL
+    #   ca_file: ""             # Custom CA bundle PEM path
+    #   cert_file: ""           # Optional mTLS client certificate PEM path
+    #   key_file: ""            # Optional mTLS client private key PEM path
+    #   insecure_skip_verify: false
+    #   server_name: ""
+    paths:
+      # stomp_url: ""           # Full STOMP URL override (ignores ports.stomp)
+      # amqp_url: ""            # Full AMQP URL override (ignores ports.amqp)
+      # jolokia_url: ""         # Full Jolokia URL override (for HTTPS/reverse proxies)
+      # jolokia_path: ""        # Custom Jolokia endpoint path (e.g. "/console/jolokia")
+      # jolokia_origin: ""      # Explicit Origin header for strict CORS / reverse proxies
+
+    # 3. Timeouts (Communication and operation timeouts)
+    timeouts:
+      jolokia: 10s              # Jolokia HTTP Client timeout (default: 10s)
+      probe: 2s                 # Broker auto-detection probe timeout (default: 2s)
+      stomp_receive: 2s         # STOMP message receive/browse timeout (default: 2s)
+      stomp_delete: 1s          # STOMP conditional delete loop completion timeout (default: 1s)
+      amqp_session: 5s          # AMQP connect/session establishment timeout (default: 5s)
+      amqp_receive: 2s          # AMQP message receive timeout (default: 2s)
+
+    # 4. Messaging & Limits (Message and queue operations)
+    messaging:
+      default_ttl: 30s          # Default message TTL when sending if omitted (default: 30s)
+      browse_limit: 1000        # Default message pagination limit per fetch (default: 1000)
+      stomp_prefetch: 10000     # STOMP browsing prefetch size (default: 10000)
+      temp_queue_prefix: "CLI.TEMP." # Temporary queue prefix for payload retrieval (default: CLI.TEMP.)
+
+    # 5. JMX & MBean Query (Jolokia query parameters)
+    jmx:
+      max_depth: 10              # Jolokia response JSON max tree depth (default: 10)
+      max_collection_size: 10000 # Jolokia MBean collection max size (default: 10000)
+      # max_response_bytes: 67108864 # Max Jolokia HTTP response body bytes (default: 64 MiB)
+
   prod:
     broker_type: "auto"
     protocol: "amqp"
-    host: "10.0.0.5"
-    amqp_port: "5672"   # optional (default: 5672)
-    web_port: "8161"    # optional (default: 8161)
-    username: "admin"
-    password: "prod-password"
+    host: "${MQ_PROD_HOST}"
+    username: "${MQ_PROD_USER}"
+    password: "${MQ_PROD_PASS}"
     readonly: true
+    ports:
+      amqp: "5672"
+      web: "8161"
+    timeouts:
+      amqp_session: 10s
+      amqp_receive: 3s
+    messaging:
+      default_ttl: 60s
+      browse_limit: 500

@@ -31,7 +31,7 @@ func NewSearchFormModel() SearchFormModel {
 	k.Cursor.Style = cursorStyle
 	k.Placeholder = "Enter keyword..."
 	k.PlaceholderStyle = noStyle
-	k.CharLimit = 100
+	k.CharLimit = 256
 	k.Width = 30
 
 	return SearchFormModel{
