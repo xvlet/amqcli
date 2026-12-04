@@ -758,7 +758,7 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		qNames[i] = name
 		qAddrs[i] = q.Address
 	}
-	qNameW, addrW := distributeTwoFlexColumns(slack, 32, 28, 12, 12, qNames, qAddrs)
+	qNameW, addrW := distributeTwoFlexColumns(slack, 32, 28, 10, 10, qNames, qAddrs)
 
 	m.queueTable.SetColumns([]table.Column{
 		{Title: "Name", Width: qNameW},
@@ -785,7 +785,7 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		}
 	}
 	addrFixed := rtW + 11 + 13 + 22 + 7 + 12 + 7*2
-	addrSlack := computeDynamicColumnWidth(innerUsableWidth, addrFixed, 46, 16, addrNames)
+	addrSlack := computeDynamicColumnWidth(innerUsableWidth, addrFixed, 46, 10, addrNames)
 	m.addressesTable.SetColumns([]table.Column{
 		{Title: "Address", Width: addrSlack},
 		{Title: "Routing Types", Width: rtW},
@@ -819,7 +819,7 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		msgIDs[i] = msg.MessageID
 		corrIDs[i] = msg.CorrelationID
 	}
-	msgIDW, msgCorrW := distributeTwoFlexColumns(msgSlack, 46, 36, 10, 10, msgIDs, corrIDs)
+	msgIDW, msgCorrW := distributeTwoFlexColumns(msgSlack, 46, 36, 12, 14, msgIDs, corrIDs)
 	m.msgTable.SetColumns([]table.Column{
 		{Title: "SEQ", Width: seqW},
 		{Title: "Message ID", Width: msgIDW},
@@ -848,7 +848,7 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 			frameW = 40
 		}
 		const fixedCompact = 6 + 8 + 13 + 15 + 14 + 10 + 19 + 8*2 // 101
-		connSlack := computeDynamicColumnWidth(frameW, fixedCompact, 28, 14, connClientIDs)
+		connSlack := computeDynamicColumnWidth(frameW, fixedCompact, 28, 12, connClientIDs)
 		m.connectionsTable.SetColumns([]table.Column{
 			{Title: "Client ID", Width: connSlack},
 			{Title: "Users", Width: 6},
@@ -861,7 +861,7 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 		})
 	} else {
 		const fixedWide = 12 + 10 + 13 + 22 + 20 + 14 + 28 + 8*2
-		connSlack := computeDynamicColumnWidth(innerUsableWidth, fixedWide, 36, 18, connClientIDs)
+		connSlack := computeDynamicColumnWidth(innerUsableWidth, fixedWide, 36, 12, connClientIDs)
 		m.connectionsTable.SetColumns([]table.Column{
 			{Title: "Client ID", Width: connSlack},
 			{Title: "Users", Width: 12},
@@ -878,7 +878,7 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	for i, c := range m.globalConsumers {
 		consIDs[i] = c.ConsumerID
 	}
-	allConSlack := computeDynamicColumnWidth(innerUsableWidth, 24+32+20+18+22+6*2, 36, 20, consIDs)
+	allConSlack := computeDynamicColumnWidth(innerUsableWidth, 24+32+20+18+22+6*2, 36, 13, consIDs)
 	m.allConsumersTable.SetColumns([]table.Column{
 		{Title: "Consumer ID", Width: allConSlack},
 		{Title: "Queue Name", Width: 24},
@@ -892,7 +892,7 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	for i, p := range m.globalProducers {
 		prodIDs[i] = p.ProducerID
 	}
-	allProdSlack := computeDynamicColumnWidth(innerUsableWidth, 26+22+12+12+28+6*2, 36, 20, prodIDs)
+	allProdSlack := computeDynamicColumnWidth(innerUsableWidth, 26+22+12+12+28+6*2, 36, 13, prodIDs)
 	m.allProducersTable.SetColumns([]table.Column{
 		{Title: "Producer ID", Width: allProdSlack},
 		{Title: "Destination", Width: 26},
@@ -906,7 +906,7 @@ func (m *ArtemisAppModel) resizeClientTables(innerUsableWidth int) {
 	for i, s := range m.sessions {
 		sessIDs[i] = s.ID
 	}
-	sessSlack := computeDynamicColumnWidth(innerUsableWidth, 28+14+10+10+20+6*2, 36, 20, sessIDs)
+	sessSlack := computeDynamicColumnWidth(innerUsableWidth, 28+14+10+10+20+6*2, 36, 12, sessIDs)
 	m.sessionsTable.SetColumns([]table.Column{
 		{Title: "Session ID", Width: sessSlack},
 		{Title: "Connection ID", Width: 28},

@@ -265,3 +265,77 @@ func TestPhase12_RuntimeOptions_SnapshotDangerTimeDeleteAndNoColor(t *testing.T)
 		t.Errorf("expected TERM=dumb to keep Ascii color profile, got %v", lipgloss.ColorProfile())
 	}
 }
+
+func TestDynamicColumns_ShrinkToFitAndClassicMemoryNoTruncation(t *testing.T) {
+	uc := &mockAdaptiveE2EUseCase{
+		brokerType: "classic",
+		queues: []domain.Queue{
+			{Name: "AMQP.IN.Q", MemoryPercentUsage: 100, MemoryUsageBytes: 1024*1024 - 102, StoreMessageSize: 128 * 1024 * 1024},
+			{Name: "STOMP.OUT.Q"},
+		},
+		topics: []domain.Topic{
+			{Name: "T.SHORT", MemoryPercentUsage: 50, MemoryUsageBytes: 256 * 1024, StoreMessageSize: 64 * 1024},
+		},
+		addresses: []domain.Address{
+			{Name: "ADDR.1", RoutingTypes: []string{"ANYCAST"}},
+		},
+		connections: []domain.Connection{
+			{Name: "c-1", ClientID: "c-1", RemoteAddress: "127.0.0.1:5000", Active: true, ActiveSet: true},
+		},
+	}
+
+	// Classic: short queue & topic names shrink neatly below old 46-char baseline
+	cls := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false, 30*time.Second, true, 100)
+	cm, _ := cls.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	cls = cm.(*ClassicAppModel)
+	cm, _ = cls.Update(uc.queues)
+	cls = cm.(*ClassicAppModel)
+	cm, _ = cls.Update(uc.topics)
+	cls = cm.(*ClassicAppModel)
+
+	qCols := cls.queueTable.Columns()
+	if qCols[0].Width != len("STOMP.OUT.Q")+2 {
+		t.Errorf("Classic queue Name width = %d, want %d (shrink-to-fit)", qCols[0].Width, len("STOMP.OUT.Q")+2)
+	}
+	if len(qCols) != 7 {
+		t.Fatalf("expected 7 Classic queue columns with viewStats=true, got %d", len(qCols))
+	}
+	// Memory bar "[██████████] 100% (1023.9 KB)" is 29 chars -> width must be >= 31 so it never truncates with "..."
+	if qCols[5].Width < 31 {
+		t.Errorf("Classic queue Memory width = %d, want >= 31 to prevent ellipsis truncation", qCols[5].Width)
+	}
+	tCols := cls.topicTable.Columns()
+	if tCols[0].Width != 10 {
+		t.Errorf("Classic topic Name width = %d, want 10 (minW for short 'T.SHORT')", tCols[0].Width)
+	}
+	if len(tCols) != 6 || tCols[4].Width < 28 {
+		t.Errorf("Classic topic Memory width = %d, want >= 28", tCols[4].Width)
+	}
+
+	// Artemis: short names shrink neatly below old 32/36/46 baselines across list tables
+	uc.brokerType = "artemis"
+	art := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false)
+	am, _ := art.Update(tea.WindowSizeMsg{Width: 180, Height: 40})
+	art = am.(*ArtemisAppModel)
+	am, _ = art.Update(uc.queues)
+	art = am.(*ArtemisAppModel)
+	am, _ = art.Update(uc.addresses)
+	art = am.(*ArtemisAppModel)
+	am, _ = art.Update(uc.topics)
+	art = am.(*ArtemisAppModel)
+	am, _ = art.Update(uc.connections)
+	art = am.(*ArtemisAppModel)
+
+	if w := art.queueTable.Columns()[0].Width; w >= 32 {
+		t.Errorf("Artemis queue Name should shrink below 32 for short names, got %d", w)
+	}
+	if w := art.addressesTable.Columns()[0].Width; w >= 46 {
+		t.Errorf("Artemis Address should shrink below 46 for short names, got %d", w)
+	}
+	if w := art.topicTable.Columns()[0].Width; w >= 46 {
+		t.Errorf("Artemis Topic Name should shrink below 46 for short names, got %d", w)
+	}
+	if w := art.connectionsTable.Columns()[0].Width; w >= 36 {
+		t.Errorf("Artemis Connections Client ID should shrink below 36 for short IDs, got %d", w)
+	}
+}

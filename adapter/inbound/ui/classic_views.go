@@ -678,9 +678,12 @@ func computeDynamicColumnWidth(innerUsableWidth, fixedColsWidth, baseline, minW 
 		maxW = minW
 	}
 	desired := baseline
-	for _, val := range values {
-		if w := runewidth.StringWidth(val) + 2; w > desired {
-			desired = w
+	if len(values) > 0 {
+		desired = minW
+		for _, val := range values {
+			if w := runewidth.StringWidth(val) + 2; w > desired {
+				desired = w
+			}
 		}
 	}
 	if desired > maxW {
@@ -696,20 +699,42 @@ func computeDynamicNameWidth(innerUsableWidth, fixedColsWidth int, names []strin
 	return computeDynamicColumnWidth(innerUsableWidth, fixedColsWidth, 46, 10, names)
 }
 
+func computeClassicUsageColWidths(memBars, diskCells []string) (int, int) {
+	memW := 8 // "Memory" (6) + 2
+	for _, s := range memBars {
+		if w := runewidth.StringWidth(s) + 2; w > memW {
+			memW = w
+		}
+	}
+	diskW := 8 // "Disk" (4) + 2 + buffer
+	for _, s := range diskCells {
+		if w := runewidth.StringWidth(s) + 2; w > diskW {
+			diskW = w
+		}
+	}
+	return memW, diskW
+}
+
 func distributeTwoFlexColumns(slack, baseA, baseB, minA, minB int, valsA, valsB []string) (int, int) {
 	if slack < minA+minB {
 		return minA, minB
 	}
 	desA := baseA
-	for _, v := range valsA {
-		if w := runewidth.StringWidth(v) + 2; w > desA {
-			desA = w
+	if len(valsA) > 0 {
+		desA = minA
+		for _, v := range valsA {
+			if w := runewidth.StringWidth(v) + 2; w > desA {
+				desA = w
+			}
 		}
 	}
 	desB := baseB
-	for _, v := range valsB {
-		if w := runewidth.StringWidth(v) + 2; w > desB {
-			desB = w
+	if len(valsB) > 0 {
+		desB = minB
+		for _, v := range valsB {
+			if w := runewidth.StringWidth(v) + 2; w > desB {
+				desB = w
+			}
 		}
 	}
 	if desA+desB <= slack {
@@ -769,15 +794,24 @@ func (m *ClassicAppModel) resizeClassicQueueTable(innerUsableWidth int) {
 		})
 		return
 	}
-	qNameW := computeDynamicNameWidth(innerUsableWidth, 100, queueNames)
+	isASCII := m.asciiMode || isClassicASCIITerminal()
+	memBars := make([]string, len(m.queues))
+	diskCells := make([]string, len(m.queues))
+	for i, q := range m.queues {
+		memBars[i] = makeUsageBar(float64(q.MemoryPercentUsage), q.MemoryUsageBytes, isASCII)
+		diskCells[i] = formatClassicDiskCell(q.StoreMessageSize)
+	}
+	memW, diskW := computeClassicUsageColWidths(memBars, diskCells)
+	fixedW := 4*12 + memW + diskW + 7*2
+	qNameW := computeDynamicNameWidth(innerUsableWidth, fixedW, queueNames)
 	m.queueTable.SetColumns([]table.Column{
 		{Title: "Name", Width: qNameW},
 		{Title: fmt.Sprintf("%12s", "Pending"), Width: 12},
 		{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
 		{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
 		{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
-		{Title: "Memory", Width: 26},
-		{Title: "Disk", Width: 12},
+		{Title: "Memory", Width: memW},
+		{Title: "Disk", Width: diskW},
 	})
 }
 
@@ -794,7 +828,7 @@ func (m *ClassicAppModel) resizeClassicMessageTable(innerUsableWidth int) {
 		msgIDs[i] = msg.MessageID
 		corrIDs[i] = msg.CorrelationID
 	}
-	mIdW, mCorrW := distributeTwoFlexColumns(msgSlack, 46, 32, 10, 10, msgIDs, corrIDs)
+	mIdW, mCorrW := distributeTwoFlexColumns(msgSlack, 46, 32, 12, 14, msgIDs, corrIDs)
 	m.msgTable.SetColumns([]table.Column{
 		{Title: "SEQ", Width: seqW},
 		{Title: "Message ID", Width: mIdW},
@@ -841,14 +875,23 @@ func (m *ClassicAppModel) resizeClassicTopicAndDetailTables(innerUsableWidth int
 			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
 		})
 	} else {
-		topNameW := computeDynamicNameWidth(innerUsableWidth, 86, topicNames)
+		isASCII := m.asciiMode || isClassicASCIITerminal()
+		memBars := make([]string, len(m.topics))
+		diskCells := make([]string, len(m.topics))
+		for i, t := range m.topics {
+			memBars[i] = makeUsageBar(float64(t.MemoryPercentUsage), t.MemoryUsageBytes, isASCII)
+			diskCells[i] = formatClassicDiskCell(t.StoreMessageSize)
+		}
+		memW, diskW := computeClassicUsageColWidths(memBars, diskCells)
+		fixedW := 3*12 + memW + diskW + 6*2
+		topNameW := computeDynamicNameWidth(innerUsableWidth, fixedW, topicNames)
 		m.topicTable.SetColumns([]table.Column{
 			{Title: "Name", Width: topNameW},
 			{Title: fmt.Sprintf("%12s", "Consumers"), Width: 12},
 			{Title: fmt.Sprintf("%12s", "Enqueued"), Width: 12},
 			{Title: fmt.Sprintf("%12s", "Dequeued"), Width: 12},
-			{Title: "Memory", Width: 26},
-			{Title: "Disk", Width: 12},
+			{Title: "Memory", Width: memW},
+			{Title: "Disk", Width: diskW},
 		})
 	}
 
