@@ -5,7 +5,7 @@ BUILD_DIR=build
 STAGING_DIR=build_staging
 VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "dev")
 LDFLAGS=-w -s -X github.com/xvlet/amqcli/config.Version=$(VERSION)
-SRC_DIR=./cmd/main.go
+SRC_DIR=./cmd/amqcli
 
 .PHONY: all build clean check release linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64
 

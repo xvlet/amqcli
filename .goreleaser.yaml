@@ -7,7 +7,7 @@ before:
 
 builds:
   - id: amqcli
-    main: ./cmd/main.go
+    main: ./cmd/amqcli
     binary: amqcli
     env:
       - CGO_ENABLED=0
@@ -22,7 +22,7 @@ builds:
       - -s -w -X github.com/xvlet/amqcli/config.Version={{.Version}}
 
   - id: amqcli-aix
-    main: ./cmd/main.go
+    main: ./cmd/amqcli
     binary: amqcli
     env:
       - CGO_ENABLED=0
