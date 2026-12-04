@@ -367,7 +367,7 @@ func (m *ArtemisAppModel) submitTimeDeletePopup() (tea.Model, tea.Cmd) {
 
 func (m *ArtemisAppModel) viewTimeDeletePopup() string {
 	border := lipgloss.NewStyle().
-		Border(lipgloss.NormalBorder()).
+		Border(appBorder).
 		BorderForeground(AppTheme.Secondary).
 		Padding(1, 2)
 

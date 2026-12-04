@@ -1130,7 +1130,7 @@ func (m *ArtemisAppModel) renderConfirmMultiDelete() string {
 	buttons := lipgloss.JoinHorizontal(lipgloss.Center, okStyle.Render("[  OK  ]"), "      ", cancelStyle.Render("[ Cancel ]"))
 	content := lipgloss.JoinVertical(lipgloss.Left, title, "", body, "", buttons)
 	return lipgloss.NewStyle().
-		Border(lipgloss.NormalBorder()).
+		Border(appBorder).
 		BorderForeground(AppTheme.Secondary).
 		Padding(1, 3).
 		Width(50).

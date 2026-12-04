@@ -14,12 +14,9 @@ import (
 )
 
 func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
-	appBorder := lipgloss.NormalBorder()
-	if lipgloss.ColorProfile() == termenv.Ascii {
-		appBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
+	cardBorder := appBorder
+	if m.asciiMode {
+		cardBorder = asciiBoxBorder
 	}
 
 	cardTitleStyle := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
@@ -52,7 +49,7 @@ func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 		m.renderRuntimeThreadSection(renderKV, cardTitleStyle)
 
 	boxStyle := lipgloss.NewStyle().
-		Border(appBorder).
+		Border(cardBorder).
 		BorderForeground(AppTheme.Border).
 		Padding(1, 2).
 		Width(cardW)

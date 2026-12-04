@@ -194,15 +194,62 @@ func TestPhase12_RuntimeOptions_SnapshotDangerTimeDeleteAndNoColor(t *testing.T)
 		t.Errorf("Artemis unified default timeDelete = (%q, %q), want (3, d)", artDefault.timeDeleteVal, artDefault.timeDeleteUnit)
 	}
 
-	// NO_COLOR disables ANSI profile
+	// NO_COLOR disables ANSI profile without forcing ASCII borders on UTF-8 terminals
 	origProfile := lipgloss.ColorProfile()
-	defer lipgloss.SetColorProfile(origProfile)
+	origBorder := appBorder
+	defer func() {
+		lipgloss.SetColorProfile(origProfile)
+		appBorder = origBorder
+	}()
 	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("LANG", "en_US.UTF-8")
 	t.Setenv("NO_COLOR", "1")
-	if !DetectTerminalCapabilities(false, false) {
-		t.Errorf("expected DetectTerminalCapabilities to return ascii=true when NO_COLOR=1")
+	if DetectTerminalCapabilities(false, false) {
+		t.Errorf("expected DetectTerminalCapabilities to keep ascii=false on UTF-8 terminal when only NO_COLOR=1 is set")
 	}
 	if lipgloss.ColorProfile() != termenv.Ascii {
 		t.Errorf("expected lipgloss profile Ascii when NO_COLOR=1, got %v", lipgloss.ColorProfile())
+	}
+	if appBorder != lipgloss.NormalBorder() {
+		t.Errorf("expected Unicode NormalBorder preserved when only NO_COLOR=1 is set")
+	}
+
+	// Standalone --ascii forces ASCII borders even on a TrueColor terminal
+	t.Setenv("NO_COLOR", "")
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	if !DetectTerminalCapabilities(true, false) {
+		t.Errorf("expected DetectTerminalCapabilities(forceASCII=true) to return ascii=true")
+	}
+	if appBorder != asciiBoxBorder {
+		t.Errorf("expected appBorder=asciiBoxBorder when forceASCII=true")
+	}
+	artASCII := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false, 30*time.Second, false, 100, RuntimeOptions{ASCIIMode: true})
+	rtView := artASCII.renderRuntimeDashboard(100)
+	if strings.ContainsAny(rtView, "┌┐└┘─│") {
+		t.Errorf("renderRuntimeDashboard still rendered Unicode borders under --ascii")
+	}
+	tdView := artASCII.viewTimeDeletePopup()
+	if strings.ContainsAny(tdView, "┌┐└┘─│") {
+		t.Errorf("Artemis viewTimeDeletePopup still rendered Unicode borders under --ascii")
+	}
+	clsASCII := NewClassicAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false, 30*time.Second, false, 100, RuntimeOptions{ASCIIMode: true})
+	clsTDView := clsASCII.viewTimeDeletePopup()
+	if strings.ContainsAny(clsTDView, "┌┐└┘─│") {
+		t.Errorf("Classic viewTimeDeletePopup still rendered Unicode borders under --ascii")
+	}
+	chartCard := RenderMetricSeriesCard("Test Metric", "msg", []float64{1, 2, 3}, 40)
+	if strings.ContainsAny(chartCard, "┌┐└┘─│") {
+		t.Errorf("JMX chart card still rendered Unicode borders under --ascii")
+	}
+
+	// TERM=dumb enables ASCII mode and does not promote Ascii profile to ANSI
+	lipgloss.SetColorProfile(termenv.Ascii)
+	t.Setenv("TERM", "dumb")
+	if !DetectTerminalCapabilities(false, false) {
+		t.Errorf("expected DetectTerminalCapabilities to return ascii=true for TERM=dumb")
+	}
+	if lipgloss.ColorProfile() != termenv.Ascii {
+		t.Errorf("expected TERM=dumb to keep Ascii color profile, got %v", lipgloss.ColorProfile())
 	}
 }

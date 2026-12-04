@@ -33,9 +33,6 @@ var (
 func init() {
 	thresholdWarnPct.Store(config.DefaultWarnPercent)
 	thresholdCritPct.Store(config.DefaultCritPercent)
-	if lipgloss.ColorProfile() == termenv.Ascii {
-		appBorder = asciiBoxBorder
-	}
 }
 
 // SetThresholds configures the unified warning and critical percentage thresholds
@@ -108,15 +105,11 @@ func DetectTerminalCapabilities(forceASCII, noColor bool) bool {
 
 	if noColor || noColorEnvActive {
 		lipgloss.SetColorProfile(termenv.Ascii)
-		appBorder = asciiBoxBorder
-		return true
-	}
-
-	if lipgloss.ColorProfile() == termenv.Ascii && termEnv != "" && termEnv != "dumb" && !isLegacyTerm {
+	} else if lipgloss.ColorProfile() == termenv.Ascii && termEnv != "" && termEnv != "dumb" && !isLegacyTerm {
 		lipgloss.SetColorProfile(termenv.ANSI)
 	}
 
-	ascii := forceASCII || isLegacyTerm || isNonUTF8Lang || lipgloss.ColorProfile() == termenv.Ascii
+	ascii := forceASCII || termEnv == "dumb" || isLegacyTerm || isNonUTF8Lang
 	if ascii {
 		appBorder = asciiBoxBorder
 	} else {

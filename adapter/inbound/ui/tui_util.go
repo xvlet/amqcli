@@ -827,14 +827,8 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 		innerW = 8
 	}
 
-	isASCII := lipgloss.ColorProfile() == termenv.Ascii
-	cardBorder := lipgloss.NormalBorder()
-	if isASCII {
-		cardBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
-	}
+	isASCII := appBorder == asciiBoxBorder
+	cardBorder := appBorder
 
 	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
 	valSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Text)

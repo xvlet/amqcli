@@ -221,10 +221,13 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 func TestRenderMetricSeriesCard(t *testing.T) {
 	origProfile := lipgloss.ColorProfile()
+	origBorder := appBorder
 	t.Cleanup(func() {
 		lipgloss.SetColorProfile(origProfile)
+		appBorder = origBorder
 	})
 	lipgloss.SetColorProfile(termenv.TrueColor)
+	appBorder = lipgloss.NormalBorder()
 
 	t.Run("empty series shows collecting placeholder", func(t *testing.T) {
 		card := stripANSI(RenderMetricSeriesCard("MessageCount", "", nil, 44))
