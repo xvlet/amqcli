@@ -14,7 +14,7 @@
   <a href="https://amqcli.pages.dev/"><img src="https://img.shields.io/badge/Website-amqcli.pages.dev-4A90D9?style=for-the-badge&logo=cloudflarepages&logoColor=white" alt="Website"></a>
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT">
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20AIX-lightgrey?style=for-the-badge" alt="Platform">
-  <img src="https://img.shields.io/badge/Arch-amd64%20%7C%20arm64-blueviolet?style=for-the-badge" alt="Architecture">
+  <img src="https://img.shields.io/badge/Arch-amd64%20%7C%20arm64%20%7C%20ppc64-00ADD8?style=for-the-badge" alt="Architecture">
   <img src="https://img.shields.io/badge/CGO-Disabled-orange?style=for-the-badge" alt="CGO Disabled">
   <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-red?style=for-the-badge" alt="English"></a>
 </p>
@@ -33,7 +33,7 @@ flowchart LR
     classDef default fill:#f9f9f9,stroke:#333,stroke-width:1px,color:#333
     classDef highlight fill:#e1f5fe,stroke:#0288d1,stroke-width:2px,color:#01579b,font-weight:bold
     classDef engine fill:#fff3e0,stroke:#f57c00,stroke-width:2px,color:#e65100,font-weight:bold
-    classDef amqcli fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e,font-weight:bold
+    classDef amqcli fill:#ccfbf1,stroke:#0d9488,stroke-width:2px,color:#134e4a,font-weight:bold
 
     A["💻 터미널 사용자<br/>(키보드 & 마우스)"]:::highlight -->|Interact| B("⚡ amqcli<br/>(Classic / Artemis TUI)"):::amqcli
     B -->|Jolokia / JMX<br/>자동 감지 및 관리| C{"📦 ActiveMQ Classic<br/>또는 ActiveMQ Artemis"}:::engine
@@ -119,6 +119,7 @@ curl -fsSL https://amqcli.pages.dev/install.sh | sh
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://amqcli.pages.dev/install.ps1 | iex"
 ```
+> **참고:** 설치 스크립트는 `~/.amqcli.yml`이 없을 때 기본 설정 파일을 복사합니다. 기본 `dev`/`artemis` 프로필은 Fail-Closed 정책으로 `MQ_USER`와 `MQ_PASS` 환경 변수가 설정되어 있어야 실행됩니다.
 
 ### 3. Go 명령어 사용 (go install)
 Go(1.25 이상)가 설치된 환경에서는 `go install` 명령어로 설치할 수 있습니다:
@@ -142,7 +143,7 @@ GitHub Container Registry(GHCR)를 통해 배포되는 공식 Docker 이미지�
 ```bash
 docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:latest
 ```
-> **주의:** 이 명령어를 실행하기 **전**에 현재 디렉토리에 반드시 `config.yml` 파일이 존재해야 합니다. 로컬에 파일이 없을 경우 Docker가 이를 폴더(디렉토리)로 인식하고 생성하여 마운트하므로 실행 에러가 발생합니다.
+> **주의:** 이 명령어를 실행하기 **전**에 현재 디렉토리에 반드시 `config.yml` 파일이 존재해야 합니다. 로컬에 파일이 없을 경우 Docker가 이를 폴더(디렉토리)로 인식하고 생성하여 마운트하므로 실행 에러가 발생합니다. 또한 컨테이너가 비루트 유저 `amqcli`(UID `10001`)로 실행되므로, 마운트하는 `config.yml`에 읽기 권한(`chmod 644 config.yml` 등)이 부여되어 있어야 합니다.
 
 ---
 
@@ -158,6 +159,14 @@ global:
   refresh_interval: 1s
   encoding: "utf-8"
   view_stats: false
+  # ascii_mode: false           # ASCII 렌더링 강제 (NO_COLOR/TERM=dumb/vt/aix 자동 감지)
+  # default_time_delete: "3d"   # 기간 삭제 팝업 기본값 (예: "3d", "12h", "30m")
+  # thresholds:
+  #   warn_percent: 70          # 경고 임계치(%) — 테이블·도넛·런타임 바 공통
+  #   crit_percent: 85          # 위험 임계치(%) — 테이블·도넛·런타임 바 공통
+  # snapshot:
+  #   output_dir: "."           # 스냅샷 파일 저장 디렉터리
+  #   message_preview_limit: 20 # 큐 스냅샷 메시지 미리보기 최대 건수
 
 environments:
   dev:
@@ -167,10 +176,38 @@ environments:
     username: "${MQ_USER}"
     password: "${MQ_PASS}"
     readonly: false
+    # danger: false     # 위험/운영 뱃지 강조 여부 (미지정 시 환경명 "prod" 기준 판별)
     ports:
-      stomp: "61613"    # 선택 사항 (기본값: 61613)
-      amqp: "5672"      # 선택 사항 (기본값: 5672)
-      web: "8161"       # 선택 사항 (기본값: 8161)
+      stomp: "${MQ_STOMP_PORT:-61613}" # 선택 사항 (기본값: 61613)
+      amqp: "${MQ_AMQP_PORT:-5672}"    # 선택 사항 (기본값: 5672)
+      web: "${MQ_WEB_PORT:-8161}"      # 선택 사항 (기본값: 8161)
+    # tls:
+    #   enabled: false          # HTTPS / AMQPS / STOMP+SSL 활성화
+    #   ca_file: ""             # 사용자 지정 CA 번들 PEM 경로
+    #   cert_file: ""           # 선택 mTLS 클라이언트 인증서 PEM 경로
+    #   key_file: ""            # 선택 mTLS 클라이언트 개인키 PEM 경로
+    #   insecure_skip_verify: false
+    #   server_name: ""
+    # paths:
+    #   jolokia_url: ""         # Jolokia 전체 URL 직접 지정 (HTTPS/리버스 프록시용)
+    #   jolokia_path: ""        # 사용자 지정 Jolokia 경로 (예: "/console/jolokia")
+    #   jolokia_origin: ""      # CORS/리버스 프록시용 명시적 Origin 헤더
+    timeouts:
+      jolokia: 10s
+      probe: 2s
+      stomp_receive: 2s
+      stomp_delete: 1s
+      amqp_session: 5s
+      amqp_receive: 2s
+    messaging:
+      default_ttl: 30s
+      browse_limit: 1000
+      stomp_prefetch: 10000
+      temp_queue_prefix: "CLI.TEMP."
+    jmx:
+      max_depth: 10
+      max_collection_size: 10000
+      # max_response_bytes: 67108864 # Jolokia HTTP 응답 최대 바이트 (기본값: 64 MiB)
 
   artemis:
     broker_type: "artemis" # protocol 생략 시 기본값 "amqp"
@@ -225,6 +262,9 @@ environments:
 
 # 특정 경로의 설정 파일을 명시하여 실행할 경우
 ./amqcli --config /path/to/custom_config.yml
+
+# ASCII 렌더링 강제 및 ANSI 색상 비활성화 (NO_COLOR, TERM=dumb 환경 변수도 자동 반영)
+./amqcli --ascii --no-color
 
 # 버전 확인
 ./amqcli --version

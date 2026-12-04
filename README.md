@@ -14,7 +14,7 @@
   <a href="https://amqcli.pages.dev/"><img src="https://img.shields.io/badge/Website-amqcli.pages.dev-4A90D9?style=for-the-badge&logo=cloudflarepages&logoColor=white" alt="Website"></a>
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT">
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20AIX-lightgrey?style=for-the-badge" alt="Platform">
-  <img src="https://img.shields.io/badge/Arch-amd64%20%7C%20arm64-blueviolet?style=for-the-badge" alt="Architecture">
+  <img src="https://img.shields.io/badge/Arch-amd64%20%7C%20arm64%20%7C%20ppc64-00ADD8?style=for-the-badge" alt="Architecture">
   <img src="https://img.shields.io/badge/CGO-Disabled-orange?style=for-the-badge" alt="CGO Disabled">
   <a href="README.ko-KR.md"><img src="https://img.shields.io/badge/Lang-한국어-red?style=for-the-badge" alt="Korean"></a>
 </p>
@@ -33,7 +33,7 @@ flowchart LR
     classDef default fill:#f9f9f9,stroke:#333,stroke-width:1px,color:#333
     classDef highlight fill:#e1f5fe,stroke:#0288d1,stroke-width:2px,color:#01579b,font-weight:bold
     classDef engine fill:#fff3e0,stroke:#f57c00,stroke-width:2px,color:#e65100,font-weight:bold
-    classDef amqcli fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e,font-weight:bold
+    classDef amqcli fill:#ccfbf1,stroke:#0d9488,stroke-width:2px,color:#134e4a,font-weight:bold
 
     A["💻 User Terminal<br/>(Keyboard & Mouse)"]:::highlight -->|Interact| B("⚡ amqcli<br/>(Classic / Artemis TUI)"):::amqcli
     B -->|Jolokia / JMX<br/>Auto-Detect & Mgmt| C{"📦 ActiveMQ Classic<br/>or ActiveMQ Artemis"}:::engine
@@ -119,6 +119,7 @@ curl -fsSL https://amqcli.pages.dev/install.sh | sh
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://amqcli.pages.dev/install.ps1 | iex"
 ```
+> **Note:** The install scripts place a default configuration at `~/.amqcli.yml` if none exists. Its `dev` and `artemis` profiles require `MQ_USER` and `MQ_PASS` environment variables (fail-closed) before launching `amqcli`.
 
 ### 3. Using Go (go install)
 If you have Go (1.25+) installed, install `amqcli` via `go install`:
@@ -142,7 +143,7 @@ You can run `amqcli` directly via Docker using our official image hosted on GitH
 ```bash
 docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:latest
 ```
-> **Note:** Ensure that a `config.yml` file is created in your current directory **before** running this command. If the file does not exist locally, Docker will incorrectly create and mount it as a directory.
+> **Note:** Ensure that a `config.yml` file is created in your current directory **before** running this command. If the file does not exist locally, Docker will incorrectly create and mount it as a directory. Because the container runs as non-root user `amqcli` (UID `10001`), make sure the mounted `config.yml` is readable (e.g., `chmod 644 config.yml` or owned by UID `10001`).
 
 ---
 
@@ -165,6 +166,14 @@ global:
   refresh_interval: 1s          # TUI auto-refresh interval (default: 1s)
   encoding: "utf-8"             # Message body decoding charset ("utf-8", "iso-8859-1", "shift_jis", "gbk", "cp949", etc.)
   view_stats: false             # Show broker/JVM metrics on top by default (Classic)
+  # ascii_mode: false           # Force ASCII rendering (auto-detected when NO_COLOR/TERM=dumb/vt/aix)
+  # default_time_delete: "3d"   # Default age in time-delete popup (e.g. "3d", "12h", "30m")
+  # thresholds:
+  #   warn_percent: 70          # Warning threshold % across tables, donuts, and runtime bars
+  #   crit_percent: 85          # Critical threshold % across tables, donuts, and runtime bars
+  # snapshot:
+  #   output_dir: "."           # Directory where snapshot files are written
+  #   message_preview_limit: 20 # Max message previews per queue in snapshots
 
 # [Environments] Target broker environment profiles
 environments:
@@ -176,12 +185,24 @@ environments:
     username: "${MQ_USER}"
     password: "${MQ_PASS}"
     readonly: false             # Read-only mode (blocks all mutating/destructive actions)
+    # danger: false             # Highlight environment badge as danger/prod (omit for "prod" heuristic)
 
-    # 2. Ports & Paths
+    # 2. Ports, TLS & Paths
     ports:
-      stomp: "61613"            # STOMP port (default: 61613)
-      amqp: "5672"              # AMQP 1.0 port (default: 5672)
-      web: "8161"               # Web console / Jolokia port (default: 8161)
+      stomp: "${MQ_STOMP_PORT:-61613}" # STOMP port (default: 61613)
+      amqp: "${MQ_AMQP_PORT:-5672}"    # AMQP 1.0 port (default: 5672)
+      web: "${MQ_WEB_PORT:-8161}"      # Web console / Jolokia port (default: 8161)
+    # tls:
+    #   enabled: false          # Enable HTTPS / AMQPS / STOMP+SSL
+    #   ca_file: ""             # Custom CA bundle PEM path
+    #   cert_file: ""           # Optional mTLS client certificate PEM path
+    #   key_file: ""            # Optional mTLS client private key PEM path
+    #   insecure_skip_verify: false
+    #   server_name: ""
+    # paths:
+    #   jolokia_url: ""         # Full Jolokia URL override (for HTTPS/reverse proxies)
+    #   jolokia_path: ""        # Custom Jolokia endpoint path (e.g. "/console/jolokia")
+    #   jolokia_origin: ""      # Explicit Origin header for strict CORS / reverse proxies
 
     # 3. Timeouts (Network and protocol operation timeouts)
     timeouts:
@@ -203,6 +224,7 @@ environments:
     jmx:
       max_depth: 10             # Jolokia maxDepth
       max_collection_size: 10000 # Jolokia maxCollectionSize
+      # max_response_bytes: 67108864 # Max Jolokia HTTP response body size (default: 64 MiB)
 
   artemis:
     broker_type: "artemis"      # Defaults protocol to "amqp" when omitted
@@ -259,6 +281,9 @@ environments:
 
 # Use a custom configuration file path
 ./amqcli --config /path/to/custom_config.yml
+
+# Force ASCII box-drawing / disable ANSI colors (also honors NO_COLOR and TERM=dumb)
+./amqcli --ascii --no-color
 
 # Show application version
 ./amqcli --version

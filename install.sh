@@ -42,37 +42,67 @@ main() {
     need tar
 
     TARGET="${os}_${arch}"
+    ASSET_NAME="${BIN}_${TARGET}.tar.gz"
     log "fetching latest release manifest..."
     MANIFEST_URL="https://api.github.com/repos/${REPO}/releases/latest"
     MANIFEST="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 "$MANIFEST_URL")" \
         || err "can't reach GitHub API. Please try again later."
-    
-    # Extract version
-    VERSION="$(echo "$MANIFEST" | grep '"tag_name":' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-    
-    # Extract asset URL for the target platform (.tar.gz is assumed for releases)
-    URL="$(echo "$MANIFEST" | grep '"browser_download_url":' | grep -i "$TARGET" | grep '\.tar\.gz' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+
+    # Extract version (POSIX BRE sed for AIX compatibility)
+    VERSION="$(printf '%s\n' "$MANIFEST" | grep '"tag_name":' | head -n 1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
+
+    # Extract exact asset URL for the target platform
+    URL="$(printf '%s\n' "$MANIFEST" | grep '"browser_download_url":' | grep -F "/${ASSET_NAME}\"" | head -n 1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
 
     if [ -z "$URL" ]; then
-        err "release manifest does not include a binary for ${TARGET}"
+        err "release manifest does not include a binary for ${TARGET} (${ASSET_NAME})"
     fi
+
+    CHECKSUMS_URL="$(printf '%s\n' "$MANIFEST" | grep '"browser_download_url":' | grep -F '/checksums.txt"' | head -n 1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
 
     log "downloading ${VERSION}..."
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
 
-    if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 "$URL" -o "${TMP}/${BIN}.tar.gz"; then
+    ARCHIVE="${TMP}/${ASSET_NAME}"
+    if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 "$URL" -o "$ARCHIVE"; then
         err "download failed from ${URL}"
     fi
 
+    # Verify SHA-256 checksum against checksums.txt when published
+    if [ -n "$CHECKSUMS_URL" ]; then
+        if curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "$CHECKSUMS_URL" -o "${TMP}/checksums.txt"; then
+            EXPECTED_SHA="$(awk -v f="$ASSET_NAME" '$2 == f { print $1; exit }' "${TMP}/checksums.txt")"
+            if [ -n "$EXPECTED_SHA" ]; then
+                ACTUAL_SHA="$(sha256_file "$ARCHIVE")"
+                if [ -n "$ACTUAL_SHA" ]; then
+                    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+                        err "checksum verification failed for ${ASSET_NAME} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})"
+                    fi
+                    log "verified SHA-256 checksum"
+                else
+                    warn "no SHA-256 tool found (sha256sum/shasum/csum/openssl); skipping checksum verification"
+                fi
+            else
+                err "no checksum entry found for ${ASSET_NAME} in checksums.txt"
+            fi
+        else
+            err "failed to download checksums.txt from ${CHECKSUMS_URL}"
+        fi
+    fi
+
     log "extracting..."
-    tar -xzf "${TMP}/${BIN}.tar.gz" -C "$TMP" || err "extraction failed"
+    if command -v gzip >/dev/null 2>&1; then
+        gzip -dc "$ARCHIVE" | (cd "$TMP" && tar -xf -) || err "extraction failed"
+    else
+        tar -xzf "$ARCHIVE" -C "$TMP" || err "extraction failed"
+    fi
 
     # install
     mkdir -p "$INSTALL_DIR"
-    
-    # Sometimes binary is inside a folder, find it
-    BIN_PATH="$(find "$TMP" -type f -name "$BIN" -print -quit)"
+
+    # Sometimes binary is inside a folder, find it (POSIX/AIX compatible)
+    BIN_PATH="$(find "$TMP" -type f -name "$BIN" | head -n 1)"
     if [ -z "$BIN_PATH" ]; then
         err "could not find ${BIN} binary in the extracted archive"
     fi
@@ -117,6 +147,20 @@ err()  { printf '  \033[31m✗\033[0m %s\n' "$1" >&2; exit 1; }
 need() {
     if ! command -v "$1" >/dev/null 2>&1; then
         err "requires '$1' — install it first"
+    fi
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v csum >/dev/null 2>&1; then
+        csum -h SHA256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
+    else
+        echo ""
     fi
 }
 
