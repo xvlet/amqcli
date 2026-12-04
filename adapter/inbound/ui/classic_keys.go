@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/xvlet/amqcli/config"
@@ -487,7 +486,7 @@ func (m *ClassicAppModel) updateMessageDetail(msg tea.KeyMsg) (tea.Model, tea.Cm
 		return m, nil
 	case "c", "C":
 		if m.selectedMessage != nil {
-			if err := clipboard.WriteAll(m.selectedMessage.Body); err != nil {
+			if err := clipboardWriteAll(m.selectedMessage.Body); err != nil {
 				m.err = fmt.Errorf("failed to copy to clipboard: %v", err)
 				m.statusNotice = ""
 			} else {

@@ -258,7 +258,11 @@ func TestDedicated_ArtemisModel_MessageDetail_CopyAndDelete(t *testing.T) {
 		t.Errorf("expected copy and delete actions in message detail submenu, got:\n%s", detailView)
 	}
 
-	// Test copy [c]
+	// Test copy [c] (stubbed for headless CI without OS clipboard utilities)
+	origClip := clipboardWriteAll
+	clipboardWriteAll = func(string) error { return nil }
+	t.Cleanup(func() { clipboardWriteAll = origClip })
+
 	m, _ = artemisModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	artemisModel = m.(*ArtemisAppModel)
 	if artemisModel.err != nil || !strings.Contains(artemisModel.statusNotice, "copied") {

@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/xvlet/amqcli/config"
@@ -1216,7 +1215,7 @@ func (m *ArtemisAppModel) handleMessageDetailKey(msg tea.KeyMsg, keyStr string) 
 		}
 	case "c":
 		if m.selectedMessage != nil {
-			if err := clipboard.WriteAll(m.selectedMessage.Body); err != nil {
+			if err := clipboardWriteAll(m.selectedMessage.Body); err != nil {
 				m.setActionErr(fmt.Errorf("failed to copy to clipboard: %v", err))
 			} else {
 				m.setNotice("payload copied to clipboard")

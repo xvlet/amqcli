@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
@@ -26,9 +27,10 @@ type RuntimeOptions struct {
 }
 
 var (
-	thresholdWarnPct atomic.Int64
-	thresholdCritPct atomic.Int64
-	asciiGlyphsMode  atomic.Bool
+	thresholdWarnPct  atomic.Int64
+	thresholdCritPct  atomic.Int64
+	asciiGlyphsMode   atomic.Bool
+	clipboardWriteAll = clipboard.WriteAll
 )
 
 // isASCIIOutput reports whether ASCII glyph rendering (borders, bars, rules, sparklines) is active.

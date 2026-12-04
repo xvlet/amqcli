@@ -758,7 +758,7 @@ func (m *ArtemisAppModel) resizeResourceTables(innerUsableWidth int) {
 		qNames[i] = name
 		qAddrs[i] = q.Address
 	}
-	qNameW, addrW := distributeTwoFlexColumns(slack, 32, 28, 10, 10, qNames, qAddrs)
+	qNameW, addrW := distributeTwoFlexColumns(slack, 32, 28, 12, 12, qNames, qAddrs)
 
 	m.queueTable.SetColumns([]table.Column{
 		{Title: "Name", Width: qNameW},

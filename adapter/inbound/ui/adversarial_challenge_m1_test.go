@@ -363,11 +363,22 @@ func TestAdversarial_EnterKey_100KBMessage(t *testing.T) {
 		t.Errorf("View missing content from 100KB payload")
 	}
 
-	// Test clipboard copy of 100KB message
+	// Test clipboard copy of 100KB message (stubbed for headless CI environments without xclip/xsel)
+	origClip := clipboardWriteAll
+	var copiedPayload string
+	clipboardWriteAll = func(text string) error {
+		copiedPayload = text
+		return nil
+	}
+	t.Cleanup(func() { clipboardWriteAll = origClip })
+
 	m, _ = classicModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	classicModel = m.(*ClassicAppModel)
 	if classicModel.err != nil || !strings.Contains(classicModel.statusNotice, "copied") {
 		t.Errorf("Expected copy notification in statusNotice with err==nil for 100KB message, got err=%v notice=%q", classicModel.err, classicModel.statusNotice)
+	}
+	if !strings.Contains(copiedPayload, "TRANSACTION_PROCESSED") {
+		t.Errorf("Expected 100KB payload passed to clipboard")
 	}
 
 	// Artemis Model 100KB test
@@ -780,6 +791,11 @@ func TestAdversarial_Clipboard_RapidKeystrokeBurst(t *testing.T) {
 	// Enter detail view
 	m, _ = classicModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	classicModel = m.(*ClassicAppModel)
+
+	// Stub OS clipboard so headless Linux CI runs deterministically without xclip/xsel
+	origClip := clipboardWriteAll
+	clipboardWriteAll = func(string) error { return nil }
+	t.Cleanup(func() { clipboardWriteAll = origClip })
 
 	// Burst 15 'c' keystrokes rapidly
 	for i := 0; i < 15; i++ {
