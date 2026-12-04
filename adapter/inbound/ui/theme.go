@@ -28,7 +28,23 @@ type RuntimeOptions struct {
 var (
 	thresholdWarnPct atomic.Int64
 	thresholdCritPct atomic.Int64
+	asciiGlyphsMode  atomic.Bool
 )
+
+// isASCIIOutput reports whether ASCII glyph rendering (borders, bars, rules, sparklines) is active.
+func isASCIIOutput() bool {
+	return asciiGlyphsMode.Load()
+}
+
+// setTerminalASCIIMode synchronizes the process-wide ASCII glyph flag and shared box border.
+func setTerminalASCIIMode(enabled bool) {
+	asciiGlyphsMode.Store(enabled)
+	if enabled {
+		appBorder = asciiBoxBorder
+	} else {
+		appBorder = lipgloss.NormalBorder()
+	}
+}
 
 func init() {
 	thresholdWarnPct.Store(config.DefaultWarnPercent)
@@ -110,11 +126,7 @@ func DetectTerminalCapabilities(forceASCII, noColor bool) bool {
 	}
 
 	ascii := forceASCII || termEnv == "dumb" || isLegacyTerm || isNonUTF8Lang
-	if ascii {
-		appBorder = asciiBoxBorder
-	} else {
-		appBorder = lipgloss.NormalBorder()
-	}
+	setTerminalASCIIMode(ascii)
 	return ascii
 }
 

@@ -175,7 +175,7 @@ global:
   refresh_interval: 1s
   encoding: "utf-8"
   view_stats: false
-  # ascii_mode: false           # ASCII 렌더링 강제 (NO_COLOR/TERM=dumb/vt/aix 자동 감지)
+  # ascii_mode: false           # ASCII 글리프 강제 (TERM=dumb/vt/aix 또는 비-UTF-8 LANG 자동 감지)
   # default_time_delete: "3d"   # 기간 삭제 팝업 기본값 (예: "3d", "12h", "30m")
   # thresholds:
   #   warn_percent: 70          # 경고 임계치(%) — 테이블·도넛·런타임 바 공통
@@ -265,7 +265,7 @@ environments:
 # 특정 경로의 설정 파일을 명시하여 실행할 경우
 ./amqcli --config /path/to/custom_config.yml
 
-# ASCII 렌더링 강제 및 ANSI 색상 비활성화 (NO_COLOR, TERM=dumb 환경 변수도 자동 반영)
+# ASCII 글리프 강제(TERM=dumb/vt/aix 자동 감지) 및 ANSI 색상 비활성화(NO_COLOR 자동 반영)
 ./amqcli --ascii --no-color
 
 # 버전 확인

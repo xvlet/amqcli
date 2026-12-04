@@ -125,12 +125,15 @@ func newTestSubTabModel(uc *mockSubTabsUseCase, readOnly bool) *ArtemisAppModel 
 
 func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 	origProfile := lipgloss.ColorProfile()
+	origASCII := isASCIIOutput()
 	t.Cleanup(func() {
 		lipgloss.SetColorProfile(origProfile)
+		setTerminalASCIIMode(origASCII)
 	})
 
 	t.Run("UTF-8 8-level blocks", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.TrueColor)
+		setTerminalASCIIMode(false)
 		out := stripANSI(RenderSparkline([]float64{0, 1, 2, 3, 4, 5, 6, 7}, 8))
 		want := "▁▂▃▄▅▆▇█"
 		if out != want {
@@ -140,6 +143,7 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 	t.Run("ASCII fallback ramp", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.Ascii)
+		setTerminalASCIIMode(true)
 		out := stripANSI(RenderSparkline([]float64{0, 1, 2, 3, 4, 5, 6, 7}, 8))
 		want := "._-=+*#@"
 		if out != want {
@@ -154,6 +158,7 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 	t.Run("width <= 0 returns empty", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.TrueColor)
+		setTerminalASCIIMode(false)
 		if got := RenderSparkline([]float64{1, 2, 3}, 0); got != "" {
 			t.Errorf("width=0 expected empty, got %q", got)
 		}
@@ -164,12 +169,14 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 	t.Run("empty slice returns dim placeholder", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.TrueColor)
+		setTerminalASCIIMode(false)
 		out := stripANSI(RenderSparkline(nil, 6))
 		if len([]rune(out)) != 6 {
 			t.Errorf("empty UTF-8 placeholder rune len = %d, want 6 (%q)", len([]rune(out)), out)
 		}
 
 		lipgloss.SetColorProfile(termenv.Ascii)
+		setTerminalASCIIMode(true)
 		outASCII := stripANSI(RenderSparkline([]float64{}, 6))
 		if outASCII != "......" {
 			t.Errorf("empty ASCII placeholder = %q, want %q", outASCII, "......")
@@ -178,6 +185,7 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 	t.Run("single value and flat series without NaN", func(t *testing.T) {
 		lipgloss.SetColorProfile(termenv.TrueColor)
+		setTerminalASCIIMode(false)
 		single := stripANSI(RenderSparkline([]float64{42}, 10))
 		if single != "▄" {
 			t.Errorf("single non-zero value = %q, want %q", single, "▄")
@@ -221,13 +229,13 @@ func TestRenderSparkline_UTF8AndASCIIAndEdgeCases(t *testing.T) {
 
 func TestRenderMetricSeriesCard(t *testing.T) {
 	origProfile := lipgloss.ColorProfile()
-	origBorder := appBorder
+	origASCII := isASCIIOutput()
 	t.Cleanup(func() {
 		lipgloss.SetColorProfile(origProfile)
-		appBorder = origBorder
+		setTerminalASCIIMode(origASCII)
 	})
 	lipgloss.SetColorProfile(termenv.TrueColor)
-	appBorder = lipgloss.NormalBorder()
+	setTerminalASCIIMode(false)
 
 	t.Run("empty series shows collecting placeholder", func(t *testing.T) {
 		card := stripANSI(RenderMetricSeriesCard("MessageCount", "", nil, 44))
@@ -1150,10 +1158,13 @@ func TestConvertJMXArg_ShortAndByte(t *testing.T) {
 
 func TestRenderDonutChart_GradientThresholdsAndFallbacks(t *testing.T) {
 	origProfile := lipgloss.ColorProfile()
+	origASCII := isASCIIOutput()
 	t.Cleanup(func() {
 		lipgloss.SetColorProfile(origProfile)
+		setTerminalASCIIMode(origASCII)
 	})
 	lipgloss.SetColorProfile(termenv.TrueColor)
+	setTerminalASCIIMode(false)
 
 	containsBraille := func(s string) bool {
 		for _, r := range s {

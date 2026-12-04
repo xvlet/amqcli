@@ -194,12 +194,12 @@ func TestPhase12_RuntimeOptions_SnapshotDangerTimeDeleteAndNoColor(t *testing.T)
 		t.Errorf("Artemis unified default timeDelete = (%q, %q), want (3, d)", artDefault.timeDeleteVal, artDefault.timeDeleteUnit)
 	}
 
-	// NO_COLOR disables ANSI profile without forcing ASCII borders on UTF-8 terminals
+	// NO_COLOR disables ANSI profile without forcing ASCII glyphs on UTF-8 terminals
 	origProfile := lipgloss.ColorProfile()
-	origBorder := appBorder
+	origASCII := isASCIIOutput()
 	defer func() {
 		lipgloss.SetColorProfile(origProfile)
-		appBorder = origBorder
+		setTerminalASCIIMode(origASCII)
 	}()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Setenv("TERM", "xterm-256color")
@@ -214,20 +214,32 @@ func TestPhase12_RuntimeOptions_SnapshotDangerTimeDeleteAndNoColor(t *testing.T)
 	if appBorder != lipgloss.NormalBorder() {
 		t.Errorf("expected Unicode NormalBorder preserved when only NO_COLOR=1 is set")
 	}
+	if bar := renderProgressBar(50, 10); !strings.Contains(bar, "█") {
+		t.Errorf("expected Unicode progress bar preserved under NO_COLOR=1 on UTF-8 terminal, got %q", bar)
+	}
+	if sp := RenderSparkline([]float64{1, 5, 10}, 6); !strings.ContainsAny(sp, "▁▂▃▄▅▆▇█") {
+		t.Errorf("expected Unicode sparkline preserved under NO_COLOR=1 on UTF-8 terminal, got %q", sp)
+	}
 
-	// Standalone --ascii forces ASCII borders even on a TrueColor terminal
+	// Standalone --ascii forces ASCII borders, bars, and sparklines even on a TrueColor terminal
 	t.Setenv("NO_COLOR", "")
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	if !DetectTerminalCapabilities(true, false) {
 		t.Errorf("expected DetectTerminalCapabilities(forceASCII=true) to return ascii=true")
 	}
-	if appBorder != asciiBoxBorder {
-		t.Errorf("expected appBorder=asciiBoxBorder when forceASCII=true")
+	if appBorder != asciiBoxBorder || !isASCIIOutput() {
+		t.Errorf("expected appBorder=asciiBoxBorder and isASCIIOutput()=true when forceASCII=true")
+	}
+	if bar := renderProgressBar(50, 10); strings.ContainsAny(bar, "█░") {
+		t.Errorf("renderProgressBar still rendered Unicode glyphs under --ascii: %q", bar)
+	}
+	if sp := RenderSparkline([]float64{1, 5, 10}, 6); strings.ContainsAny(sp, "▁▂▃▄▅▆▇█") {
+		t.Errorf("RenderSparkline still rendered Unicode blocks under --ascii: %q", sp)
 	}
 	artASCII := NewArtemisAppModel(uc, 5*time.Second, "127.0.0.1", "dev", false, 30*time.Second, false, 100, RuntimeOptions{ASCIIMode: true})
 	rtView := artASCII.renderRuntimeDashboard(100)
-	if strings.ContainsAny(rtView, "┌┐└┘─│") {
-		t.Errorf("renderRuntimeDashboard still rendered Unicode borders under --ascii")
+	if strings.ContainsAny(rtView, "┌┐└┘─│█░") {
+		t.Errorf("renderRuntimeDashboard still rendered Unicode glyphs under --ascii")
 	}
 	tdView := artASCII.viewTimeDeletePopup()
 	if strings.ContainsAny(tdView, "┌┐└┘─│") {
@@ -239,8 +251,8 @@ func TestPhase12_RuntimeOptions_SnapshotDangerTimeDeleteAndNoColor(t *testing.T)
 		t.Errorf("Classic viewTimeDeletePopup still rendered Unicode borders under --ascii")
 	}
 	chartCard := RenderMetricSeriesCard("Test Metric", "msg", []float64{1, 2, 3}, 40)
-	if strings.ContainsAny(chartCard, "┌┐└┘─│") {
-		t.Errorf("JMX chart card still rendered Unicode borders under --ascii")
+	if strings.ContainsAny(chartCard, "┌┐└┘─│▁▂▃▄▅▆▇█") {
+		t.Errorf("JMX chart card still rendered Unicode glyphs under --ascii")
 	}
 
 	// TERM=dumb enables ASCII mode and does not promote Ascii profile to ANSI

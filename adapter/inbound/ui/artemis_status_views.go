@@ -9,13 +9,12 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/domain"
 )
 
 func (m *ArtemisAppModel) renderRuntimeDashboard(contentW int) string {
 	cardBorder := appBorder
-	if m.asciiMode {
+	if m.asciiMode || isASCIIOutput() {
 		cardBorder = asciiBoxBorder
 	}
 
@@ -404,13 +403,10 @@ func renderEqualizedCardGrid(contents []string, cols, frameW, gap int, border li
 }
 
 func (m *ArtemisAppModel) renderStatusView(frameW, baseX, startY int) string {
-	isASCII := m.asciiMode || lipgloss.ColorProfile() == termenv.Ascii
-	cardBorder := lipgloss.NormalBorder()
+	isASCII := m.asciiMode || isASCIIOutput()
+	cardBorder := appBorder
 	if isASCII {
-		cardBorder = lipgloss.Border{
-			Top: "-", Bottom: "-", Left: "|", Right: "|",
-			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
-		}
+		cardBorder = asciiBoxBorder
 	}
 
 	cols := 1
@@ -706,7 +702,7 @@ func (m *ArtemisAppModel) renderStatusNetworkSection(frameW, innerW int, cardBor
 }
 
 func (m *ArtemisAppModel) renderBrokerDiagramView(frameW, baseX, startY int) string {
-	isASCII := m.asciiMode || lipgloss.ColorProfile() == termenv.Ascii
+	isASCII := m.asciiMode || isASCIIOutput()
 	toolbar := m.renderDiagramToolbar(frameW, baseX, startY)
 
 	lines := m.renderDiagramNodes(isASCII)

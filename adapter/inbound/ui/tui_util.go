@@ -11,7 +11,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -90,7 +89,7 @@ func renderProgressBar(pct float64, barW int) string {
 		innerW = 1
 	}
 
-	isASCII := lipgloss.ColorProfile() == termenv.Ascii
+	isASCII := isASCIIOutput()
 	fillChar := "█"
 	emptyChar := "░"
 	if isASCII {
@@ -417,7 +416,7 @@ func RenderDivider(width int, color lipgloss.Color) string {
 		width = 1
 	}
 	ch := "─"
-	if lipgloss.ColorProfile() == termenv.Ascii {
+	if isASCIIOutput() {
 		ch = "-"
 	}
 	return lipgloss.NewStyle().Foreground(color).Render(strings.Repeat(ch, width))
@@ -746,12 +745,12 @@ func formatMetricDelta(delta float64, unit string) string {
 
 // RenderSparkline renders a horizontal terminal sparkline for a series of float64 samples.
 // Uses 8-level Unicode blocks (▁▂▃▄▅▆▇█) on UTF-8 terminals and 8-level ASCII ramp (._-=+*#@)
-// when lipgloss.ColorProfile() == termenv.Ascii.
+// when ASCII glyph mode is active.
 func RenderSparkline(values []float64, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	isASCII := lipgloss.ColorProfile() == termenv.Ascii
+	isASCII := isASCIIOutput()
 
 	valid := make([]float64, 0, len(values))
 	for _, raw := range values {
@@ -827,7 +826,7 @@ func RenderMetricSeriesCard(title, unit string, values []float64, width int) str
 		innerW = 8
 	}
 
-	isASCII := appBorder == asciiBoxBorder
+	isASCII := isASCIIOutput()
 	cardBorder := appBorder
 
 	titleSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.ActiveItem)
@@ -981,7 +980,7 @@ func RenderDonutChart(title string, percent float64, centerPrimary string, cente
 		}
 	}
 
-	isASCII := ascii || lipgloss.ColorProfile() == termenv.Ascii
+	isASCII := ascii || isASCIIOutput()
 	cStart, cEnd := donutGradientEndpoints(pct)
 	startHex := fmt.Sprintf("#%02X%02X%02X", cStart.r, cStart.g, cStart.b)
 	const freeHex = "#334155"

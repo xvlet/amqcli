@@ -182,7 +182,7 @@ global:
   refresh_interval: 1s          # TUI auto-refresh interval (default: 1s)
   encoding: "utf-8"             # Message body decoding charset ("utf-8", "iso-8859-1", "shift_jis", "gbk", "cp949", etc.)
   view_stats: false             # Show broker/JVM metrics on top by default (Classic)
-  # ascii_mode: false           # Force ASCII rendering (auto-detected when NO_COLOR/TERM=dumb/vt/aix)
+  # ascii_mode: false           # Force ASCII glyphs (auto-detected on TERM=dumb/vt/aix or non-UTF-8 LANG)
   # default_time_delete: "3d"   # Default age in time-delete popup (e.g. "3d", "12h", "30m")
   # thresholds:
   #   warn_percent: 70          # Warning threshold % across tables, donuts, and runtime bars
@@ -284,7 +284,7 @@ environments:
 # Use a custom configuration file path
 ./amqcli --config /path/to/custom_config.yml
 
-# Force ASCII box-drawing / disable ANSI colors (also honors NO_COLOR and TERM=dumb)
+# Force ASCII glyphs (auto-detected on TERM=dumb/vt/aix) / disable ANSI colors (also honors NO_COLOR)
 ./amqcli --ascii --no-color
 
 # Show application version

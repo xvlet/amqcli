@@ -20,8 +20,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print application version")
 	configPath := flag.String("config", "config.yml", "Path to configuration file")
 	readOnly := flag.Bool("readonly", false, "Enable read-only mode to prevent destructive operations")
-	asciiMode := flag.Bool("ascii", false, "Force ASCII rendering instead of Unicode/Braille box drawing")
-	noColor := flag.Bool("no-color", false, "Disable ANSI color output (also honors NO_COLOR and TERM=dumb)")
+	asciiMode := flag.Bool("ascii", false, "Force ASCII glyphs instead of Unicode/Braille (auto-detected on TERM=dumb/vt/aix or non-UTF-8 LANG)")
+	noColor := flag.Bool("no-color", false, "Disable ANSI color output (also honors NO_COLOR)")
 	flag.Parse()
 
 	if *showVersion {

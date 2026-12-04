@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/domain"
 )
 
@@ -142,7 +141,7 @@ func (m *ArtemisAppModel) updateTopologyTableWidths(frameW int) {
 }
 
 func (m *ArtemisAppModel) renderTopologySection(frameW int) string {
-	isASCII := m.asciiMode || lipgloss.ColorProfile() == termenv.Ascii
+	isASCII := m.asciiMode || isASCIIOutput()
 	sectionSt := lipgloss.NewStyle().Bold(true).Foreground(AppTheme.Primary)
 	lblSt := lipgloss.NewStyle().Foreground(AppTheme.MutedText)
 

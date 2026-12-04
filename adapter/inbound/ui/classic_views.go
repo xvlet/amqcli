@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
-	"github.com/muesli/termenv"
 	"github.com/xvlet/amqcli/config"
 	"github.com/xvlet/amqcli/domain"
 )
@@ -614,9 +613,12 @@ func (m *ClassicAppModel) buildTopicSubscriberRows(subs []domain.Consumer) []tab
 }
 
 func isClassicASCIITerminal() bool {
+	if isASCIIOutput() {
+		return true
+	}
 	termEnv := strings.ToLower(os.Getenv("TERM"))
 	langEnv := strings.ToLower(os.Getenv("LANG"))
-	return (lipgloss.ColorProfile() == termenv.Ascii) ||
+	return termEnv == "dumb" ||
 		strings.Contains(termEnv, "vt") ||
 		strings.Contains(termEnv, "aix") ||
 		(langEnv != "" && !strings.Contains(langEnv, "utf-8") && !strings.Contains(langEnv, "utf8"))
