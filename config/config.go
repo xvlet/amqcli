@@ -26,6 +26,8 @@ const (
 	// DefaultJmxPageSize and DefaultJmxMaxPages bound paged Artemis management queries.
 	DefaultJmxPageSize = 500
 	DefaultJmxMaxPages = 4
+	// DefaultJmxMaxResponseBytes caps single Jolokia HTTP response bodies (64 MiB).
+	DefaultJmxMaxResponseBytes int64 = 64 * 1024 * 1024
 )
 
 var Version = "dev" // Will be overridden by ldflags during build
@@ -43,7 +45,7 @@ type SnapshotConfig struct {
 type GlobalConfig struct {
 	RefreshInterval   time.Duration    `yaml:"refresh_interval"`
 	Encoding          string           `yaml:"encoding"`
-	ViewStats         bool             `yaml:"view_stats"`
+	ViewStats         *bool            `yaml:"view_stats"`
 	ASCIIMode         bool             `yaml:"ascii_mode"`
 	DefaultTimeDelete string           `yaml:"default_time_delete"`
 	Thresholds        ThresholdsConfig `yaml:"thresholds"`
@@ -103,11 +105,12 @@ type MessagingConfig struct {
 }
 
 type JmxConfig struct {
-	MaxDepth          int  `yaml:"max_depth"`
-	MaxCollectionSize int  `yaml:"max_collection_size"`
-	MaxObjects        int  `yaml:"max_objects"`
-	PageSize          int  `yaml:"page_size"`
-	MaxPages          *int `yaml:"max_pages"`
+	MaxDepth          int   `yaml:"max_depth"`
+	MaxCollectionSize int   `yaml:"max_collection_size"`
+	MaxObjects        int   `yaml:"max_objects"`
+	PageSize          int   `yaml:"page_size"`
+	MaxPages          *int  `yaml:"max_pages"`
+	MaxResponseBytes  int64 `yaml:"max_response_bytes"`
 }
 
 // EffectiveMaxPages returns the configured maximum pages for paged JMX list calls.
@@ -373,8 +376,8 @@ func applyGlobalDefaults(cfg *Config) {
 	if cfg.Global.Encoding != "" {
 		cfg.Encoding = cfg.Global.Encoding
 	}
-	if cfg.Global.ViewStats {
-		cfg.ViewStats = true
+	if cfg.Global.ViewStats != nil {
+		cfg.ViewStats = *cfg.Global.ViewStats
 	}
 
 	if cfg.RefreshInterval <= 0 {
@@ -416,6 +419,14 @@ func normalizeEnvironmentConfig(key string, mq ActiveMQConfig) (ActiveMQConfig, 
 	// Reject asymmetric mTLS client certificate configuration.
 	if (strings.TrimSpace(mq.TLS.CertFile) == "") != (strings.TrimSpace(mq.TLS.KeyFile) == "") {
 		return ActiveMQConfig{}, fmt.Errorf("environment %q has incomplete TLS client certificate: both cert_file and key_file must be set or both omitted", key)
+	}
+	// Reject TLS sub-fields when tls.enabled is false to avoid silent plaintext fallback.
+	if !mq.TLS.Enabled && (strings.TrimSpace(mq.TLS.CAFile) != "" ||
+		strings.TrimSpace(mq.TLS.CertFile) != "" ||
+		strings.TrimSpace(mq.TLS.KeyFile) != "" ||
+		strings.TrimSpace(mq.TLS.ServerName) != "" ||
+		mq.TLS.InsecureSkipVerify) {
+		return ActiveMQConfig{}, fmt.Errorf("environment %q sets TLS options while tls.enabled is false; set tls.enabled: true or remove TLS options", key)
 	}
 
 	// Normalize broker type and messaging protocol regardless of whether Host or explicit URLs are used.
@@ -640,6 +651,9 @@ func resolveEnvMessagingAndJMX(mq *ActiveMQConfig) {
 	if mq.Jmx.MaxPages == nil {
 		defaultPages := DefaultJmxMaxPages
 		mq.Jmx.MaxPages = &defaultPages
+	}
+	if mq.Jmx.MaxResponseBytes <= 0 {
+		mq.Jmx.MaxResponseBytes = DefaultJmxMaxResponseBytes
 	}
 }
 

@@ -874,3 +874,59 @@ environments:
 		t.Fatalf("expected error for asymmetric TLS cert_file without key_file")
 	}
 }
+
+func TestGlobalViewStatsFalseOverridesLegacyAndMaxResponseBytes(t *testing.T) {
+	yamlData := `
+view_stats: true
+global:
+  view_stats: false
+environments:
+  dev:
+    host: "127.0.0.1"
+    jmx:
+      max_response_bytes: 1048576
+  default_env:
+    host: "127.0.0.1"
+`
+	cfg, err := parseConfig([]byte(yamlData))
+	if err != nil {
+		t.Fatalf("parseConfig failed: %v", err)
+	}
+	if cfg.ViewStats {
+		t.Errorf("expected explicit global.view_stats=false to override legacy view_stats=true")
+	}
+	if got := cfg.Environments["dev"].Jmx.MaxResponseBytes; got != 1048576 {
+		t.Errorf("dev jmx.max_response_bytes = %d, want 1048576", got)
+	}
+	if got := cfg.Environments["default_env"].Jmx.MaxResponseBytes; got != DefaultJmxMaxResponseBytes {
+		t.Errorf("default_env jmx.max_response_bytes = %d, want %d", got, DefaultJmxMaxResponseBytes)
+	}
+}
+
+func TestParseConfig_TLSSubFieldsRequireEnabled(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "server_name without enabled",
+			yaml: "environments:\n  dev:\n    host: 127.0.0.1\n    tls:\n      enabled: false\n      server_name: broker.internal\n",
+		},
+		{
+			name: "ca_file without enabled",
+			yaml: "environments:\n  dev:\n    host: 127.0.0.1\n    tls:\n      ca_file: /etc/ssl/ca.pem\n",
+		},
+		{
+			name: "insecure_skip_verify without enabled",
+			yaml: "environments:\n  dev:\n    host: 127.0.0.1\n    tls:\n      insecure_skip_verify: true\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseConfig([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), "tls.enabled is false") {
+				t.Fatalf("expected tls.enabled error, got %v", err)
+			}
+		})
+	}
+}
