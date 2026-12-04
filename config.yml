@@ -69,17 +69,6 @@ environments:
       max_collection_size: 10000 # Jolokia MBean collection max size (default: 10000)
       # max_response_bytes: 67108864 # Max Jolokia HTTP response body bytes (default: 64 MiB)
 
-  artemis:
-    broker_type: "artemis"      # Defaults protocol to "amqp" when omitted
-    protocol: "amqp"            # Use "jolokia" if only the Jolokia HTTP port is open
-    host: "${ARTEMIS_HOST:-127.0.0.1}"
-    username: "${MQ_USER}"
-    password: "${MQ_PASS}"
-    readonly: false
-    ports:
-      amqp: "${MQ_AMQP_PORT:-5672}"
-      web: "${MQ_WEB_PORT:-8161}"
-
   prod:
     broker_type: "auto"
     protocol: "amqp"

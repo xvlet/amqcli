@@ -53,10 +53,11 @@ flowchart LR
 
 <table>
 <tr><td><b>Dual-Broker Auto-Detection</b></td><td>Detects <b>ActiveMQ Classic</b> vs <b>ActiveMQ Artemis</b> via Jolokia (or explicit <code>broker_type</code>) and launches the corresponding TUI model.</td></tr>
-<tr><td><b>Artemis 4-Tab TUI</b></td><td>4-tab Artemis interface: <code>[1] Artemis</code> (Status view with memory/disk gauges &amp; Acceptors, Broker Diagram, Topology/Diverts, Addresses, Queues, Topics, Connections, Sessions/SessionDetail, Consumers, Producers), <code>[2] Artemis JMX</code> (Queue/Address/Acceptor attributes &amp; operations), <code>[3] JMX</code> (~90 broker attributes with <code>/</code> filter &amp; inline edit), and <code>[4] Runtime</code> (JVM metrics, System Properties, Thread dump viewer).</td></tr>
-<tr><td><b>Queue, Address &amp; Topic Management</b></td><td>Create, pause/resume, purge, reset counters, and delete queues; manage Artemis Addresses (<code>ANYCAST</code> / <code>MULTICAST</code> / dual routing), queue options (filter, durable, maxConsumers, purgeOnNoConsumers), and Topics with subscriber/producer inspection.</td></tr>
-<tr><td><b>Message Browsing &amp; Operations</b></td><td>Browse messages with infinite scroll pagination (up to 10,000 rows), server-side filtering, payload preview/copy, and message operations: Send, Multi-Delete, Time-based Delete, Move, Copy, MoveAll, Retry, RetryAll, Expire (with filter), and Priority change.</td></tr>
-<tr><td><b>Messaging Protocols</b></td><td>Supports <b>AMQP 1.0</b> (default for Artemis, with <code>TargetCapabilities</code>, <code>Durable: true</code>, and <code>msg.Value</code> decoding), <b>STOMP</b> (with non-destructive Jolokia browse routing on Artemis), and <b>Jolokia-only</b> mode (<code>protocol: jolokia</code> on Artemis) when messaging ports are not exposed.</td></tr>
+<tr><td><b>ActiveMQ Classic TUI</b></td><td>Dedicated Classic views: <b>Queues</b>, <b>Topics</b>, <b>Queue Info / Topic Detail</b> (Consumers/Subscribers &amp; Producers including <code>dynamicProducer</code>), <b>Connections</b>, <b>Message List / Detail</b>, toggleable <b>System Usage &amp; JVM</b> overlay (<code>U</code>, with per-queue/topic <code>Memory</code>/<code>Disk</code> columns), and 7-section Broker / Queue diagnostic snapshots (<code>O</code>).</td></tr>
+<tr><td><b>ActiveMQ Artemis 4-Tab TUI</b></td><td>4-tab Artemis interface: <code>[1] Artemis</code> (Status view with memory/disk gauges &amp; Acceptors, Broker Diagram, Topology/Diverts, Addresses, Queues, Topics, Connections, Sessions/SessionDetail, Consumers, Producers), <code>[2] Artemis JMX</code> (Queue/Address/Acceptor attributes &amp; operations), <code>[3] JMX</code> (~90 broker attributes with <code>/</code> filter &amp; inline edit), and <code>[4] Runtime</code> (JVM metrics, System Properties, Thread dump viewer).</td></tr>
+<tr><td><b>Queue, Address &amp; Topic Management</b></td><td>Create, purge, and delete queues/topics on Classic and Artemis; additionally supports pause/resume, counter reset, Artemis Addresses (<code>ANYCAST</code> / <code>MULTICAST</code> / dual routing), and queue options (filter, durable, maxConsumers, purgeOnNoConsumers).</td></tr>
+<tr><td><b>Message Browsing &amp; Operations</b></td><td>Common: browse with infinite scroll pagination (up to 10,000 rows), search/filter, payload preview/copy, Send, Delete, Multi-Delete, Time-based Delete, Move, and Retry. Artemis-extended: Copy, MoveAll, RetryAll, Expire (with filter), and Priority change (<code>0</code>–<code>9</code>).</td></tr>
+<tr><td><b>Messaging Protocols &amp; TLS</b></td><td>Supports <b>STOMP</b> (default for Classic, with <code>activemq.prefetchSize</code> browse and non-destructive Jolokia browse routing on Artemis), <b>AMQP 1.0</b> (default for Artemis, with <code>TargetCapabilities</code>, <code>Durable: true</code>, and <code>msg.Value</code> decoding), <b>Jolokia-only</b> mode (<code>protocol: jolokia</code> on Artemis), and <b>TLS/mTLS</b> (HTTPS, AMQPS, STOMP+SSL) with custom CA/client certificates.</td></tr>
 <tr><td><b>Client &amp; Lifecycle Monitoring</b></td><td>Inspect active Connections, Sessions, Consumers, and Producers (including Classic <code>dynamicProducer</code> MBeans) with remote addresses, PID/Uptime extraction, and disconnect/close controls on Artemis.</td></tr>
 <tr><td><b>Live Diagnostic Snapshots</b></td><td>Export live-fetched diagnostic text reports with <code>0600</code> file permissions: Broker snapshots (Classic 7 sections / Artemis 12 sections) and Queue snapshots (metrics, consumers, producers, and Top 20 message preview).</td></tr>
 <tr><td><b>Mouse &amp; TUI Controls</b></td><td>Catppuccin theme with VT100 fallback, clickable top tabs/shortcuts, table row click &amp; wheel scrolling, inline <code>/</code> filtering, and <code>s</code> column sorting.</td></tr>
@@ -84,7 +85,22 @@ flowchart LR
 
 ---
 
-## ActiveMQ Artemis TUI Overview
+## TUI Overview
+
+### ActiveMQ Classic TUI
+
+When connected to an **ActiveMQ Classic** broker, `amqcli` provides the following views and overlays:
+
+| View / Overlay | Capabilities |
+| :--- | :--- |
+| **Queues** (default) | Displays Pending, Consumers, Enqueued, Dequeued (plus `Memory`/`Disk` when Usage is enabled). Supports Create (`C`), Send (`S`), Purge (`P`), Delete (`D`), Browse (`Enter`), Queue Info (`I`), Connections (`N`), Usage toggle (`U`), and Full Broker Snapshot (`O`). |
+| **Topics** (`Tab` / `T`) | Displays Consumers, Enqueued, Dequeued (plus `Memory`/`Disk` when Usage is enabled). Supports Create (`C`), Send (`S`), Delete (`D`), Topic Detail (`Enter`), Connections (`N`), Usage toggle (`U`), and Full Broker Snapshot (`O`). |
+| **Queue Info &amp; Topic Detail** (`I` / `Enter`) | Displays destination metrics (including Memory/Store usage) and split Consumers/Subscribers ↔ Producers sub-tables (`Tab` / `1` / `2` / `←` / `→`, including `dynamicProducer` MBeans). Queue Info supports Queue Snapshot (`O`). |
+| **Connections** (`N`) | Lists active client connections with remote address, client ID, and extracted PID / Uptime. |
+| **Message List &amp; Detail** (`Enter` on Queue) | Infinite scroll pagination, `/` / `F3` / `Ctrl+F` search, `Space` multi-select, single/multi Delete (`d`), Purge (`D`), Time-based Delete (`P`), Payload Copy (`c`), Move (`m`), and Retry (`r`). |
+| **System Usage &amp; JVM Overlay** (`U` / `global.view_stats`) | Toggleable top panel showing CPU, Memory%, Store% (with limit), Temp%, and JVM Heap/Threads, synchronized with per-queue and per-topic `Memory`/`Disk` columns. |
+
+### ActiveMQ Artemis TUI
 
 When connected to an **ActiveMQ Artemis** broker, `amqcli` is organized into 4 top-level tabs:
 
@@ -119,7 +135,7 @@ curl -fsSL https://amqcli.pages.dev/install.sh | sh
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://amqcli.pages.dev/install.ps1 | iex"
 ```
-> **Note:** The install scripts place a default configuration at `~/.amqcli.yml` if none exists. Its `dev` and `artemis` profiles require `MQ_USER` and `MQ_PASS` environment variables (fail-closed) before launching `amqcli`.
+> **Note:** The install scripts place a default configuration at `~/.amqcli.yml` if none exists. Its `dev` profile requires `MQ_USER` and `MQ_PASS` environment variables (fail-closed) before launching `amqcli`.
 
 ### 3. Using Go (go install)
 If you have Go (1.25+) installed, install `amqcli` via `go install`:
@@ -151,7 +167,7 @@ docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:la
 
 ### 1. Configuration (`config.yml`)
 
-`amqcli` uses a `config.yml` file to manage global settings and environment profiles (e.g., `dev`, `artemis`, `prod`). The CLI automatically searches for configuration in the following order:
+`amqcli` uses a `config.yml` file to manage global settings and environment profiles (e.g., `dev`, `prod`). The CLI automatically searches for configuration in the following order:
 1. File specified via `--config <path>` or local `./config.yml`
 2. User configuration: `~/.config/amqcli/config.yml` (or `$XDG_CONFIG_HOME/amqcli/config.yml`), `%APPDATA%\amqcli\config.yml` on Windows, or `~/.amqcli.yml`
 3. System directories: `/etc/amqcli/config.yml`, `/opt/homebrew/etc/amqcli/config.yml`, `/usr/local/etc/amqcli/config.yml`
@@ -226,17 +242,6 @@ environments:
       max_collection_size: 10000 # Jolokia maxCollectionSize
       # max_response_bytes: 67108864 # Max Jolokia HTTP response body size (default: 64 MiB)
 
-  artemis:
-    broker_type: "artemis"      # Defaults protocol to "amqp" when omitted
-    protocol: "amqp"            # Use "jolokia" if only the Jolokia HTTP port is open
-    host: "${ARTEMIS_HOST:-127.0.0.1}"
-    username: "${MQ_USER}"
-    password: "${MQ_PASS}"
-    readonly: false
-    ports:
-      amqp: "5672"
-      web: "8161"
-
   prod:
     broker_type: "auto"
     protocol: "amqp"
@@ -267,13 +272,10 @@ environments:
 ### 2. Run amqcli
 
 ```bash
-# Run with default environment ('dev')
+# Run with default environment ('dev', auto-detects Classic or Artemis)
 ./amqcli
 
-# Run against an Artemis environment profile
-./amqcli --env artemis
-
-# Specify a different environment from config.yml
+# Specify a different environment from config.yml (e.g., read-only 'prod')
 ./amqcli --env prod
 
 # Override the readonly setting explicitly (e.g., allow writes in prod)
@@ -308,10 +310,12 @@ environments:
 - `q` / `Ctrl+C` : Quit application.
 
 #### ActiveMQ Classic Specific
-- `Tab` / `T` : Switch between Queue and Topic tabs (or Consumers/Producers in Detail view).
-- `N` : View active Connections.
-- `U` : Toggle System Usage panel (Memory/Disk/CPU).
-- `O` : Export Live Diagnostic Snapshot (Full Broker on list views, Queue-specific inside Queue Info).
+- `Tab` / `T` : Switch between Queues and Topics views (`Tab` / `1` / `2` / `←` / `→` switches Consumers/Subscribers ↔ Producers inside Queue Info / Topic Detail).
+- `I` / `Enter` : Open Queue Info (`I` on Queues), browse Queue messages (`Enter` on Queues), or open Topic Detail (`Enter` on Topics).
+- `P` : Purge selected Queue (on Queues) or open Time-based Delete popup (in Message List).
+- `N` : Open active Connections view.
+- `U` : Toggle System Usage &amp; JVM panel (CPU/Memory/Store/Temp/Heap/Threads) and per-queue/topic `Memory`/`Disk` columns.
+- `O` : Export Live Diagnostic Snapshot (7-section Full Broker snapshot on Queues/Topics; Queue snapshot inside Queue Info).
 
 #### ActiveMQ Artemis Specific
 - `1`–`4` : Switch top-level tabs (`[1] Artemis`, `[2] Artemis JMX`, `[3] JMX`, `[4] Runtime`).

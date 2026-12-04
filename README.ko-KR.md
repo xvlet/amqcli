@@ -53,10 +53,11 @@ flowchart LR
 
 <table>
 <tr><td><b>듀얼 브로커 자동 감지</b></td><td>Jolokia를 통해 <b>ActiveMQ Classic</b>과 <b>ActiveMQ Artemis</b>를 판별(또는 <code>broker_type</code> 명시)하여 브로커별 TUI를 실행합니다.</td></tr>
-<tr><td><b>Artemis 4-탭 TUI</b></td><td><code>[1] Artemis</code>(Status 메모리/디스크 게이지·Acceptors, Broker Diagram, Topology/Diverts, Addresses, Queues, Topics, Connections, Sessions/SessionDetail, Consumers, Producers), <code>[2] Artemis JMX</code>(Queue/Address/Acceptor 속성·연산), <code>[3] JMX</code>(~90개 브로커 속성 <code>/</code> 필터 및 인라인 편집), <code>[4] Runtime</code>(JVM 메트릭, System Properties, Threads 스택 트레이스)를 제공합니다.</td></tr>
-<tr><td><b>큐·주소·토픽 관리</b></td><td>큐 생성·일시중지/재개·퍼지(Purge)·카운터 초기화·삭제와 Artemis Address(<code>ANYCAST</code> / <code>MULTICAST</code> / 복합 라우팅), 큐 옵션(Filter, Durable, MaxConsumers, PurgeOnNoConsumers), Topic 구독자/프로듀서 조회를 지원합니다.</td></tr>
-<tr><td><b>메시지 조회 및 제어</b></td><td>무한 스크롤 페이징(최대 10,000행), 서버 사이드 필터 검색, 페이로드 미리보기/클립보드 복사, 메시지 전송, 다중 삭제, 시간 기준 일괄 삭제, 이동(Move/MoveAll), 복사(Copy), 재시도(Retry/RetryAll), 만료(Expire), 우선순위(Priority) 변경을 지원합니다.</td></tr>
-<tr><td><b>메시징 프로토콜</b></td><td><b>AMQP 1.0</b>(Artemis 기본값, <code>TargetCapabilities</code>·<code>Durable: true</code>·<code>msg.Value</code> 디코딩), <b>STOMP</b>(Artemis 브라우즈 시 비파괴 Jolokia 우회), 메시징 포트가 열려 있지 않은 환경에서 동작하는 <b>Jolokia 단독 모드</b>(<code>protocol: jolokia</code>, Artemis 지원)를 제공합니다.</td></tr>
+<tr><td><b>ActiveMQ Classic TUI</b></td><td><b>Queues</b>, <b>Topics</b>, <b>Queue Info / Topic Detail</b>(Consumers/Subscribers 및 <code>dynamicProducer</code> 포함 Producers), <b>Connections</b>, <b>Message List / Detail</b>, 토글형 <b>System Usage &amp; JVM</b> 패널(<code>U</code>, 큐/토픽별 <code>Memory</code>/<code>Disk</code> 컬럼 연동), 7섹션 브로커·큐 진단 스냅샷(<code>O</code>)을 제공합니다.</td></tr>
+<tr><td><b>ActiveMQ Artemis 4-탭 TUI</b></td><td><code>[1] Artemis</code>(Status 메모리/디스크 게이지·Acceptors, Broker Diagram, Topology/Diverts, Addresses, Queues, Topics, Connections, Sessions/SessionDetail, Consumers, Producers), <code>[2] Artemis JMX</code>(Queue/Address/Acceptor 속성·연산), <code>[3] JMX</code>(~90개 브로커 속성 <code>/</code> 필터 및 인라인 편집), <code>[4] Runtime</code>(JVM 메트릭, System Properties, Threads 스택 트레이스)를 제공합니다.</td></tr>
+<tr><td><b>큐·주소·토픽 관리</b></td><td>Classic·Artemis 공통으로 큐/토픽 생성·퍼지(Purge)·삭제를 지원하며, Artemis에서는 일시중지/재개, 카운터 초기화, Address(<code>ANYCAST</code> / <code>MULTICAST</code> / 복합 라우팅), 큐 옵션(Filter, Durable, MaxConsumers, PurgeOnNoConsumers)을 추가로 지원합니다.</td></tr>
+<tr><td><b>메시지 조회 및 제어</b></td><td>공통: 무한 스크롤 페이징(최대 10,000행), 검색/필터, 페이로드 미리보기·클립보드 복사, 전송(Send), 단건/다중 삭제, 시간 기준 일괄 삭제, 이동(Move), 재시도(Retry). Artemis 확장: 복사(Copy), 전체 이동(MoveAll), 전체 재시도(RetryAll), 만료(Expire), 우선순위 변경(<code>0</code>~<code>9</code>).</td></tr>
+<tr><td><b>메시징 프로토콜 및 TLS</b></td><td><b>STOMP</b>(Classic 기본값, <code>activemq.prefetchSize</code> 브라우즈 및 Artemis 비파괴 Jolokia 우회), <b>AMQP 1.0</b>(Artemis 기본값, <code>TargetCapabilities</code>·<code>Durable: true</code>·<code>msg.Value</code> 디코딩), <b>Jolokia 단독 모드</b>(<code>protocol: jolokia</code>, Artemis), 사용자 지정 CA/클라이언트 인증서 기반 <b>TLS/mTLS</b>(HTTPS, AMQPS, STOMP+SSL)를 지원합니다.</td></tr>
 <tr><td><b>클라이언트 및 라이프사이클 모니터링</b></td><td>활성 Connections, Sessions, Consumers, Producers(Classic <code>dynamicProducer</code> 포함)의 원격 주소·PID·Uptime을 조회하고, Artemis에서 Connection/Session/Consumer 종료를 지원합니다.</td></tr>
 <tr><td><b>진단 스냅샷 추출</b></td><td>브로커 데이터를 조회하여 <code>0600</code> 권한의 텍스트 리포트로 저장합니다. 전체 브로커 스냅샷(Classic 7섹션 / Artemis 12섹션)과 개별 큐 스냅샷(메트릭, 컨슈머, 프로듀서, 상위 20건 메시지 미리보기)을 지원합니다.</td></tr>
 <tr><td><b>키보드·마우스 조작</b></td><td>Catppuccin 테마(VT100 Fallback), 상단 탭/단축키 클릭, 테이블 행 클릭 및 마우스 휠 스크롤, 인라인 <code>/</code> 필터링, <code>s</code> 정렬을 지원합니다.</td></tr>
@@ -84,7 +85,22 @@ flowchart LR
 
 ---
 
-## ActiveMQ Artemis TUI 구성
+## TUI 구성
+
+### ActiveMQ Classic TUI 구성
+
+**ActiveMQ Classic** 브로커에 접속하면 다음 화면과 오버레이를 제공합니다:
+
+| 화면 / 오버레이 | 제공 기능 |
+| :--- | :--- |
+| **Queues** (기본 화면) | Pending, Consumers, Enqueued, Dequeued(Usage 활성화 시 `Memory`/`Disk` 포함) 표시. 생성(`C`), 전송(`S`), 퍼지(`P`), 삭제(`D`), 메시지 브라우즈(`Enter`), 큐 상세(`I`), 연결 목록(`N`), Usage 토글(`U`), 전체 브로커 스냅샷(`O`). |
+| **Topics** (`Tab` / `T`) | Consumers, Enqueued, Dequeued(Usage 활성화 시 `Memory`/`Disk` 포함) 표시. 생성(`C`), 전송(`S`), 삭제(`D`), 토픽 상세(`Enter`), 연결 목록(`N`), Usage 토글(`U`), 전체 브로커 스냅샷(`O`). |
+| **Queue Info &amp; Topic Detail** (`I` / `Enter`) | 대상별 메트릭(Memory/Store 사용량 포함) 및 Consumers/Subscribers ↔ Producers 분할 테이블(`Tab` / `1` / `2` / `←` / `→`, `dynamicProducer` MBean 포함). Queue Info에서 큐 스냅샷(`O`) 추출 지원. |
+| **Connections** (`N`) | 활성 클라이언트 연결 목록(원격 주소, Client ID, 추출된 PID 및 Uptime) 조회. |
+| **Message List &amp; Detail** (Queue에서 `Enter`) | 무한 스크롤 페이징, `/` / `F3` / `Ctrl+F` 검색, `Space` 다중 선택, 단건/다중 삭제(`d`), 퍼지(`D`), 시간 기준 일괄 삭제(`P`), 페이로드 복사(`c`), 이동(`m`), 재시도(`r`). |
+| **System Usage &amp; JVM 오버레이** (`U` / `global.view_stats`) | 상단 토글 패널에 CPU, Memory%, Store%(상한 포함), Temp%, JVM Heap/Threads를 표시하고 큐·토픽 목록의 `Memory`/`Disk` 컬럼과 동기화. |
+
+### ActiveMQ Artemis TUI 구성
 
 **ActiveMQ Artemis** 브로커에 접속하면 4개 상단 탭 구조로 표시됩니다:
 
@@ -119,7 +135,7 @@ curl -fsSL https://amqcli.pages.dev/install.sh | sh
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://amqcli.pages.dev/install.ps1 | iex"
 ```
-> **참고:** 설치 스크립트는 `~/.amqcli.yml`이 없을 때 기본 설정 파일을 복사합니다. 기본 `dev`/`artemis` 프로필은 Fail-Closed 정책으로 `MQ_USER`와 `MQ_PASS` 환경 변수가 설정되어 있어야 실행됩니다.
+> **참고:** 설치 스크립트는 `~/.amqcli.yml`이 없을 때 기본 설정 파일을 복사합니다. 기본 `dev` 프로필은 Fail-Closed 정책으로 `MQ_USER`와 `MQ_PASS` 환경 변수가 설정되어 있어야 실행됩니다.
 
 ### 3. Go 명령어 사용 (go install)
 Go(1.25 이상)가 설치된 환경에서는 `go install` 명령어로 설치할 수 있습니다:
@@ -151,7 +167,7 @@ docker run -it --rm -v $(pwd)/config.yml:/app/config.yml ghcr.io/xvlet/amqcli:la
 
 ### 1. 설정 파일 (`config.yml`) 구성
 
-`amqcli`는 환경(예: `dev`, `artemis`, `prod`) 단위로 브로커를 관리하기 위해 `config.yml` 설정 파일을 사용합니다. 실행 파일과 동일한 경로에 파일을 생성하거나, 전역으로 사용할 수 있도록 사용자 홈 디렉토리에 `~/.amqcli.yml`(또는 `~/.config/amqcli/config.yml`, `/etc/amqcli/config.yml`)을 생성할 수 있습니다.
+`amqcli`는 환경(예: `dev`, `prod`) 단위로 브로커를 관리하기 위해 `config.yml` 설정 파일을 사용합니다. 실행 파일과 동일한 경로에 파일을 생성하거나, 전역으로 사용할 수 있도록 사용자 홈 디렉토리에 `~/.amqcli.yml`(또는 `~/.config/amqcli/config.yml`, `/etc/amqcli/config.yml`)을 생성할 수 있습니다.
 
 ```yaml
 # config.yml 예시
@@ -209,17 +225,6 @@ environments:
       max_collection_size: 10000
       # max_response_bytes: 67108864 # Jolokia HTTP 응답 최대 바이트 (기본값: 64 MiB)
 
-  artemis:
-    broker_type: "artemis" # protocol 생략 시 기본값 "amqp"
-    protocol: "amqp"       # Jolokia HTTP 포트만 개방된 경우 "jolokia" 사용 가능
-    host: "${ARTEMIS_HOST:-127.0.0.1}"
-    username: "${MQ_USER}"
-    password: "${MQ_PASS}"
-    readonly: false
-    ports:
-      amqp: "5672"
-      web: "8161"
-
   prod:
     broker_type: "auto"
     protocol: "amqp"
@@ -248,13 +253,10 @@ environments:
 ### 2. amqcli 실행 및 플래그 옵션
 
 ```bash
-# 기본 환경설정('dev')으로 실행할 경우
+# 기본 환경('dev', Classic/Artemis 자동 감지)으로 실행할 경우
 ./amqcli
 
-# Artemis 전용 환경 프로필로 실행할 경우
-./amqcli --env artemis
-
-# config.yml 내에 정의된 특정 환경('prod')으로 실행할 경우
+# config.yml 내에 정의된 특정 환경(예: 읽기 전용 'prod')으로 실행할 경우
 ./amqcli --env prod
 
 # 읽기 전용 설정을 명시적으로 무시하고 쓰기 권한 활성화 (예: 운영 긴급 조치)
@@ -289,10 +291,12 @@ environments:
 - `q` / `Ctrl+C` : 애플리케이션 종료
 
 #### ActiveMQ Classic 전용
-- `Tab` / `T` : Queue ↔ Topic 탭 전환 (상세 화면에서는 Consumers ↔ Producers 포커스 전환)
-- `N` : 활성 연결(Connection) 목록 조회
-- `U` : 상단 시스템 Usage 통계(Memory/Disk/CPU) 토글 표시
-- `O` : 실시간 진단 스냅샷 추출 (목록 화면: 전체 브로커 / Queue Info 화면: 해당 큐 전용)
+- `Tab` / `T` : Queues ↔ Topics 화면 전환 (Queue Info / Topic Detail 화면에서는 `Tab` / `1` / `2` / `←` / `→`로 Consumers/Subscribers ↔ Producers 전환)
+- `I` / `Enter` : Queue Info 조회(`I`, Queues 화면), 큐 메시지 브라우즈(`Enter`, Queues 화면), Topic Detail 조회(`Enter`, Topics 화면)
+- `P` : 선택한 큐 퍼지(Queues 화면) / 시간 기준 일괄 삭제 팝업 열기(메시지 리스트 화면)
+- `N` : 활성 연결(Connections) 목록 조회
+- `U` : 상단 System Usage &amp; JVM 패널(CPU/Memory/Store/Temp/Heap/Threads) 및 큐·토픽 `Memory`/`Disk` 컬럼 토글
+- `O` : 실시간 진단 스냅샷 추출 (Queues/Topics 화면: 7섹션 전체 브로커 / Queue Info 화면: 해당 큐 전용)
 
 #### ActiveMQ Artemis 전용
 - `1`~`4` : 상단 탭 전환 (`[1] Artemis`, `[2] Artemis JMX`, `[3] JMX`, `[4] Runtime`)
